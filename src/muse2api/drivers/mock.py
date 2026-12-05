@@ -53,8 +53,11 @@ class MockDriver(MuseDriver):
 
     async def chat_stream(self, account: Account, req: ChatRequest) -> AsyncIterator[str]:  # noqa: ARG002
         reply = f"[mock:{req.model}] You said: {req.prompt[-200:]}"
-        if req.images:
-            reply += f" (with {len(req.images)} image(s))"
+        videos = sum(i.mime.startswith("video/") for i in req.images)
+        if len(req.images) > videos:
+            reply += f" (with {len(req.images) - videos} image(s))"
+        if videos:
+            reply += f" (with {videos} video(s))"
         for i in range(0, len(reply), 8):
             if req.cancel and req.cancel.is_set():
                 return

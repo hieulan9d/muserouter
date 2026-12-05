@@ -34,11 +34,11 @@ ZH_CN = ("设置\n用量\n免费计划\n每周上限将于 10月22日重置\n已
 # ---------------------------------------------------------------- parser
 @pytest.mark.parametrize("text, want", [
     (EN, {"plan": "Free plan", "weekly_used_pct": 1.0, "resets_at": "Sep 30",
-          "extra_left": "2B tokens left"}),
+          "extra_left": "2B tokens left", "extra_used_pct": 0.0}),
     (ZH_TW, {"plan": "免費計劃", "weekly_used_pct": 7.0, "resets_at": "10月30日",
-             "extra_left": "剩餘 20 億個憑證"}),
+             "extra_left": "剩餘 20 億個憑證", "extra_used_pct": 0.0}),
     (ZH_CN, {"plan": "免费计划", "weekly_used_pct": 12.5, "resets_at": "10月22日",
-             "extra_left": "剩余 20 亿令牌"}),
+             "extra_left": "剩余 20 亿令牌", "extra_used_pct": 0.0}),
 ])
 def test_localized_usage(text, want):
     assert parse(text) == {**want, "found": True}

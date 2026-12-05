@@ -77,6 +77,9 @@ HOT_BUBBLE_LIMIT = 16
 # A new thread often shows "Connecting..." for 10-30s and then answers normally.
 STALL_GIVE_UP = 45.0
 QUOTA_CACHE_SECONDS = 1800.0
+# The send button can stay disabled while a video is still uploading.
+VIDEO_SEND_WAIT = 180.0
+_FILE_EXT = MappingProxyType({"image/jpeg": "jpg", "video/quicktime": "mov"})
 
 
 def quota_cache_seconds() -> float:
@@ -578,17 +581,20 @@ class BrowserDriver(MuseDriver):
     # ------------------------------------------------------------ input
     async def _attach(self, tab: Tab, images: list[InputImage]) -> None:
         for idx, img in enumerate(images):
-            ext = img.mime.split("/")[-1].replace("jpeg", "jpg")
-            res: dict[str, Any] | None = await tab.session.evaluate(
-                dom.attach_file(base64.b64encode(img.data).decode(), img.mime, f"input_{idx}.{ext}"),
-            )
+            ext = _FILE_EXT.get(img.mime, img.mime.split("/")[-1])
+            script = dom.attach_file(
+                base64.b64encode(img.data).decode(), img.mime, f"input_{idx}.{ext}")
+            if img.mime.startswith("video/"):
+                res: dict[str, Any] | None = await tab.session.evaluate(script, timeout=120.0)
+            else:
+                res = await tab.session.evaluate(script)
             if not (res or {}).get("ok"):
-                message = f"failed to attach image: {(res or {}).get('err')}"
+                message = f"failed to attach file: {(res or {}).get('err')}"
                 raise UpstreamError(message)
         if images:
             await asyncio.sleep(1.0)
 
-    async def _send(self, tab: Tab, prompt: str) -> None:
+    async def _send(self, tab: Tab, prompt: str, *, wait: float = 5.0) -> None:
         res: dict[str, Any] | None = await tab.session.evaluate(dom.fill_input(prompt))
         if not (res or {}).get("ok"):
             message = f"cannot fill chat input: {(res or {}).get('err')}"
@@ -597,7 +603,7 @@ class BrowserDriver(MuseDriver):
         if (res or {}).get("len") != len(prompt):
             log.warning("chat input holds %s chars, prompt has %s — the page "
                         "truncated the prompt", (res or {}).get("len"), len(prompt))
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
             if await tab.session.evaluate(dom.CLICK_SEND) == "clicked":
                 return
@@ -805,7 +811,10 @@ class BrowserDriver(MuseDriver):
                           f"base_last_len={len(base.get('lastText', ''))} "
                           f"prompt_len={len(prompt)} prompt>>>{prompt}<<<")
             await self._attach(tab, images)
-            await self._send(tab, prompt)
+            if any(i.mime.startswith("video/") for i in images):
+                await self._send(tab, prompt, wait=VIDEO_SEND_WAIT)
+            else:
+                await self._send(tab, prompt)
         except CDPError as exc:
             await self._close_tab(tab)
             await self._checkin(tab)

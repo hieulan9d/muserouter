@@ -287,5 +287,9 @@ def parse_usage_text(text: str | None) -> dict[str, Any]:
     out["weekly_used_pct"] = next(
         (v for ln in lines[:extra_at] if (v := _used_pct(ln)) is not None), None)
     out["extra_left"] = _extra_tokens_left(lines[extra_at:])
+    extra_pct = next(
+        (v for ln in lines[extra_at:] if (v := _used_pct(ln)) is not None), None)
+    if extra_pct is not None:
+        out["extra_used_pct"] = extra_pct
     out["found"] = out["weekly_used_pct"] is not None
     return out

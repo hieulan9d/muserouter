@@ -134,7 +134,9 @@ class Settings(BaseSettings):
 
     @property
     def profile_dir(self) -> Path:
-        return self.browser_profile_dir or (self.data_dir / "browser-profile")
+        # Absolute: Chrome on Windows treats a relative --user-data-dir as its default
+        # profile, and then never opens the DevTools port.
+        return (self.browser_profile_dir or (self.data_dir / "browser-profile")).resolve()
 
     def ensure_dirs(self) -> None:
         for d in (self.data_dir, self.media_dir):

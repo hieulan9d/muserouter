@@ -26,7 +26,7 @@ ROLE_LABELS = {
 class FlatPrompt:
     text: str
     images: list[str] = field(default_factory=list[str])
-    """Image references (data URLs or http(s) URLs) found in the messages, in order."""
+    """Image and video references (data URLs or http(s) URLs) in the messages, in order."""
 
 
 def _part_text(part: dict[str, Any]) -> str:
@@ -37,10 +37,14 @@ def _part_text(part: dict[str, Any]) -> str:
 
 
 def _part_image_ref(part: dict[str, Any]) -> list[str]:
-    """Image reference URLs carried by a content part (empty when none)."""
-    if part.get("type") not in ("image_url", "input_image"):
+    """Image or video reference URLs carried by a content part (empty when none)."""
+    kind = part.get("type")
+    if kind in ("image_url", "input_image"):
+        ref = part.get("image_url")
+    elif kind in ("video_url", "input_video"):
+        ref = part.get("video_url")
+    else:
         return []
-    ref = part.get("image_url")
     if isinstance(ref, dict):
         ref = cast(dict[str, Any], ref).get("url")
     return [ref] if ref else []

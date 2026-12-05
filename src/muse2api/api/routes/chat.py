@@ -40,12 +40,16 @@ async def _build_chat_request(request: Request, body: ChatCompletionRequest,
     """Assemble the upstream ChatRequest from the flattened message payload."""
     images = [InputImage(*(await load_image_ref(ref))) for ref in flat.images]
     cancel = asyncio.Event()
+    first_token_timeout = svc.settings.first_token_timeout
+    if any(i.mime.startswith("video/") for i in images):
+        # muse.ai has to watch the clip before it can start answering.
+        first_token_timeout = max(first_token_timeout, 240.0)
     req = ChatRequest(
         prompt=flat.text,
         model=resolve_model(body.model, "chat").id,
         images=images,
         timeout=svc.settings.chat_timeout,
-        first_token_timeout=svc.settings.first_token_timeout,
+        first_token_timeout=first_token_timeout,
         conversation_hint=conversation_key(request, body.user),
         turns=message_turns([m.model_dump() for m in body.messages]),
         cancel=cancel,

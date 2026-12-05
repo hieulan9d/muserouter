@@ -19,6 +19,7 @@ from ..errors import InvalidRequest, NotFound
 
 DEFAULT_IMAGE_MIME = "image/png"
 DEFAULT_IMAGE_TIMEOUT = 20.0
+MAX_VIDEO_BYTES = 50 * 1024 * 1024  # videos travel to the page as base64 over CDP
 
 _EXT_BY_MIME = {
     DEFAULT_IMAGE_MIME: ".png",
@@ -157,10 +158,14 @@ async def load_image_ref(ref: str) -> tuple[bytes, str]:
         header, _, payload = ref.partition(",")
         mime = header[5:].split(";")[0] or DEFAULT_IMAGE_MIME
         try:
-            return base64.b64decode(payload), mime
+            data = base64.b64decode(payload)
         except ValueError as exc:
             message = "invalid base64 image data"
             raise InvalidRequest(message) from exc
+        if mime.startswith("video/") and len(data) > MAX_VIDEO_BYTES:
+            message = "video exceeds 50 MiB"
+            raise InvalidRequest(message)
+        return data, mime
     if ref.startswith(("http://", "https://")):
         return await _fetch_public_image(ref)
     try:

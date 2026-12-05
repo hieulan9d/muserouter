@@ -258,6 +258,31 @@ tr.builtin td:first-child b { font-family: var(--mono); font-size: 12.5px; }
 .switch input:checked + span::after { transform: translateX(14px); }
 .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
 
+/* ---------- chat test ---------- */
+.chatlog { height: calc(100vh - 330px); min-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 14px; }
+.msg { max-width: min(720px, 90%); border-radius: 10px; padding: 8px 12px; background: var(--panel-2); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; flex: none; }
+.msg.user { align-self: flex-end; background: var(--accent-soft); }
+.msg.err { background: var(--err-bg); color: var(--err); }
+.msg img, .msg video { display: block; max-width: 100%; max-height: 320px; border-radius: 8px; margin-top: 6px; }
+.composer { border-top: 1px solid var(--border); padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.composer textarea { width: 100%; min-height: 66px; resize: vertical; }
+.composer .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.composer .row .spacer { flex: 1; }
+
+.acc-hist, .acc-info { margin: 0 14px 10px 16px; font-size: 12.5px; }
+.acc-info { background: var(--panel-2); border-radius: 8px; padding: 8px 10px; }
+.acc-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 0; color: var(--muted); }
+.acc-row b { color: var(--text); text-align: right; }
+.acc-info .qrail { height: 5px; background: var(--panel-3); border-radius: 3px; overflow: hidden; margin: 2px 0 4px; }
+.acc-info .qrail b { display: block; height: 100%; background: var(--bar); }
+.acc-info .qrail b.high { background: var(--warn-line); }
+.acc-info .qrail b.full { background: var(--bar-err); }
+.acc-note { color: var(--muted); font-size: 11.5px; }
+.acc-session { margin: 0 14px 10px 16px; }
+.squares { display: flex; gap: 3px; margin-top: 3px; color: var(--muted); font-size: 11.5px; }
+.squares i { flex: 1; max-width: 12px; height: 12px; border-radius: 3px; background: var(--ok); }
+.squares i.bad { background: var(--bar-err); }
+
 /* ---------- modal & toast ---------- */
 .overlay { position: fixed; inset: 0; background: rgba(8, 12, 14, .5); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 60; animation: fade .12s ease-out; }
 .modal { width: 100%; max-width: 500px; max-height: calc(100vh - 32px); overflow: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg); animation: rise .16s ease-out; }
@@ -369,6 +394,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       <div class="navlabel">Manage</div>
       <a href="#overview" data-page="overview"><svg class="i"><use href="#i-overview"/></svg>Overview</a>
       <a href="#accounts" data-page="accounts"><svg class="i"><use href="#i-accounts"/></svg>Accounts<span class="count" id="nav-accounts"></span></a>
+      <a href="#chat" data-page="chat"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h16v11H9l-5 4z"/></svg>Chat test</a>
       <a href="#keys" data-page="keys"><svg class="i"><use href="#i-keys"/></svg>API Keys<span class="count" id="nav-keys"></span></a>
       <a href="#requests" data-page="requests"><svg class="i"><use href="#i-requests"/></svg>Requests</a>
     </nav>
@@ -426,10 +452,27 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
             <button class="btn" id="acc-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
             <button class="btn" id="acc-ext-dl" type="button" title="Download the Chrome extension to import muse.ai cookies"><svg class="i" viewBox="0 0 24 24"><path d="M12 15l-4-4h3V4h2v7h3l-4 4z"/><path d="M5 18h14v2H5z"/></svg>Download extension</button>
             <button class="btn" id="acc-bulk-toggle" type="button" title="Import many cookies at once">Bulk import</button>
+            <button class="btn" id="acc-manual-toggle" type="button" title="Nhập riêng từng cookie">Thêm thủ công</button>
           </div>
         </div>
         <div class="summary" id="acc-summary"></div>
         <div class="cards" id="accounts"></div>
+        <form class="bulk-import panel pad" id="manual-import" autocomplete="off" hidden>
+          <h2 style="margin-top:0">Nhập riêng từng cookie</h2>
+          <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Cookie bắt buộc: <span class="mono">hatch_sess</span> và <span class="mono">hatch_native_auth_device</span>. <span class="mono">hatch_gw</span> và <span class="mono">hatch_vml</span> là tùy chọn, thiếu vẫn dùng được.</p>
+          <label class="f">Nhãn account<input type="text" name="label" placeholder="vd: acc-manual"></label>
+          <div class="grid2" style="margin-top:10px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))">
+            <label class="f">hatch_sess<input type="text" name="hatch_sess" placeholder="Dán giá trị hatch_sess" spellcheck="false" required></label>
+            <label class="f">hatch_gw (tùy chọn)<input type="text" name="hatch_gw" placeholder="Dán giá trị hatch_gw (có thể bỏ trống)" spellcheck="false"></label>
+            <label class="f">hatch_vml (tùy chọn)<input type="text" name="hatch_vml" placeholder="Dán giá trị hatch_vml (có thể bỏ trống)" spellcheck="false"></label>
+            <label class="f">hatch_native_auth_device<input type="text" name="hatch_native_auth_device" placeholder="Dán giá trị hatch_native_auth_device" spellcheck="false" required></label>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:12px;align-items:center">
+            <button class="btn primary" type="submit">Import Account</button>
+            <button class="btn ghost" id="manual-cancel-btn" type="button">Đóng</button>
+            <span id="manual-result" class="result" role="status" hidden></span>
+          </div>
+        </form>
         <div class="bulk-import panel pad" id="bulk-import" hidden>
           <h2 style="margin-top:0">Bulk cookie import</h2>
           <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Paste cookie strings here, one account per line, as <span class="mono">name | hatch_sess=...; hatch_gw=...;</span> or a bare cookie string. Sent to <span class="mono">/admin/accounts/import</span>.</p>
@@ -443,6 +486,34 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       </section>
 
       <!-- keys -->
+      <section class="page" id="page-chat" hidden>
+        <div class="page-head">
+          <div class="grow"><h1>Chat test</h1><div class="sub">Thử API: chat, gửi ảnh/video cho muse xem, tạo ảnh và tạo video.</div></div>
+          <div class="tools"><button class="btn" id="chat-new" type="button">Cuộc trò chuyện mới</button></div>
+        </div>
+        <div class="panel">
+          <div class="chatlog" id="chat-log" aria-live="polite"></div>
+          <form class="composer" id="chat-form">
+            <textarea id="chat-input" placeholder="Nhập nội dung… (Enter để gửi, Shift+Enter để xuống dòng)" aria-label="Nội dung"></textarea>
+            <div class="row">
+              <select id="chat-mode" aria-label="Chế độ">
+                <option value="chat">Chat</option>
+                <option value="image">Tạo ảnh</option>
+                <option value="video">Tạo video</option>
+              </select>
+              <select id="chat-size" aria-label="Tỉ lệ khung hình" hidden>
+                <option value="16:9">16:9</option>
+                <option value="9:16">9:16</option>
+                <option value="1:1">1:1</option>
+              </select>
+              <input type="file" id="chat-file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime" multiple aria-label="Đính kèm ảnh hoặc video">
+              <span class="spacer"></span>
+              <button class="btn primary" id="chat-send" type="submit">Gửi</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
       <section class="page" id="page-keys" hidden>
         <div class="page-head">
           <div class="grow"><h1>API Keys</h1><div class="sub">Keys clients use for <span class="mono">/v1/*</span>. The server stores only a hash — the key is shown once, when it is issued.</div></div>
@@ -518,10 +589,10 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   const STORE = "muse2api.adminKey";
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-  const PAGES = {overview: "Overview", accounts: "Accounts", keys: "API Keys", requests: "Requests"};
+  const PAGES = {overview: "Overview", accounts: "Accounts", chat: "Chat test", keys: "API Keys", requests: "Requests"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
-    accounts: [], keys: [], builtin: [], capabilities: {}, timer: null, modalOpen: false,
+    accounts: [], history: {}, keys: [], builtin: [], capabilities: {}, timer: null, modalOpen: false,
   };
 
   // ---- helpers ----
@@ -755,49 +826,65 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   }
 
   // ---- quota & expiry helpers ----
-  function quotaSection(a) {
-    const q = a.meta && a.meta.quota;
-    if (!q) return "";
-    let pct = null, plan = null, resetsAt = null;
-    if (q.weekly_used_pct != null) {
-      pct = q.weekly_used_pct; plan = q.plan; resetsAt = q.resets_at;
-    } else if (q.messages_used != null && q.messages_limit) {
-      pct = Math.round(q.messages_used / q.messages_limit * 100);
-      plan = q.plan; resetsAt = q.resets_at;
-    } else if (q.plan) {
-      plan = q.plan; resetsAt = q.resets_at;
-    }
-    if (pct == null && !plan) return "";
-    const barCls = pct != null && pct >= 100 ? "full" : pct != null && pct >= 80 ? "high" : "";
-    const barW = pct != null ? Math.min(100, pct) : 0;
-    const planStr = plan ? esc(plan.replace(/\s*plan\s*$/i, "")) : "—";
-    const resetStr = resetsAt
-      ? (typeof resetsAt === "string" ? esc(resetsAt.slice(0, 10)) : esc(clock(resetsAt)))
-      : "—";
-    const agoStr = q.checked_at ? " · " + ago(q.checked_at) : "";
-    const pctStr = pct != null ? ` · ${pct}%` : "";
-    return `<div class="quota-bar" title="Quota${plan ? ": " + plan : ""}${pct != null ? ", " + pct + "% used" : ""}${resetsAt ? ", reset: " + resetStr : ""}">
-      <div class="qrail"><b class="${barCls}" style="width:${barW}%"></b></div>
-      <div class="qmeta"><span>${planStr}${pctStr}</span><span>reset ${resetStr}${agoStr}</span></div>
+  const cookieExpiry = (a) => {
+    const exp = a.cookie_expires;
+    if (!exp || !Object.keys(exp).length) return null;
+    return exp["hatch_vml"] != null ? exp["hatch_vml"] : Math.min(...Object.values(exp));
+  };
+
+  // Last requests served by this account (oldest first), one square each.
+  function historySection(a) {
+    const total = (a.success_count || 0) + (a.fail_count || 0);
+    const rate = total ? Math.round((a.success_count || 0) / total * 100) : null;
+    const rows = [...(state.history[a.id] || [])].reverse();
+    const squares = rows.map((r) => {
+      const bad = r.status_code >= 400 || r.task_status === "failed";
+      return `<i class="${bad ? "bad" : ""}" title="${esc(fullTime(r.ts))} · ${esc(r.path)} · ${esc(r.status_code)}"></i>`;
+    }).join("");
+    return `<div class="acc-hist">
+      <div class="acc-row"><span>Yêu cầu <b>${fmtNum(total)}</b></span><b>${rate == null ? "—" : rate + "%"}</b></div>
+      <div class="squares">${squares || "<span>Chưa có yêu cầu</span>"}</div>
     </div>`;
   }
 
-  function expirySection(a) {
-    const exp = a.cookie_expires;
-    if (!exp || !Object.keys(exp).length) return "";
-    const ts = exp["hatch_vml"] != null ? exp["hatch_vml"]
-      : Math.min(...Object.values(exp));
-    const left = ts - now();
-    const days = left / 86400;
-    let cls, txt;
-    if (left <= 0) { cls = "b-err"; txt = "Cookie expired"; }
-    else if (days < 1) { cls = "b-err"; txt = `Expires in ${Math.max(1, Math.floor(left / 3600))}h`; }
-    else if (days < 3) { cls = "b-warn"; txt = `${days.toFixed(1)}d left`; }
-    else { cls = "b-mute"; txt = `${Math.round(days)}d left`; }
-    return `<div class="cookie-exp" title="Cookie expires: ${esc(fullTime(ts))}">
-      <span class="badge plain ${cls}">${txt}</span>
-      <span>expires ${esc(clock(ts))}</span>
+  function usageBar(pct) {
+    if (pct == null) return "";
+    const cls = pct >= 100 ? "full" : pct >= 80 ? "high" : "";
+    return `<div class="qrail"><b class="${cls}" style="width:${Math.min(100, Number(pct))}%"></b></div>`;
+  }
+
+  function infoSection(a) {
+    const q = (a.meta && a.meta.quota) || {};
+    const row = (label, value) => `<div class="acc-row"><span>${label}</span><b>${value}</b></div>`;
+    const pct = (v) => v == null ? "—" : `${esc(v)}%`;
+    const weekly = q.weekly_used_pct != null ? q.weekly_used_pct
+      : q.messages_limit ? Math.round(q.messages_used / q.messages_limit * 100) : null;
+    const reset = !q.resets_at ? "" : typeof q.resets_at === "string" ? q.resets_at : clock(q.resets_at);
+    const ts = cookieExpiry(a);
+    let valid = "—";
+    if (ts != null) {
+      const days = (ts - now()) / 86400;
+      const cls = days <= 1 ? "b-err" : days < 3 ? "b-warn" : "b-mute";
+      const left = days <= 0 ? "hết hạn" : days < 1 ? `còn ${Math.max(1, Math.floor(days * 24))} giờ` : `còn ${days.toFixed(1)} ngày`;
+      valid = `<span class="badge plain ${cls}">${left}</span> ${esc(clock(ts))}`;
+    }
+    return `<div class="acc-info">
+      ${row("Gói", esc(q.plan || "—"))}
+      ${row("Hiệu lực cookie", valid)}
+      ${row("Credit", esc(q.extra_left || "—"))}
+      ${row("Giới hạn tuần", pct(weekly))}
+      ${usageBar(weekly)}
+      ${reset ? `<div class="acc-note">Đặt lại: ${esc(reset)}</div>` : ""}
+      ${row("Token bổ sung", pct(q.extra_used_pct))}
+      ${usageBar(q.extra_used_pct)}
+      <div class="acc-note">${q.checked_at ? "Đọc quota " + esc(ago(q.checked_at)) : "Chưa đọc quota, bấm Quota"}</div>
     </div>`;
+  }
+
+  function sessionLine(a) {
+    const session = a.status === "invalid" ? "Session lỗi" : a.meta && a.meta.renewed_at ? "Session hợp lệ" : "Chưa kiểm tra session";
+    const vm = a.meta && (a.meta.vm_state_after || a.meta.vm_state);
+    return `<div class="acc-note acc-session">${session} · ${Object.keys(a.cookies || {}).length} cookie${vm ? ` (VM: ${esc(vm)})` : ""}</div>`;
   }
 
   function accountCard(a) {
@@ -822,12 +909,13 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
           <span class="t" data-until="${esc(a.cooldown_until)}">${esc(countdown(a.cooldown_until - t))}</span>
           <span class="w"><b>${s.key === "quota" ? "Out of quota" : "Cooling down"}</b>Available again at ${esc(new Date(a.cooldown_until * 1000).toLocaleTimeString([], {hour12: false}))}</span>
         </div>` : ""}
-      ${quotaSection(a)}
-      ${expirySection(a)}
+      ${historySection(a)}
+      ${infoSection(a)}
       ${a.meta && a.meta.vm_wake_ok != null ? `<div class="cookie-exp" title="VM wake: ${esc(a.meta.vm_state_after || "")}">
-        <span class="badge plain ${a.meta.vm_wake_ok ? "b-ok" : "b-err"}">VM ${a.meta.vm_wake_ok ? "running" : "wake failed"}</span>
+        <span class="badge plain ${a.meta.vm_wake_ok ? "b-ok" : "b-err"}">${a.meta.vm_wake_ok ? "VM running" : a.meta.vm_state_after === "UNKNOWN" ? "Không tạo được video do sai quốc gia" : "VM wake failed"}</span>
         ${a.meta.vm_state_after ? `<span>${esc(a.meta.vm_state_after)}</span>` : ""}
       </div>` : ""}
+      ${sessionLine(a)}
       ${a.last_error ? `<div class="reason" title="last_error">${esc(a.last_error)}</div>` : ""}
       <div class="acc-actions">
         ${state.capabilities.renew_session ? `<button class="btn sm" type="button" data-act="renew">Renew</button>` : ""}
@@ -855,7 +943,21 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     $("#accounts").innerHTML = list.map(accountCard).join("")
       || `<div class="panel empty">No accounts yet. Add one with <span class="mono">POST /admin/accounts</span> or a cookie import.</div>`;
   }
-  async function loadAccountsPage() { await loadAccounts(); renderAccounts(); }
+  const quotaTried = new Set();
+  async function loadAccountsPage() {
+    await loadAccounts();
+    await Promise.all(state.accounts.map(async (a) => {
+      const res = await api(`/admin/requests?account_id=${encodeURIComponent(a.id)}&limit=20&hide_polls=true`).catch(() => null);
+      if (res) state.history[a.id] = res.data || [];
+    }));
+    renderAccounts();
+    // Read a missing quota once per page load; the Quota button reads it again.
+    for (const a of state.accounts) {
+      if (!a.enabled || a.status !== "active" || (a.meta && a.meta.quota) || quotaTried.has(a.id)) continue;
+      quotaTried.add(a.id);
+      api(`/admin/accounts/${encodeURIComponent(a.id)}/quota`).then(() => loadAccountsPage()).catch(() => {});
+    }
+  }
 
   $("#accounts").addEventListener("change", (e) => {
     const input = e.target.closest("input[data-act=toggle]");
@@ -955,6 +1057,197 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       await loadAccountsPage();
     } finally { btn.disabled = false; }
   }));
+
+  function showManualImport(show) {
+    const form = $("#manual-import");
+    form.hidden = !show;
+    form.reset();
+    $("#manual-result").hidden = true;
+    if (show) form.elements.label.focus();
+  }
+  $("#acc-manual-toggle").addEventListener("click", () => showManualImport($("#manual-import").hidden));
+  $("#manual-cancel-btn").addEventListener("click", () => showManualImport(false));
+  $("#manual-import").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const result = $("#manual-result");
+    const show = (text, color) => { result.textContent = text; result.hidden = false; result.style.color = color; };
+    const cookies = {};
+    for (const name of ["hatch_sess", "hatch_gw", "hatch_vml", "hatch_native_auth_device"]) {
+      const value = form.elements[name].value.trim();
+      if (value) cookies[name] = value;
+    }
+    // "required" lets a whitespace-only value through.
+    if (!cookies.hatch_sess || !cookies.hatch_native_auth_device) {
+      show("Thiếu cookie bắt buộc", "var(--err)");
+      return;
+    }
+    const btn = form.querySelector("[type=submit]");
+    btn.disabled = true;
+    show("Đang import…", "var(--muted)");
+    guarded(async () => {
+      try {
+        await api("/admin/accounts", {method: "POST", body: {label: form.elements.label.value.trim(), cookies}});
+        form.reset();
+        show("✓ Đã thêm account", "var(--ok)");
+        await loadAccountsPage();
+      } catch (err) {
+        show("Import thất bại", "var(--err)");
+        throw err;
+      } finally { btn.disabled = false; }
+    });
+  });
+
+  // ---- chat test ----
+  const MAX_FILE = {image: 20 * 1024 * 1024, video: 50 * 1024 * 1024};
+  const newChatId = () => `dash-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  let chat = {id: newChatId(), messages: [], busy: false};
+
+  function addMsg(cls, text) {
+    const log = $("#chat-log");
+    const box = document.createElement("div");
+    box.className = `msg ${cls}`;
+    const body = document.createElement("div");
+    body.textContent = text;
+    box.appendChild(body);
+    log.appendChild(box);
+    log.scrollTop = log.scrollHeight;
+    return {box, body};
+  }
+  function addMedia(box, url, isVideo) {
+    const el = document.createElement(isVideo ? "video" : "img");
+    if (isVideo) el.controls = true; else el.alt = "";
+    el.src = url;
+    box.appendChild(el);
+    const link = document.createElement("a");
+    link.className = "link"; link.href = url; link.target = "_blank"; link.rel = "noopener";
+    link.textContent = "Mở tệp";
+    // A data: URL is only a local preview; browsers refuse to open it in a tab.
+    if (!url.startsWith("data:")) box.appendChild(link);
+    $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
+  }
+  const readDataUrl = (file) => new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error(`Không đọc được ${file.name}`));
+    r.readAsDataURL(file);
+  });
+  async function pickedFiles() {
+    const out = [];
+    for (const file of $("#chat-file").files) {
+      const kind = file.type.startsWith("video/") ? "video" : file.type.startsWith("image/") ? "image" : "";
+      if (!kind) throw new Error(`${file.name}: chỉ nhận ảnh hoặc video`);
+      if (file.size > MAX_FILE[kind]) throw new Error(`${file.name}: vượt quá ${MAX_FILE[kind] / 1048576} MB`);
+      out.push({kind, url: await readDataUrl(file)});
+    }
+    return out;
+  }
+
+  // Reads the SSE stream of /v1/chat/completions into ``out``.
+  async function streamChat(messages, out) {
+    const res = await fetch("/v1/chat/completions", {method: "POST",
+      headers: {Authorization: `Bearer ${getKey()}`, "Content-Type": "application/json"},
+      body: JSON.stringify({model: "muse-chat", messages, stream: true, user: chat.id})});
+    if (res.status === 401) throw new AuthError("unauthorized");
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error((data.error && data.error.message) || `HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader(), decoder = new TextDecoder();
+    let buffer = "", reply = "";
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream: true});
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
+        const data = JSON.parse(line.slice(6));
+        if (data.error) throw new Error(data.error.message);
+        reply += data.choices?.[0]?.delta?.content || "";
+        out.body.textContent = reply;
+        $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
+      }
+    }
+    return reply;
+  }
+
+  // Image and video generation run as background tasks; poll until one finishes.
+  async function runTask(path, body, out) {
+    let task = await api(path, {method: "POST", body});
+    const started = Date.now();
+    while (task.status !== "succeeded") {
+      if (["failed", "cancelled", "interrupted"].includes(task.status)) {
+        const err = task.error;
+        throw new Error((err && (err.message || err)) || `Tác vụ ${task.status}`);
+      }
+      out.body.textContent = `Đang tạo… ${Math.round((Date.now() - started) / 1000)} giây`;
+      await new Promise((r) => setTimeout(r, 2000));
+      task = await api(`${path}/${encodeURIComponent(task.id)}`);
+    }
+    return task.result;
+  }
+
+  async function sendChat() {
+    if (chat.busy) return;
+    const mode = $("#chat-mode").value, session = chat;
+    let text = $("#chat-input").value.trim();
+    const files = await pickedFiles();
+    if (!text && !files.length) return;
+    if (mode !== "chat" && !text) throw new Error("Hãy nhập mô tả cần tạo");
+    if (mode !== "chat" && files.some((f) => f.kind === "video")) throw new Error("Muốn muse xem video, hãy chọn chế độ Chat");
+    if (mode === "video" && files.length > 1) throw new Error("Tạo video chỉ nhận 1 ảnh làm khung hình đầu");
+    if (mode === "image" && files.length > 4) throw new Error("Tạo ảnh nhận tối đa 4 ảnh tham chiếu");
+    text = text || "Hãy mô tả nội dung tệp đính kèm.";
+
+    session.busy = true;
+    $("#chat-send").disabled = true;
+    const mine = addMsg("user", text);
+    for (const f of files) addMedia(mine.box, f.url, f.kind === "video");
+    $("#chat-input").value = "";
+    $("#chat-file").value = "";
+    const out = addMsg("bot", "Đang xử lý…");
+    try {
+      if (mode === "chat") {
+        const content = files.length ? [{type: "text", text}, ...files.map((f) =>
+          ({type: `${f.kind}_url`, [`${f.kind}_url`]: {url: f.url}}))] : text;
+        const messages = [...session.messages, {role: "user", content}];
+        const reply = await streamChat(messages, out);
+        out.body.textContent = reply || "(không có nội dung)";
+        session.messages = [...messages, {role: "assistant", content: reply}];
+      } else {
+        const size = $("#chat-size").value;
+        const result = mode === "image"
+          ? await runTask("/v1/images/generations", {prompt: text, size, async: true,
+              ...(files.length ? {image: files.map((f) => f.url)} : {})}, out)
+          : await runTask("/v1/videos", {prompt: text, size,
+              ...(files.length ? {image: files[0].url} : {})}, out);
+        out.body.textContent = "Đã tạo xong";
+        for (const item of (mode === "image" ? result.data : [result])) addMedia(out.box, item.url, mode === "video");
+      }
+    } catch (e) {
+      out.box.classList.add("err");
+      out.body.textContent = e instanceof AuthError ? "Admin key không còn hợp lệ" : e.message;
+      if (e instanceof AuthError) throw e;
+    } finally {
+      session.busy = false;
+      if (session === chat) $("#chat-send").disabled = false;
+    }
+  }
+
+  $("#chat-form").addEventListener("submit", (e) => { e.preventDefault(); guarded(sendChat); });
+  $("#chat-input").addEventListener("keydown", (e) => {
+    // isComposing: Enter that only confirms an input-method candidate must not send.
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#chat-form").requestSubmit(); }
+  });
+  $("#chat-mode").addEventListener("change", () => { $("#chat-size").hidden = $("#chat-mode").value === "chat"; });
+  $("#chat-new").addEventListener("click", () => {
+    chat = {id: newChatId(), messages: [], busy: false};
+    $("#chat-log").textContent = "";
+    $("#chat-send").disabled = false;
+  });
+  $("#signout").addEventListener("click", () => $("#chat-new").click());
 
   // ---- overview ----
   function tile(k, v, s = "", cls = "") {
@@ -1312,7 +1605,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   $("#req-next").addEventListener("click", () => { state.offset += state.limit; guarded(loadRequests); });
 
   // ---- routing: #page or #requests?key=..&account=.. ----
-  const loaders = {overview: loadOverview, accounts: loadAccountsPage, keys: loadKeys, requests: loadRequests};
+  const loaders = {overview: loadOverview, accounts: loadAccountsPage, chat: loadAccounts, keys: loadKeys, requests: loadRequests};
   function parseHash() {
     const [page, query] = location.hash.replace(/^#/, "").split("?");
     return {page: loaders[page] ? page : "", params: new URLSearchParams(query || "")};

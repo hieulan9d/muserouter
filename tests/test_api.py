@@ -22,6 +22,18 @@ def test_auth_required(client: TestClient):
     assert r.json()["error"]["code"] == "invalid_api_key"
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Authorization": "Bearer LLM_anything"},
+        {"x-api-key": "LLM_anything"},
+        {"Authorization": "Bearer wrong", "User-Agent": "muse-build/1.0"},
+    ],
+)
+def test_auth_rejects_unknown_tokens(client: TestClient, headers: dict[str, str]):
+    assert client.get("/v1/models", headers=headers).status_code == 401
+
+
 def test_models(client: TestClient, auth: dict[str, str]):
     ids = {m["id"] for m in client.get("/v1/models", headers=auth).json()["data"]}
     assert {"muse-chat", "muse-image", "muse-video", "gpt-4o"} <= ids
@@ -581,3 +593,22 @@ async def test_browser_set_cookies_host_prefix_uses_url():
     host = by_name["__Host-hatch_one_tap"]  # type: ignore[unsupported-operation]
     assert "domain" not in host  # type: ignore[not-iterable]
     assert host["url"] == "https://muse.ai/" and host["path"] == "/" and host["secure"]  # type: ignore[unsupported-operation]
+
+
+@pytest.mark.parametrize("part_type", ["video_url", "input_video"])
+def test_chat_accepts_video_attachment(client: TestClient, auth: dict[str, str], part_type: str):
+    url = "data:video/mp4;base64," + base64.b64encode(b"fake-video").decode()
+    content = [{"type": "text", "text": "watch"}, {"type": part_type, "video_url": {"url": url}}]
+    r = client.post("/v1/chat/completions", headers=auth, json={
+        "model": "muse-chat", "messages": [{"role": "user", "content": content}]})
+    assert r.status_code == 200
+    assert "(with 1 video(s))" in r.json()["choices"][0]["message"]["content"]
+
+
+def test_chat_rejects_oversized_video(client: TestClient, auth: dict[str, str], monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("muse2api.core.media.MAX_VIDEO_BYTES", 4)
+    url = "data:video/mp4;base64," + base64.b64encode(b"fake-video").decode()
+    r = client.post("/v1/chat/completions", headers=auth, json={
+        "model": "muse-chat",
+        "messages": [{"role": "user", "content": [{"type": "video_url", "video_url": {"url": url}}]}]})
+    assert r.status_code == 400
