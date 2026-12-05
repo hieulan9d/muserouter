@@ -12,20 +12,34 @@ import zipfile
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from ... import __version__
 from ...accounts.keepalive import renew_account
 from ...accounts.model import Account, AccountStatus
+from ...accounts.proxy_store import ProxyEntry
 from ...auth.keys import ApiKey
-from ...errors import InvalidRequest, Muse2APIError, NotFound
+from ...core.models import resolve_model
+from ...drivers.base import ProgressCallback, VideoRequest
+from ...errors import Conflict, InvalidRequest, Muse2APIError, NotFound
+from ...net.exit_ip import probe_proxy
+from ...net.proxy import ProxyConfigError
 from ...services.container import Services
 from ...services.request_log import RequestQuery
 from ...upstream.muse import missing_session_cookies
-from ..deps import get_services, require_admin_key
-from ..schemas import AccountCreate, AccountsImportRequest, AccountUpdate, KeyCreate, KeyUpdate
+from ..deps import get_services, public_base, require_admin_key
+from ..schemas import (
+    AccountCreate,
+    AccountsImportRequest,
+    AccountUpdate,
+    KeyCreate,
+    KeyUpdate,
+    ProxyCreate,
+    ProxyTest,
+    ProxyUpdate,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_key)])
 
@@ -96,7 +110,8 @@ def _build_account(item: AccountCreate) -> Account:
         message = "cookies must not be empty"
         raise InvalidRequest(message)
     return Account(label=item.label, cookies=cookies,
-                   cookie_expires={**expires, **item.cookie_expires}, enabled=item.enabled)
+                   cookie_expires={**expires, **item.cookie_expires}, enabled=item.enabled,
+                   proxy_id=item.proxy_id)
 
 
 def _get(svc: Services, account_id: str) -> Account:
@@ -122,10 +137,26 @@ async def list_accounts(svc: Annotated[Services, Depends(get_services)]) -> dict
     return {"data": [a.public() for a in svc.pool.all()]}
 
 
+async def _add_account(svc: Services, item: AccountCreate) -> Account:
+    acc = _build_account(item)
+    async with svc.proxies.lock:
+        _check_proxy_id(svc, acc.proxy_id)
+        await svc.pool.upsert(acc)
+    return acc
+
+
+def _check_proxy_id(svc: Services, proxy_id: str) -> None:
+    if not proxy_id:
+        return
+    try:
+        svc.proxies.get(proxy_id)
+    except NotFound as e:
+        raise InvalidRequest(e.message) from None
+
+
 @router.post("/accounts")
 async def create_account(body: AccountCreate, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    acc = _build_account(body)
-    await svc.pool.upsert(acc)
+    acc = await _add_account(svc, body)
     return {"account": acc.public(), "missing_cookies": missing_session_cookies(acc.cookies)}
 
 
@@ -136,11 +167,10 @@ async def import_accounts(body: AccountsImportRequest,
     results: list[dict[str, Any]] = []
     for i, item in enumerate(body.accounts):
         try:
-            acc = _build_account(item)
+            acc = await _add_account(svc, item)
         except Muse2APIError as e:
             results.append({"index": i, "ok": False, "error": e.message, "code": e.code})
             continue
-        await svc.pool.upsert(acc)
         results.append({"index": i, "ok": True, "account": acc.public(),
                         "missing_cookies": missing_session_cookies(acc.cookies)})
     return {"data": results}
@@ -149,19 +179,43 @@ async def import_accounts(body: AccountsImportRequest,
 @router.patch("/accounts/{account_id}")
 async def update_account(account_id: str, body: AccountUpdate,
                          svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    acc = _get(svc, account_id)
+    cookies: dict[str, str] | None = None
+    expires: dict[str, int] = {}
+    if body.cookies is not None:  # parsed first: a bad paste must change nothing
+        parsed, expires = parse_cookies(body.cookies)
+        cookies = {k: v for k, v in parsed.items() if v}
+        if not isinstance(body.cookies, dict) and (missing := missing_session_cookies(cookies)):
+            message = f"missing cookie: {', '.join(missing)}"
+            raise InvalidRequest(message)
+    async with svc.proxies.lock:
+        acc = _get(svc, account_id)
+        moved = body.proxy_id is not None and body.proxy_id != acc.proxy_id
+        if moved:
+            _check_proxy_id(svc, body.proxy_id or "")
+            acc.proxy_id = body.proxy_id or ""
+            if acc.status == AccountStatus.COOLING:  # a bad proxy may be why
+                acc.status, acc.cooldown_until, acc.last_error = AccountStatus.ACTIVE, 0.0, None
+            await svc.pool.upsert(acc)
+    if moved:
+        await svc.driver.proxy_changed(acc)
     if body.label is not None:
         acc.label = body.label
     if body.enabled is not None:
         acc.enabled = body.enabled
-    if body.cookies is not None:
-        acc.cookies = {k: v for k, v in body.cookies.items() if v}
+    if cookies is not None:
+        acc.cookies = cookies
+        acc.cookie_expires = {k: v for k, v in expires.items() if k in cookies}
         # Fresh cookies give an invalid account another chance.
         acc.status = AccountStatus.ACTIVE
         acc.last_error = None
     if body.cookie_expires is not None:
         acc.cookie_expires = body.cookie_expires
     await svc.pool.upsert(acc)
+    if cookies is not None:
+        # Open tabs still hold the old cookies; the same retirement as for a new route.
+        await svc.driver.proxy_changed(acc)
+        if forget := getattr(svc.driver, "forget_quota", None):
+            forget(acc.id)
     return {"account": acc.public()}
 
 
@@ -187,6 +241,33 @@ async def reset_account(account_id: str, svc: Annotated[Services, Depends(get_se
 async def renew(account_id: str, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
     _get(svc, account_id)
     return await renew_account(svc.pool, svc.driver, account_id)
+
+
+_TEST_VIDEO_PROMPT = "A small blue ceramic cup on a wooden table, steam rising gently. No speech, no text."
+
+
+@router.post("/accounts/{account_id}/test-video")
+async def test_video(account_id: str, request: Request,
+                     svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    """Make a real 3-second video on this account (it spends quota). Runs as a
+    background task, listed with the other tasks."""
+    acc = _get(svc, account_id)
+    if any(not t.finished and t.request.get("test_account_id") == acc.id for t in svc.tasks.list(500)):
+        message = "a video test is already running for this account"
+        raise Conflict(message)
+    spec = resolve_model(None, "video")
+    base = public_base(request)
+
+    async def runner(progress: ProgressCallback) -> dict[str, Any]:
+        req = VideoRequest(prompt=_TEST_VIDEO_PROMPT, model=spec.id, size="9:16", duration=3,
+                           timeout=svc.settings.video_timeout, on_progress=progress)
+        result = await svc.gateway.generate_video_on(acc.id, req)
+        name = svc.media.save(result.data, result.mime, prefix="vid")
+        return {"url": f"{base}/v1/media/{name}", "mime": result.mime}
+
+    meta: dict[str, Any] = {"model": spec.id, "prompt": f"[Test 3s] {acc.label or acc.id}",
+                            "duration": 3, "test_account_id": acc.id}
+    return {"task_id": svc.tasks.submit("video", meta, runner).id}
 
 
 @router.get("/accounts/{account_id}/quota")
@@ -235,9 +316,107 @@ async def list_tasks(svc: Annotated[Services, Depends(get_services)],
     return {"data": [t.model_dump(mode="json") for t in svc.tasks.list(limit)]}
 
 
+@router.delete("/tasks")
+async def clear_tasks(svc: Annotated[Services, Depends(get_services)],
+                      *, failed_only: bool = False) -> dict[str, Any]:
+    return {"deleted": svc.tasks.clear(failed_only=failed_only)}
+
+
 @router.post("/tasks/{task_id}/cancel")
 async def cancel_task(task_id: str, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
     return {"cancelled": await svc.tasks.cancel(task_id)}
+
+
+# ---- proxies ----
+def _users(svc: Services, proxy_id: str) -> list[Account]:
+    return [a for a in svc.pool.all() if a.proxy_id == proxy_id]
+
+
+def _proxy_view(svc: Services, entry: ProxyEntry) -> dict[str, Any]:
+    return {**entry.public(), "accounts": [a.id for a in _users(svc, entry.id)]}
+
+
+@router.get("/proxies")
+async def list_proxies(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    return {"data": [_proxy_view(svc, e) for e in svc.proxies.all()]}
+
+
+@router.post("/proxies")
+async def create_proxies(body: ProxyCreate,
+                         svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    """Add one proxy, or one per line of ``text``; a bad line does not stop the rest."""
+    if body.url.strip():
+        lines = [(0, body.name, body.url)]
+    else:
+        lines = []
+        for number, line in enumerate(body.text.splitlines(), start=1):
+            line = line.strip()
+            if line and not line.startswith("#"):
+                name, bar, url = line.rpartition(" | ")
+                lines.append((number, name if bar else "", url.strip()))
+    if not lines:
+        message = "give a proxy address in 'url', or one per line in 'text'"
+        raise InvalidRequest(message)
+    added: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    async with svc.proxies.lock:
+        for number, name, url in lines:
+            try:
+                added.append(_proxy_view(svc, svc.proxies.add(url, name[:100])))
+            except ProxyConfigError as e:
+                errors.append({"line": number, "error": str(e)})
+    if body.url.strip() and errors:
+        raise InvalidRequest(errors[0]["error"])
+    return {"data": added, "errors": errors}
+
+
+@router.post("/proxies/test-url")
+async def check_proxy_address(body: ProxyTest) -> dict[str, Any]:
+    """Test an address before saving it (calls api.ipify.org through it)."""
+    try:
+        return await probe_proxy(body.url)
+    except ProxyConfigError as e:
+        raise InvalidRequest(str(e)) from None
+
+
+@router.patch("/proxies/{proxy_id}")
+async def update_proxy(proxy_id: str, body: ProxyUpdate,
+                       svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    async with svc.proxies.lock:
+        before = svc.proxies.get(proxy_id).url
+        try:
+            entry = svc.proxies.update(proxy_id, name=body.name, url=body.url)
+        except ProxyConfigError as e:
+            raise InvalidRequest(str(e)) from None
+    if entry.url != before:
+        for acc in _users(svc, proxy_id):
+            await svc.driver.proxy_changed(acc)
+    return {"proxy": _proxy_view(svc, entry)}
+
+
+@router.delete("/proxies/{proxy_id}")
+async def delete_proxy(proxy_id: str,
+                       svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    async with svc.proxies.lock:
+        svc.proxies.get(proxy_id)
+        if users := _users(svc, proxy_id):
+            names = ", ".join(a.label or a.id for a in users)
+            message = (f"proxy is used by: {names}. Give those accounts another proxy "
+                       "or remove it from them first")
+            raise Conflict(message)
+        svc.proxies.delete(proxy_id)
+    return {"deleted": proxy_id}
+
+
+@router.post("/proxies/{proxy_id}/test")
+async def check_proxy(proxy_id: str,
+                      svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    """Fetch the exit IP through the proxy (calls api.ipify.org)."""
+    url = svc.proxies.get(proxy_id).url
+    result = await probe_proxy(url)
+    async with svc.proxies.lock:
+        svc.proxies.record_test(proxy_id, url, result)
+    return result
 
 
 # ---- client API keys ----

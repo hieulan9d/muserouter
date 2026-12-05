@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..accounts.pool import AccountPool
+from ..accounts.proxy_store import ProxyStore
 from ..accounts.store import JsonAccountStore
 from ..auth.keys import KeyStore
 from ..config import Settings
@@ -28,6 +29,7 @@ class Services:
     matting: Matting
     keys: KeyStore
     requests: RequestLog
+    proxies: ProxyStore
 
     @classmethod
     def build(cls, settings: Settings, driver: MuseDriver | None = None) -> Services:
@@ -41,6 +43,8 @@ class Services:
             acquire_timeout=settings.pool_acquire_timeout,
         )
         requests = RequestLog(settings.requests_db)
+        proxies = ProxyStore(settings.proxies_file)
+        driver.resolve_proxy = proxies.resolve
 
         async def record_outcome(task: Task) -> None:
             record = current_record.get()
@@ -58,4 +62,5 @@ class Services:
             matting=Matting(settings.matting_model),
             keys=KeyStore(settings.keys_file),
             requests=requests,
+            proxies=proxies,
         )

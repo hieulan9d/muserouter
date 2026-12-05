@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from ..errors import FeatureNotImplemented
+from ..errors import FeatureNotImplemented, UpstreamProxyError
 
 if TYPE_CHECKING:
     import asyncio
@@ -101,6 +101,18 @@ class MuseDriver(ABC):
     name: str = "base"
     requires_account: bool = True
     capabilities: DriverCapabilities = DriverCapabilities()
+
+    def resolve_proxy(self, account: Account) -> str:
+        """The proxy URL for ``account``, ``""`` for none. The service container
+        replaces this with the proxy list; without it, an account that names a
+        proxy is refused rather than sent out directly."""
+        if account.proxy_id:
+            message = "no proxy list is available for an account that uses a proxy"
+            raise UpstreamProxyError(message)
+        return ""
+
+    async def proxy_changed(self, account: Account) -> None:  # noqa: B027
+        """Drop whatever still goes out through ``account``'s previous route."""
 
     async def startup(self) -> None:  # noqa: B027
         """Acquire long-lived resources (browser process, HTTP client, ...)."""

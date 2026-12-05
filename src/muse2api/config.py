@@ -117,6 +117,10 @@ class Settings(BaseSettings):
         return self.data_dir / "accounts.json"
 
     @property
+    def proxies_file(self) -> Path:
+        return self.data_dir / "proxies.json"
+
+    @property
     def tasks_file(self) -> Path:
         return self.data_dir / "tasks.json"
 

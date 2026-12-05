@@ -402,7 +402,7 @@ def test_admin_accounts_crud(client: TestClient, auth: dict[str, str], admin: di
     assert r.status_code == 200
     acc = r.json()["account"]
     assert acc["cookies"]["hatch_sess"] != "secretvalue123"
-    assert r.json()["missing_cookies"] == ["hatch_native_auth_device"]
+    assert r.json()["missing_cookies"] == []
 
     patched = client.patch(f"/admin/accounts/{acc['id']}", headers=admin, json={"enabled": False})
     assert patched.json()["account"]["enabled"] is False
@@ -573,7 +573,8 @@ def test_missing_session_cookies_vm_cookies_optional():
     from muse2api.upstream.muse import missing_session_cookies
 
     assert missing_session_cookies({"hatch_sess": "s", "hatch_native_auth_device": "d"}) == []
-    assert missing_session_cookies({"hatch_sess": "s"}) == ["hatch_native_auth_device"]
+    assert missing_session_cookies({"hatch_sess": "s"}) == []
+    assert missing_session_cookies({"hatch_native_auth_device": "d"}) == ["hatch_sess"]
 
 
 async def test_browser_set_cookies_host_prefix_uses_url():
