@@ -34,10 +34,12 @@ from ...errors import (
     Muse2APIError,
     UpstreamAuthError,
     UpstreamError,
+    UpstreamProxyError,
     UpstreamQuotaError,
     UpstreamRefused,
     UpstreamTimeout,
 )
+from ...net.proxy import ProxyRelay, TunnelError, check_tunnel, parse_proxy
 from ...upstream import muse
 from ..base import (
     ChatRequest,
@@ -208,6 +210,8 @@ class BrowserDriver(MuseDriver):
         # One browser context (cookie jar) per account, holding up to
         # account_max_concurrency tabs; each request checks one tab out.
         self._contexts: dict[str, str] = {}
+        # context id -> (proxy URL it was created with, its relay)
+        self._routes: dict[str, tuple[str, ProxyRelay | None]] = {}
         self._tabs: dict[str, list[Tab]] = {}
         self._opening: dict[str, int] = {}
         self._tab_cond = asyncio.Condition()
@@ -243,6 +247,7 @@ class BrowserDriver(MuseDriver):
             await self._browser.close()
         if self._chromium:
             await self._chromium.stop()
+        await self._close_relays()
 
     async def health(self) -> dict[str, Any]:
         ok = self._browser is not None and not self._browser.closed
@@ -292,6 +297,7 @@ class BrowserDriver(MuseDriver):
         per-account limit. An idle tab matching ``prefer`` wins; without one, a new
         tab beats reusing (and so wiping) a tab that holds another conversation.
         Pair every call with ``_checkin``."""
+        await self._follow_route(account)
         limit = max(1, self.settings.account_max_concurrency)
         dead: list[Tab] = []
         tab: Tab | None = None
@@ -346,6 +352,7 @@ class BrowserDriver(MuseDriver):
         ws_url = await self._chromium.start()
         self._browser = await CDPSession.connect(ws_url)
         self._contexts.clear()
+        await self._close_relays()
         return self._browser
 
     async def _browser_send(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -362,11 +369,82 @@ class BrowserDriver(MuseDriver):
             await self._ensure_browser()
             if ctx := self._contexts.get(account.id):
                 return ctx
-            res = await self._browser_send(
-                "Target.createBrowserContext", {"disposeOnDetach": False},
-            )
-            self._contexts[account.id] = res["browserContextId"]
-            return res["browserContextId"]
+            proxy = self.resolve_proxy(account)
+            params: dict[str, Any] = {"disposeOnDetach": False}
+            relay: ProxyRelay | None = None
+            if proxy:
+                relay = ProxyRelay(parse_proxy(proxy))
+                params["proxyServer"] = await relay.start()
+            try:
+                res = await self._browser_send("Target.createBrowserContext", params)
+            except BaseException:
+                if relay:
+                    await relay.close()
+                raise
+            context_id = res["browserContextId"]
+            self._contexts[account.id] = context_id
+            self._routes[context_id] = (proxy, relay)
+            return context_id
+
+    # ------------------------------------------------------------ proxies
+    async def _check_proxy(self, proxy: str) -> None:
+        """Raise :class:`UpstreamProxyError` unless the proxy can reach muse.ai.
+        Without this a dead proxy only shows up as a page that never loads."""
+        try:
+            await check_tunnel(parse_proxy(proxy), urlsplit(muse.SITE).hostname or "")
+        except TunnelError as exc:
+            message = f"the account's proxy failed: {exc}"
+            raise UpstreamProxyError(message) from None
+
+    async def _blame_proxy(self, tab: Tab) -> None:
+        """Called when a page did not load: raises if the tab's proxy is the cause."""
+        proxy = self._routes.get(tab.context_id, ("", None))[0]
+        if proxy:
+            await self._check_proxy(proxy)
+
+    async def _follow_route(self, account: Account) -> None:
+        """Leave a context whose proxy is no longer the account's."""
+        try:
+            proxy = self.resolve_proxy(account)
+        except UpstreamProxyError:
+            await self.proxy_changed(account)
+            raise
+        context_id = self._contexts.get(account.id)
+        if context_id and self._routes.get(context_id, ("", None))[0] != proxy:
+            await self.proxy_changed(account)
+
+    async def proxy_changed(self, account: Account) -> None:
+        """Retire the account's context: idle tabs close now, a tab serving a request
+        finishes it and closes at check-in, and new tabs get a new context."""
+        warming = self._warming.get(account.id)
+        if warming and warming is not asyncio.current_task():
+            warming.cancel()
+        async with self._ctx_lock:
+            context_id = self._contexts.pop(account.id, None)
+        async with self._tab_cond:
+            idle = self._retire_tabs(account)
+        for tab in idle:
+            await self._close_tab(tab)
+        async with self._tab_cond:
+            used = any(t.context_id == context_id for t in self._tabs.get(account.id, []))
+        if context_id and not used:
+            await self._dispose_context(context_id)
+
+    async def _dispose_context(self, context_id: str) -> None:
+        _, relay = self._routes.pop(context_id, ("", None))
+        if self._browser and not self._browser.closed:
+            with contextlib.suppress(Exception):
+                await self._browser.send(
+                    "Target.disposeBrowserContext", {"browserContextId": context_id},
+                )
+        if relay:
+            await relay.close()
+
+    async def _close_relays(self) -> None:
+        routes, self._routes = self._routes, {}
+        for _, relay in routes.values():
+            if relay:
+                await relay.close()
 
     async def _open_tab(self, account: Account) -> Tab:
         if missing := muse.missing_session_cookies(account.cookies):
@@ -376,6 +454,8 @@ class BrowserDriver(MuseDriver):
         if self._chromium is None:
             message = "chromium process was never started"
             raise RuntimeError(message)
+        if account.id not in self._contexts and (proxy := self.resolve_proxy(account)):
+            await self._check_proxy(proxy)
         context_id = await self._context(account)
         # A window per tab: Chromium throttles background tabs of a shared window,
         # which made parallel requests on one account run one after another.
@@ -392,7 +472,10 @@ class BrowserDriver(MuseDriver):
         await session.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
         await session.send("Page.setWebLifecycleState", {"state": "active"})
         await self._set_cookies(session, account)
-        return Tab(account.id, context_id, target_id, session)
+        tab = Tab(account.id, context_id, target_id, session)
+        # The proxy changed while this tab was opening: serve one request, then close.
+        tab.stale = self._contexts.get(account.id) != context_id
+        return tab
 
     async def _close_tab(self, tab: Tab) -> None:
         """Idempotent; marks the tab closed first so a cancelled close never leaves it
@@ -407,18 +490,19 @@ class BrowserDriver(MuseDriver):
             tabs = self._tabs.get(tab.account_id, [])
             if tab in tabs:
                 tabs.remove(tab)
-            last = not tabs and not self._opening.get(tab.account_id)
-            context_id = self._contexts.pop(tab.account_id, None) if last else None
+            context_id: str | None = None
+            if self._contexts.get(tab.account_id) == tab.context_id:
+                if not tabs and not self._opening.get(tab.account_id):
+                    context_id = self._contexts.pop(tab.account_id, None)
+            elif not any(t.context_id == tab.context_id for t in tabs):
+                context_id = tab.context_id  # retired by a proxy change
             self._tab_cond.notify_all()
         await tab.session.close()
         if self._browser and not self._browser.closed:
             with contextlib.suppress(Exception):
                 await self._browser.send("Target.closeTarget", {"targetId": tab.target_id})
-            if context_id:
-                with contextlib.suppress(Exception):
-                    await self._browser.send(
-                        "Target.disposeBrowserContext", {"browserContextId": context_id},
-                    )
+        if context_id:
+            await self._dispose_context(context_id)
 
     @staticmethod
     async def _set_cookies(session: CDPSession, account: Account) -> None:
@@ -571,6 +655,7 @@ class BrowserDriver(MuseDriver):
                 # silently take this request's prompt.
                 if state.get("ready") and state.get("path") == "/thread/new":
                     return
+        await self._blame_proxy(tab)
         head = (state.get("head") or "").lower()
         if any(h in head for h in dom.LOGIN_HINTS):
             message = "muse.ai redirected to login; cookies are no longer valid"
@@ -700,6 +785,7 @@ class BrowserDriver(MuseDriver):
             await asyncio.sleep(0.25)
             if await self._on_thread(tab):
                 return
+        await self._blame_proxy(tab)
         message = "saved conversation did not become ready"
         raise UpstreamTimeout(message)
 
@@ -1308,7 +1394,7 @@ class BrowserDriver(MuseDriver):
         return idle
 
     async def renew_session(self, account: Account) -> SessionInfo:
-        info = await muse.renew_session(account.cookies)
+        info = await muse.renew_session(account.cookies, proxy=self.resolve_proxy(account))
         # Cookies live in the account's browser context, so writing the rotated ones
         # through any open tab updates every tab and keeps hot and warm pages alive.
         async with self._tab_cond:

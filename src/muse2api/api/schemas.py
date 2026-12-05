@@ -71,6 +71,7 @@ class AccountCreate(BaseModel):
     cookies: dict[str, str] | str | list[dict[str, Any]]
     cookie_expires: dict[str, int] = Field(default_factory=dict)
     enabled: bool = True
+    proxy_id: str = ""
 
 
 class AccountsImportRequest(BaseModel):
@@ -82,8 +83,28 @@ class AccountsImportRequest(BaseModel):
 class AccountUpdate(BaseModel):
     label: str | None = None
     enabled: bool | None = None
-    cookies: dict[str, str] | None = None
+    cookies: dict[str, str] | str | list[dict[str, Any]] | None = None
+    """Replaces all cookies. Takes the same three formats as ``AccountCreate``."""
     cookie_expires: dict[str, int] | None = None
+    proxy_id: str | None = None
+    """Omit to keep the current proxy; ``""`` removes it."""
+
+
+class ProxyCreate(BaseModel):
+    """One proxy (``url``), or several as lines of ``name | address`` in ``text``."""
+    name: str = Field(default="", max_length=100)
+    url: str = Field(default="", max_length=2048)
+    text: str = Field(default="", max_length=65536)
+
+
+class ProxyTest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class ProxyUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=100)
+    url: str | None = Field(default=None, max_length=2048)
+    """Omit or leave empty to keep the current address and password."""
 
 
 class KeyCreate(BaseModel):

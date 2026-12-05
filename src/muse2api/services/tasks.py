@@ -123,6 +123,16 @@ class TaskManager:
                 except Exception:
                     log.exception("on_finish hook failed for task %s", task.id)
 
+    def clear(self, *, failed_only: bool = False) -> int:
+        """Forget finished tasks; queued and running ones always stay."""
+        gone = [t.id for t in self._tasks.values()
+                if t.finished and (not failed_only or t.status == TaskStatus.FAILED)]
+        for task_id in gone:
+            del self._tasks[task_id]
+        if gone:
+            self._persist()
+        return len(gone)
+
     async def cancel(self, task_id: str) -> bool:
         running = self._running.get(task_id)
         if running is None:

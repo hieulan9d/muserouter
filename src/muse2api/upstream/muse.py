@@ -17,19 +17,17 @@ from typing import Any, NamedTuple, cast
 import httpx
 
 from ..drivers.base import SessionInfo
-from ..errors import UpstreamAuthError, UpstreamError
+from ..errors import UpstreamAuthError, UpstreamError, UpstreamProxyError
 
 SITE = "https://muse.ai"
 NEW_THREAD_URL = f"{SITE}/thread/new"
 SESSION_API = f"{SITE}/api/session"
 VM_WAKE_API = f"{SITE}/api/hatch/vm/wake"
 
-# Cookies that together make up a logged-in session.
-# Cookies an account must have. As of 2026-10 muse.ai no longer sets hatch_gw /
-# hatch_vml for every logged-in session, so they are optional: forwarded when
-# present, but not required.
-SESSION_COOKIES = ("hatch_sess", "hatch_native_auth_device")
-OPTIONAL_SESSION_COOKIES = ("hatch_gw", "hatch_vml")
+# Cookies an account must have. Only the session cookie is required. muse.ai does
+# not set the others for every logged-in session: they are forwarded when present.
+SESSION_COOKIES = ("hatch_sess",)
+OPTIONAL_SESSION_COOKIES = ("hatch_vml", "hatch_native_auth_device", "hatch_gw")
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -97,6 +95,7 @@ async def renew_session(
     poll_s: float = WAKE_POLL_SECONDS,
     sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
+    proxy: str = "",
 ) -> SessionInfo:
     """Hit the session endpoint, which rotates short-lived cookies via Set-Cookie,
     and optionally wake the account's cloud workspace so the first request is fast.
@@ -107,7 +106,10 @@ async def renew_session(
     last state seen while polling (None when no poll succeeded) and
     ``meta["vm_wake_ok"]`` is True for RUNNING, False for any other state seen, and
     None when no state was seen. ``meta["vm_wake_http"]`` records the wake's own
-    status code (or exception name) for diagnosis."""
+    status code (or exception name) for diagnosis.
+
+    With ``proxy`` set every call goes through it and the ``*_proxy``
+    environment variables are ignored; without it they apply as before."""
     headers = {
         "User-Agent": USER_AGENT,
         "Origin": SITE,
@@ -116,8 +118,20 @@ async def renew_session(
     }
     jar = dict(cookies)
     expires: dict[str, int] = {}
-    async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
-        resp = await client.get(SESSION_API, headers={"Cookie": cookie_header(jar)})
+    route: dict[str, Any] = {"proxy": proxy, "trust_env": False} if proxy else {}
+    async with httpx.AsyncClient(timeout=timeout, headers=headers, **route) as client:
+        try:
+            resp = await client.get(SESSION_API, headers={"Cookie": cookie_header(jar)})
+        except httpx.HTTPError as exc:
+            if not proxy:
+                raise
+            # Type only: the exception text may carry the proxy address.
+            message = f"session request through the proxy failed ({type(exc).__name__})"
+            raise UpstreamProxyError(message) from None
+        if resp.status_code == 403 and proxy:
+            # More likely the proxy's IP or region than a dead session.
+            message = "muse.ai refused the request (HTTP 403); check the proxy's IP and region"
+            raise UpstreamProxyError(message)
         if resp.status_code in (401, 403):
             message = f"session rejected by upstream (HTTP {resp.status_code})"
             raise UpstreamAuthError(message)

@@ -6,8 +6,8 @@ click.
 
 ## Why this is needed
 
-The core muse.ai cookies (`hatch_sess`, `hatch_native_auth_device`, plus
-`hatch_gw` / `hatch_vml` when muse.ai sets them) are all `httpOnly`, which means regular web-page
+The core muse.ai cookies (`hatch_sess`, plus `hatch_native_auth_device`,
+`hatch_gw` and `hatch_vml` when muse.ai sets them) are all `httpOnly`, which means regular web-page
 JavaScript cannot read them. Only a browser extension with the `cookies`
 permission can access them.
 

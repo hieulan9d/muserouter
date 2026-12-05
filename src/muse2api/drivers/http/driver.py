@@ -43,4 +43,4 @@ class HttpDriver(MuseDriver):
         yield ""  # pragma: no cover  (makes this an async generator)
 
     async def renew_session(self, account: Account) -> SessionInfo:
-        return await muse.renew_session(account.cookies)
+        return await muse.renew_session(account.cookies, proxy=self.resolve_proxy(account))

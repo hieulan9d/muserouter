@@ -316,6 +316,8 @@ class ChromiumProcess:
             "--disable-dev-shm-usage",
             "--disable-background-networking",
             "--autoplay-policy=no-user-gesture-required",
+            # No UDP outside the proxy, so WebRTC cannot show the machine's own IP.
+            "--webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--window-size=1440,2200",
             "about:blank",
         ]

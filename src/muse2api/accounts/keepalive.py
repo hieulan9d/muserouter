@@ -14,7 +14,7 @@ import time
 from typing import Any
 
 from ..drivers.base import MuseDriver
-from ..errors import FeatureNotImplemented, UpstreamAuthError
+from ..errors import FeatureNotImplemented, UpstreamAuthError, UpstreamProxyError
 from .model import AccountStatus
 from .pool import AccountPool, note_wake
 
@@ -28,6 +28,11 @@ async def renew_account(pool: AccountPool, driver: MuseDriver, account_id: str) 
     try:
         info = await driver.renew_session(acc)
     except FeatureNotImplemented as exc:
+        return {"ok": False, "error": exc.message}
+    except UpstreamProxyError as exc:
+        # Says nothing about the session: keep the status, show why.
+        acc.last_error = exc.message
+        await pool.upsert(acc)
         return {"ok": False, "error": exc.message}
     except UpstreamAuthError as exc:
         acc.status = AccountStatus.INVALID

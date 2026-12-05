@@ -137,3 +137,8 @@ class Gateway:
 
     async def generate_video(self, req: VideoRequest) -> MediaResult:
         return await self._run(lambda acc: self.driver.generate_video(acc, req), kind="video")
+
+    async def generate_video_on(self, account_id: str, req: VideoRequest) -> MediaResult:
+        """One video on the named account, with no failover: tells whether it can."""
+        async with self.pool.lease_account(account_id) as lease:
+            return await self.driver.generate_video(lease.account, req)

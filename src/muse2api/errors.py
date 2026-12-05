@@ -47,6 +47,18 @@ class FeatureNotImplemented(Muse2APIError):
     code = "not_implemented"
 
 
+class Conflict(Muse2APIError):
+    status_code = 409
+    error_type = "invalid_request_error"
+    code = "conflict"
+
+
+class ProxyStoreError(Muse2APIError):
+    """``proxies.json`` cannot be read."""
+
+    code = "proxy_store_unreadable"
+
+
 # --- capacity ---
 class NoAccountAvailable(Muse2APIError):
     status_code = 503
@@ -68,6 +80,12 @@ class UpstreamAuthError(UpstreamError):
     """The account's session is invalid; the account should be marked invalid."""
 
     code = "upstream_auth_failed"
+
+
+class UpstreamProxyError(UpstreamError):
+    """The account's proxy cannot be used. The account cools down; its session is fine."""
+
+    code = "upstream_proxy_failed"
 
 
 class UpstreamQuotaError(UpstreamError):
