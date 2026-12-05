@@ -31,6 +31,9 @@ class Account(BaseModel):
         default_factory=dict, description="cookie name -> unix expiry seconds",
     )
 
+    proxy_id: str = ""
+    """Entry of the proxy list this account goes out through; empty for none."""
+
     created_at: float = Field(default_factory=_now)
     last_used_at: float = 0.0
     cooldown_until: float = 0.0

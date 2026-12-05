@@ -174,7 +174,7 @@ docker compose up -d --build
 ### Use a real account (browser driver)
 
 1. Install Chromium or Chrome and set `MUSE2API_DRIVER=browser` in `.env`.
-2. Export the cookies from a browser that is logged in to muse.ai. At least `hatch_sess` and `hatch_native_auth_device` are required; `hatch_gw` and `hatch_vml` are passed through when present. Import all muse.ai cookies, including `__Host-` ones.
+2. Export the cookies from a browser that is logged in to muse.ai. Only `hatch_sess` is required; `hatch_native_auth_device`, `hatch_gw` and `hatch_vml` are passed through when present. Import all muse.ai cookies, including `__Host-` ones.
 3. Import the account through the Admin API (see the example below).
 
 ## API examples
@@ -286,6 +286,7 @@ curl http://localhost:18610/admin/accounts \
 | GET | `/admin/accounts/{id}/quota[?refresh=1]` | Quota snapshot (cached 30 min; `refresh=1` reads it again; 409 `account_busy` when every tab is busy) |
 | GET | `/admin/extension.zip` | The cookie-import Chrome extension |
 | GET | `/admin/status` · `/admin/tasks` | Service status · task list |
+| DELETE | `/admin/tasks[?failed_only=true]` | Clear finished tasks from the history (queued and running ones are kept) |
 | GET/POST/PATCH/DELETE | `/admin/keys[/{id}]` | Client API keys (create returns the key once; PATCH renames / revokes) |
 | GET | `/admin/requests` · `/admin/stats?window=1h\|24h\|7d` | Request log (filters: `key_id`, `account_id`, `status=2xx\|4xx\|5xx`, `path`, `since`, `hide_polls`) · aggregates |
 | GET | `/dashboard` | Web dashboard (asks for the admin key in the browser) |
@@ -326,6 +327,27 @@ The muse.ai session cookies are httpOnly, so page scripts cannot read them; a sm
 The extension reads the muse.ai cookies with their expiry and posts them to `POST /admin/accounts`. Its only fixed host permission is `muse.ai`; it asks for the gateway's origin when you save it, and never stores the cookies. See [its README](src/muse2api/web/extension/README.md) for details.
 
 Besides the admin key and `MUSE2API_API_KEY` (still accepted, logged as `legacy`), `/v1/*` accepts any non-revoked key created on the dashboard or with `POST /admin/keys {"name": "..."}`. Keys look like `m2a-...` and are shown once; `data/keys.json` stores only their SHA-256 hash and an 8-character prefix. Every `/v1/*` request (except `/v1/media/*` downloads) is recorded in `data/requests.db` (SQLite) with its key, model, account, status, latency and client IP (`CF-Connecting-IP` / `X-Forwarded-For` aware). Task status polls are flagged so the dashboard and stats can leave them out.
+
+## Per-account proxies
+
+Add proxies on the dashboard's **Proxy** page, then pick one on each account card (or while importing cookies). HTTP, HTTPS and SOCKS5 work, with or without a username and password.
+
+- An account with a proxy uses it for both its browser context and session renewal. The `*_proxy` environment variables and `MUSE2API_BROWSER_PROXY` do not apply to it.
+- Accounts without a proxy behave as before.
+- It fails closed: a dead, deleted or unreadable proxy is an error, never a direct connection. A proxy that accounts still use cannot be deleted.
+- Changing a proxy lets running requests finish on the old route; new requests use the new one.
+- Chromium is started with `--webrtc-ip-handling-policy=disable_non_proxied_udp`, so WebRTC cannot reveal the server's IP.
+
+| Method | Path | |
+|---|---|---|
+| `GET` / `POST` | `/admin/proxies` | list; add `{"url": ...}` or `{"text": "name \| host:port:user:pass
+..."}` |
+| `PATCH` / `DELETE` | `/admin/proxies/{id}` | rename or change the address; delete (409 while in use) |
+| `POST` | `/admin/proxies/{id}/test` | show the exit IP (calls api.ipify.org) |
+| `POST` | `/admin/proxies/test-url` | `{"url": ...}`: test an address without saving it |
+| `PATCH` | `/admin/accounts/{id}` | `{"proxy_id": "px_..."}`, or `""` for none |
+
+Limits: proxy passwords are stored in plain text in `data/proxies.json` (protect the data directory); the loopback relay that signs in to a proxy does not authenticate local processes; HTTP and SOCKS5 proxies receive the password unencrypted; images fetched from URLs in API requests are downloaded directly. Logging in to muse.ai to get cookies happens in your own browser, not through these proxies.
 
 ## Configuration
 

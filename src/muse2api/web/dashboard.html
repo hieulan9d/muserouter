@@ -8,7 +8,7 @@
 <title>muse2api dashboard</title>
 <script>
   // Apply the saved theme before first paint.
-  try { const t = localStorage.getItem("muse2api.theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}
+  try { const t = localStorage.getItem("muse2api.theme") || "dark"; if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}
 </script>
 <style>
 :root {
@@ -350,6 +350,49 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   table.resp tr.sep { background: var(--panel-2); }
 }
 .m-status { display: none; }
+
+/* ---------- orange theme ---------- */
+:root, :root[data-theme="light"] { --accent: #c2410c; --accent-hover: #9a3412; --accent-text: #fff; --accent-soft: #ffedd5; --bar: #ea580c; --side-accent: #fb923c; }
+:root[data-theme="dark"] {
+  --bg: #09090b; --panel: #141417; --panel-2: #1c1c21; --panel-3: #26262c; --border: #2a2a31; --border-strong: #3a3a43;
+  --text: #f4f4f5; --muted: #a1a1aa; --faint: #71717a;
+  --accent: #ea580c; --accent-hover: #fb923c; --accent-text: #fff; --accent-soft: #2a1710; --bar: #ea580c;
+  --side-bg: #0b0b0e; --side-2: #17171b; --side-border: #222228; --side-accent: #fb923c;
+}
+.panel { border-radius: 14px; }
+.wordmark .glyph { background: linear-gradient(140deg, #fb923c, #c2410c); color: #fff; }
+.page-head { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px 18px; align-items: center; }
+.page-head h1 { font-size: 16px; }
+.side nav a[aria-current="page"] { background: var(--accent-soft); color: var(--side-accent); }
+:root:not([data-theme="dark"]) .side nav a[aria-current="page"] { background: var(--side-2); }
+main { margin: 0 auto; }
+.side-status { border: 1px solid var(--side-border); border-radius: 10px; padding: 8px 10px; font-size: 12px; display: grid; grid-template-columns: 1fr auto; gap: 5px 8px; color: var(--side-muted); }
+.side-status b { color: var(--side-accent); font-weight: 600; text-align: right; }
+.tiles + .tiles { margin-top: 10px; }
+.tiles.pool { margin-bottom: 14px; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.steps { margin: 6px 0 14px; padding-left: 20px; line-height: 1.9; font-size: 13px; }
+.copyrow { display: flex; gap: 8px; }
+.copyrow input { flex: 1; }
+.block { margin-top: 12px; }
+/* trang Lấy Cookie & Import */
+#page-cookie .block > h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; font-size: 15px; font-weight: 650; text-transform: none; letter-spacing: 0; color: var(--text); }
+#page-cookie .block > h2 svg { color: var(--accent); }
+#page-cookie .lead { font-size: 13px; color: var(--muted); margin: 0 0 12px; }
+.cookie-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; margin-top: 12px; }
+@media (max-width: 720px) { .cookie-grid { grid-template-columns: minmax(0, 1fr); } }
+.acc-actions { flex-wrap: wrap; }
+.video-test { flex-wrap: wrap; overflow-wrap: anywhere; }
+.acc-actions { align-items: center; gap: 4px; }
+.acc-btn { width: 29px; height: 29px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--text); font-size: 14px; cursor: pointer; padding: 0; }
+.acc-btn:hover:not(:disabled) { border-color: var(--accent); }
+.acc-btn:disabled { opacity: .4; cursor: default; }
+.acc-btn.hot { color: var(--accent); }
+.acc-btn.del { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, transparent); }
+.acc-on { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.acc-reset { padding: 0 14px 8px 16px; }
+.cards { grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); }
+#modal-body textarea.cookie-paste { width: 100%; min-height: 110px; }
 </style>
 </head>
 <body>
@@ -372,9 +415,9 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
 <!-- login screen -->
 <div class="login" id="login" hidden>
   <div class="login-card">
-    <div class="wordmark"><span class="glyph">m2a</span><span>muse2api<small>Admin console</small></span></div>
+    <div class="wordmark"><span class="glyph">MR</span><span>MuseRouter<small>AI Gateway · Local</small></span></div>
     <h1>Sign in</h1>
-    <p>Enter the admin key. If <span class="mono">MUSE2API_ADMIN_KEY</span> is not set, it is the API key in <span class="mono">data/api_key</span> next to the server. This browser remembers it in local storage after you sign in.</p>
+    <p>Enter the admin key. If <span class="mono">MUSE2API_ADMIN_KEY</span> is not set, it is the API key in <span class="mono">data/api_key</span> next to the server. Keys issued on the dashboard are for <span class="mono">/v1/*</span> only and do not work here. This browser remembers it in local storage after you sign in.</p>
     <form id="login-form" autocomplete="on">
       <input type="text" name="username" value="admin" autocomplete="username" hidden>
       <label class="f">Admin key<input type="password" id="login-key" autocomplete="current-password" required></label>
@@ -386,19 +429,23 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
 
 <div class="app" id="app" hidden>
   <aside class="side" id="side" aria-label="Navigation">
-    <div class="wordmark"><span class="glyph" aria-hidden="true">m2a</span><span>muse2api<small id="version">admin</small></span></div>
+    <div class="wordmark"><span class="glyph" aria-hidden="true">MR</span><span>MuseRouter<small id="version">AI Gateway · Local</small></span></div>
     <div class="health" id="health" role="status" aria-live="polite">
       <span class="pulse" id="health-dot"></span><b id="health-text">Checking…</b><small id="health-sub">&nbsp;</small>
     </div>
     <nav>
-      <div class="navlabel">Manage</div>
-      <a href="#overview" data-page="overview"><svg class="i"><use href="#i-overview"/></svg>Overview</a>
-      <a href="#accounts" data-page="accounts"><svg class="i"><use href="#i-accounts"/></svg>Accounts<span class="count" id="nav-accounts"></span></a>
-      <a href="#chat" data-page="chat"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h16v11H9l-5 4z"/></svg>Chat test</a>
-      <a href="#keys" data-page="keys"><svg class="i"><use href="#i-keys"/></svg>API Keys<span class="count" id="nav-keys"></span></a>
+      <a href="#accounts" data-page="accounts"><svg class="i"><use href="#i-accounts"/></svg>Account Pool<span class="count" id="nav-accounts"></span></a>
+      <a href="#proxies" data-page="proxies"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>Quản lý Proxy<span class="count" id="nav-proxies"></span></a>
+      <a href="#connect" data-page="connect"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></svg>Kết nối</a>
+      <a href="#cookie" data-page="cookie"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9 9h.01M15 14h.01M9 15h.01M14 8h.01"/></svg>Lấy Cookie &amp; Import</a>
+      <a href="#tasks" data-page="tasks"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Lịch sử Task<span class="count" id="nav-tasks"></span></a>
+      <a href="#chat" data-page="chat"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h16v11H9l-5 4z"/></svg>Test API</a>
+      <a href="#overview" data-page="overview"><svg class="i"><use href="#i-overview"/></svg>Tổng quan</a>
       <a href="#requests" data-page="requests"><svg class="i"><use href="#i-requests"/></svg>Requests</a>
+      <a href="#keys" data-page="keys"><svg class="i"><use href="#i-keys"/></svg>API Keys<span class="count" id="nav-keys"></span></a>
     </nav>
     <div class="side-foot">
+      <div class="side-status"><span>Dịch vụ API</span><b id="st-api">…</b><span>Chrome CDP</span><b id="st-cdp">…</b><span>Cổng dịch vụ</span><b id="st-port">…</b></div>
       <div class="themes" role="group" aria-label="Theme">
         <button type="button" data-theme="auto" title="Follow system" aria-label="Follow system"><svg class="i"><use href="#i-auto"/></svg></button>
         <button type="button" data-theme="light" title="Light" aria-label="Light"><svg class="i"><use href="#i-sun"/></svg></button>
@@ -447,42 +494,114 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       <!-- accounts -->
       <section class="page" id="page-accounts" hidden>
         <div class="page-head">
-          <div class="grow"><h1>Accounts</h1><div class="sub">muse.ai accounts in the pool. An account that runs out of quota comes back when its cooldown ends.</div></div>
+          <div class="grow"><h1>Account Pool</h1><div class="sub">Tài khoản muse.ai đang dùng. Tài khoản hết quota sẽ tự quay lại sau thời gian nghỉ.</div></div>
           <div class="tools">
-            <button class="btn" id="acc-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
-            <button class="btn" id="acc-ext-dl" type="button" title="Download the Chrome extension to import muse.ai cookies"><svg class="i" viewBox="0 0 24 24"><path d="M12 15l-4-4h3V4h2v7h3l-4 4z"/><path d="M5 18h14v2H5z"/></svg>Download extension</button>
-            <button class="btn" id="acc-bulk-toggle" type="button" title="Import many cookies at once">Bulk import</button>
-            <button class="btn" id="acc-manual-toggle" type="button" title="Nhập riêng từng cookie">Thêm thủ công</button>
+            <button class="btn" id="acc-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Làm mới</button>
+            <a class="btn" href="#cookie" style="text-decoration:none;color:inherit">Thêm tài khoản</a>
+            <button class="btn primary" id="acc-keepalive" type="button">Keep-alive tất cả</button>
           </div>
         </div>
+        <div class="tiles" id="pool-requests"></div>
+        <div class="tiles pool" id="pool-accounts"></div>
         <div class="summary" id="acc-summary"></div>
         <div class="cards" id="accounts"></div>
-        <form class="bulk-import panel pad" id="manual-import" autocomplete="off" hidden>
-          <h2 style="margin-top:0">Nhập riêng từng cookie</h2>
-          <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Cookie bắt buộc: <span class="mono">hatch_sess</span> và <span class="mono">hatch_native_auth_device</span>. <span class="mono">hatch_gw</span> và <span class="mono">hatch_vml</span> là tùy chọn, thiếu vẫn dùng được.</p>
+        <h2>Yêu cầu gần đây</h2>
+        <div class="panel"><div class="list" id="pool-recent"></div></div>
+      </section>
+
+      <!-- connect -->
+      <section class="page" id="page-connect" hidden>
+        <div class="page-head"><div class="grow"><h1>Kết nối</h1><div class="sub">Thông tin để phần mềm khác gọi API của gateway này.</div></div>
+          <div class="tools"><button class="btn" id="cn-curl" type="button">Sao chép mẫu cURL</button></div></div>
+        <div class="panel pad">
+          <label class="f">BASE URL (địa chỉ endpoint)<span class="copyrow"><input type="text" id="cn-base" readonly><button class="btn" type="button" data-copy="cn-base">Sao chép</button></span></label>
+          <label class="f block">API Key dùng cho client<span class="copyrow"><input type="password" id="cn-key" readonly placeholder="Bấm «Tạo key mới». Key chỉ hiện một lần."><button class="btn" type="button" data-show="cn-key">Hiện</button><button class="btn" type="button" data-copy="cn-key">Sao chép</button><button class="btn primary" type="button" id="cn-new">Tạo key mới</button></span></label>
+          <p class="muted" style="font-size:12.5px">Server chỉ lưu mã băm của key nên không hiện lại được key cũ. Quản lý và thu hồi ở trang <a class="link" href="#keys">API Keys</a>. Key tạo ở đây <b>chỉ dùng để gọi <span class="mono">/v1/*</span></b>, không dùng được cho extension hay đăng nhập dashboard: hai chỗ đó cần <b>Admin key</b>, là nội dung file <span class="mono">data/api_key</span> cạnh phần mềm (hoặc <span class="mono">MUSE2API_ADMIN_KEY</span>).</p>
+          <p style="font-size:13px">Model: <span class="mono" id="cn-models">muse-spark (chat), muse-image (ảnh), muse-video (video)</span></p>
+        </div>
+      </section>
+
+      <!-- cookie -->
+      <section class="page" id="page-cookie" hidden>
+        <div class="page-head"><div class="grow"><h1>Lấy Cookie &amp; Import</h1><div class="sub">Đăng nhập muse.ai trên trình duyệt của bạn, rồi đưa cookie vào gateway.</div></div></div>
+        <div class="panel pad">
+          <h2 style="margin-top:0">Cách 1: Dùng Chrome Extension (khuyên dùng)</h2>
+          <ol class="steps">
+            <li><button class="btn primary sm" id="acc-ext-dl" type="button">Tải extension (.zip)</button> rồi giải nén ra một thư mục.</li>
+            <li>Mở <span class="mono">chrome://extensions</span>, bật <b>Developer mode</b>, bấm <b>Load unpacked</b> và chọn thư mục vừa giải nén.</li>
+            <li>Đăng nhập <span class="mono">https://muse.ai/</span>, bấm biểu tượng extension, điền BASE URL bên dưới và <b>Admin key</b>: nội dung file <span class="mono">data/api_key</span> cạnh phần mềm (hoặc <span class="mono">MUSE2API_ADMIN_KEY</span>). Không dùng key tạo ở trang Kết nối.</li>
+          </ol>
+          <label class="f">BASE URL<span class="copyrow"><input type="text" id="ck-base" readonly><button class="btn" type="button" data-copy="ck-base">Sao chép</button></span></label>
+        </div>
+        <form class="bulk-import panel pad block" id="manual-import" autocomplete="off">
+          <h2><svg class="i"><use href="#i-overview"/></svg>Cách 2: Nhập riêng từng Cookie</h2>
+          <p class="lead">Cookie bắt buộc: hatch_sess. hatch_vml, hatch_native_auth_device và hatch_gw là tùy chọn, thiếu vẫn dùng được.</p>
           <label class="f">Nhãn account<input type="text" name="label" placeholder="vd: acc-manual"></label>
-          <div class="grid2" style="margin-top:10px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))">
+          <div class="cookie-grid">
             <label class="f">hatch_sess<input type="text" name="hatch_sess" placeholder="Dán giá trị hatch_sess" spellcheck="false" required></label>
             <label class="f">hatch_gw (tùy chọn)<input type="text" name="hatch_gw" placeholder="Dán giá trị hatch_gw (có thể bỏ trống)" spellcheck="false"></label>
-            <label class="f">hatch_vml (tùy chọn)<input type="text" name="hatch_vml" placeholder="Dán giá trị hatch_vml (có thể bỏ trống)" spellcheck="false"></label>
-            <label class="f">hatch_native_auth_device<input type="text" name="hatch_native_auth_device" placeholder="Dán giá trị hatch_native_auth_device" spellcheck="false" required></label>
+            <label class="f">hatch_vml<input type="text" name="hatch_vml" placeholder="Dán giá trị hatch_vml" spellcheck="false"></label>
+            <label class="f">hatch_native_auth_device (tùy chọn)<input type="text" name="hatch_native_auth_device" placeholder="Dán giá trị hatch_native_auth_device (có thể bỏ trống)" spellcheck="false"></label>
           </div>
           <div style="display:flex;gap:8px;margin-top:12px;align-items:center">
             <button class="btn primary" type="submit">Import Account</button>
-            <button class="btn ghost" id="manual-cancel-btn" type="button">Đóng</button>
             <span id="manual-result" class="result" role="status" hidden></span>
           </div>
         </form>
-        <div class="bulk-import panel pad" id="bulk-import" hidden>
-          <h2 style="margin-top:0">Bulk cookie import</h2>
+        <div class="bulk-import panel pad block" id="bulk-import">
+          <h2 style="margin-top:0">Cách 3: Dán nhiều tài khoản</h2>
           <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Paste cookie strings here, one account per line, as <span class="mono">name | hatch_sess=...; hatch_gw=...;</span> or a bare cookie string. Sent to <span class="mono">/admin/accounts/import</span>.</p>
+          <label class="f" style="margin-bottom:8px">Proxy cho các tài khoản này<select id="bulk-proxy" data-proxy-pick></select></label>
           <textarea id="bulk-cookies" placeholder="acc-01 | hatch_sess=...; hatch_gw=...; hatch_vml=...&#10;acc-02 | hatch_sess=...; hatch_gw=...;"></textarea>
           <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
             <button class="btn primary" id="bulk-import-btn" type="button">Import</button>
-            <button class="btn ghost" id="bulk-cancel-btn" type="button">Close</button>
             <span id="bulk-result" class="result" hidden></span>
           </div>
         </div>
+      </section>
+
+      <!-- tasks -->
+      <section class="page" id="page-tasks" hidden>
+        <div class="page-head"><div class="grow"><h1>Lịch sử Task</h1><div class="sub">Tiến trình tạo ảnh và video bất đồng bộ.</div></div>
+          <div class="tools"><button class="btn" id="tk-refresh" type="button">Làm mới</button><button class="btn" id="tk-clear-failed" type="button">Xóa log fail</button><button class="btn danger" id="tk-clear" type="button">Xóa hết lịch sử</button></div></div>
+        <div class="panel tablewrap"><table>
+          <thead><tr><th>Task ID</th><th>Loại</th><th>Prompt</th><th>Trạng thái</th><th>Thời gian</th><th>Tạo lúc</th><th>Kết quả / lỗi</th><th>Thao tác</th></tr></thead>
+          <tbody id="tk-rows"></tbody>
+        </table></div>
+      </section>
+
+      <!-- proxies -->
+      <section class="page" id="page-proxies" hidden>
+        <div class="page-head">
+          <div class="grow"><h1>Proxy</h1><div class="sub">Thêm proxy vào đây, rồi chọn proxy trên thẻ tài khoản ở trang Account Pool. Proxy lỗi thì tài khoản báo lỗi, không chuyển sang đi trực tiếp.</div></div>
+          <div class="tools">
+            <button class="btn" id="px-test-all" type="button" title="Mỗi lần test gọi api.ipify.org qua proxy">Test tất cả</button>
+            <button class="btn" id="px-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
+          </div>
+        </div>
+        <div class="panel"><div class="list" id="px-list"></div></div>
+        <form class="panel pad block" id="px-one" autocomplete="off" method="post">
+          <h2 style="margin-top:0">Thêm proxy mới</h2>
+          <div class="fields">
+            <label class="f">Loại proxy<select name="scheme"><option value="http">HTTP</option><option value="socks5">SOCKS5</option><option value="https">HTTPS</option></select></label>
+            <label class="f">IP / Host<input type="text" name="host" required spellcheck="false" placeholder="203.0.113.10"></label>
+            <label class="f">Port<input type="text" name="port" required inputmode="numeric" placeholder="40628"></label>
+            <label class="f">Username (tùy chọn)<input type="text" name="username" spellcheck="false"></label>
+            <label class="f">Password (tùy chọn)<input type="password" name="password" autocomplete="new-password"></label>
+            <label class="f">Tên gợi nhớ (tùy chọn)<input type="text" name="name" placeholder="US-01"></label>
+          </div>
+          <div class="row block"><button class="btn primary" type="submit">+ Lưu proxy</button><button class="btn" type="button" id="px-one-test">Test kết nối</button><span id="px-one-result" class="result" role="status" hidden></span></div>
+        </form>
+        <details class="block"><summary style="cursor:pointer;font-weight:600;padding:6px 2px">Hoặc dán nhanh nhiều dòng proxy</summary>
+        <form class="bulk-import panel pad" id="px-add" autocomplete="off">
+                    <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Mỗi dòng một proxy: <span class="mono">socks5://user:pass@host:port</span>, <span class="mono">http://host:port</span>, <span class="mono">host:port:user:pass</span> (HTTP). Muốn đặt tên: <span class="mono">US-01 | host:port</span>.</p>
+          <textarea id="px-text" spellcheck="false" aria-label="Danh sách proxy" placeholder="US-01 | socks5://user:pass@host:1080&#10;host:8080:user:pass"></textarea>
+          <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+            <button class="btn primary" type="submit">Thêm vào kho</button>
+            <span id="px-result" class="result" role="status" hidden></span>
+          </div>
+        </form>
+        </details>
       </section>
 
       <!-- keys -->
@@ -589,10 +708,10 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   const STORE = "muse2api.adminKey";
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-  const PAGES = {overview: "Overview", accounts: "Accounts", chat: "Chat test", keys: "API Keys", requests: "Requests"};
+  const PAGES = {overview: "Tổng quan", accounts: "Account Pool", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
-    accounts: [], history: {}, keys: [], builtin: [], capabilities: {}, timer: null, modalOpen: false,
+    accounts: [], videoTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {}, timer: null, modalOpen: false,
   };
 
   // ---- helpers ----
@@ -685,11 +804,11 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   function applyTheme(t) {
     if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
     else delete document.documentElement.dataset.theme;
-    store.set("muse2api.theme", t === "auto" ? "" : t);
+    store.set("muse2api.theme", t);
     for (const b of $$(".themes button")) b.setAttribute("aria-pressed", String(b.dataset.theme === (t || "auto")));
   }
   for (const b of $$(".themes button")) b.addEventListener("click", () => applyTheme(b.dataset.theme));
-  applyTheme(store.get("muse2api.theme") || "auto");
+  applyTheme(store.get("muse2api.theme") || "dark");
 
   // ---- modal (in-page; never window.confirm/alert) ----
   // Each action: {label, value, cls, primary, collect(), check(value) -> error string}.
@@ -792,6 +911,10 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     for (const d of [$("#health-dot"), $("#top-dot")]) d.className = `pulse ${cls}`;
     $("#health-text").textContent = text;
     $("#health-sub").textContent = sub;
+    const driver = (st && st.driver) || {};
+    $("#st-api").textContent = failed ? "Mất kết nối" : "Sẵn sàng";
+    $("#st-cdp").textContent = failed ? "—" : driver.driver !== "browser" ? `không dùng (${driver.driver})` : driver.ok ? "Sẵn sàng" : "Lỗi";
+    $("#st-port").textContent = location.port || (location.protocol === "https:" ? "443" : "80");
     $("#top-dot").title = `${text} · ${sub}`;
   }
 
@@ -801,8 +924,9 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     catch (e) { if (!(e instanceof AuthError)) updateHealth(null, true); throw e; }
     state.capabilities = st.capabilities || {};
     state.accounts = acc.data || [];
+    await loadProxies();
     state.pool = st.accounts || {};
-    $("#version").textContent = `v${st.version} · ${(st.driver && st.driver.driver) || ""}`;
+    $("#version").textContent = `AI Gateway · v${st.version} · ${(st.driver && st.driver.driver) || ""}`;
     updateHealth(st);
     const t = now();
     const ready = state.accounts.filter((a) => accState(a, t).cls === "ok").length, total = state.accounts.length;
@@ -812,6 +936,128 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     nav.title = ready < total ? `${ready}/${total} accounts active` : "";
     return st;
   }
+
+  // ---- proxies ----
+  async function loadProxies() {
+    try {
+      state.proxies = (await api("/admin/proxies")).data || [];
+      state.proxyError = "";
+    } catch (e) {
+      if (e instanceof AuthError) throw e;
+      state.proxies = [];
+      state.proxyError = e.message || String(e);
+    }
+    $("#nav-proxies").textContent = state.proxies.length || "";
+    for (const sel of $$("select[data-proxy-pick]")) {
+      const keep = sel.value;
+      sel.innerHTML = proxyOptions(keep);
+    }
+  }
+  function proxyOptions(current) {
+    const option = (value, label) => `<option value="${esc(value)}" ${value === current ? "selected" : ""}>${esc(label)}</option>`;
+    const missing = current && !state.proxies.some((p) => p.id === current);
+    return option("", "Đi trực tiếp (không proxy)")
+      + state.proxies.map((p) => option(p.id, p.last_test && !p.last_test.ok ? `${p.name} (test lỗi)` : p.name)).join("")
+      + (missing ? option(current, `Không tìm thấy ${current}`) : "");
+  }
+  function proxyRow(a) {
+    return `<label class="f" style="margin:10px 12px 0">Proxy<select data-act="proxy">${proxyOptions(a.proxy_id || "")}</select></label>`;
+  }
+  function proxyItem(p) {
+    const t = p.last_test;
+    const badge = !t ? `<span class="badge plain b-mute">chưa test</span>`
+      : t.ok ? `<span class="badge plain b-ok">OK · ${esc(t.exit_ip)} · ${esc(t.latency_ms)} ms</span>`
+        : `<span class="badge plain b-err">lỗi</span>`;
+    const used = (p.accounts || []).map(accountLabel);
+    return `<div data-id="${esc(p.id)}" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px;border-bottom:1px solid var(--border)">
+      <div style="flex:1;min-width:220px">
+        <b>${esc(p.name)}</b> ${badge}
+        <div class="mono" style="font-size:12.5px;overflow-wrap:anywhere">${esc(p.url)}</div>
+        <div style="font-size:12.5px;color:var(--muted)">${used.length ? `Đang dùng: ${esc(used.join(", "))}` : "Chưa gắn tài khoản nào"}${t && !t.ok ? ` · ${esc(t.error)}` : ""}</div>
+      </div>
+      <button class="btn sm" type="button" data-px="test">Test</button>
+      <button class="btn sm ghost" type="button" data-px="edit">Sửa</button>
+      <button class="btn sm danger" type="button" data-px="delete" ${used.length ? `disabled title="Gỡ proxy khỏi các tài khoản trước"` : ""}>Xóa</button>
+    </div>`;
+  }
+  function renderProxies() {
+    $("#px-list").innerHTML = state.proxyError ? `<div class="empty">${esc(state.proxyError)}</div>`
+      : state.proxies.map(proxyItem).join("") || `<div class="empty">Chưa có proxy nào.</div>`;
+  }
+  async function loadProxiesPage() {
+    await loadAccounts();
+    renderProxies();
+  }
+  const testProxy = (id) => api(`/admin/proxies/${encodeURIComponent(id)}/test`, {method: "POST"});
+  $("#px-refresh").addEventListener("click", () => guarded(loadProxiesPage));
+  $("#px-test-all").addEventListener("click", () => guarded(async () => {
+    const btn = $("#px-test-all");
+    btn.disabled = true;
+    let ok = 0;
+    try {
+      for (const [i, p] of state.proxies.entries()) {
+        btn.textContent = `Đang test ${i + 1}/${state.proxies.length}…`;
+        if ((await testProxy(p.id)).ok) ok += 1;
+      }
+      toast(`${ok}/${state.proxies.length} proxy hoạt động`);
+      await loadProxiesPage();
+    } finally { btn.disabled = false; btn.textContent = "Test tất cả"; }
+  }));
+  $("#px-add").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = $("#px-text").value.trim();
+    if (!text) return;
+    const btn = e.currentTarget.querySelector("[type=submit]");
+    const result = $("#px-result");
+    btn.disabled = true;
+    guarded(async () => {
+      try {
+        const res = await api("/admin/proxies", {method: "POST", body: {text}});
+        const bad = res.errors || [];
+        result.textContent = `Đã thêm ${res.data.length} proxy`
+          + (bad.length ? `. Lỗi: ${bad.map((x) => `dòng ${x.line} (${x.error})`).join("; ")}` : "");
+        result.style.color = bad.length ? "var(--warn)" : "var(--ok)";
+        result.hidden = false;
+        // Keep only the lines that failed, so they can be corrected.
+        const lines = $("#px-text").value.trim().split("\n");
+        $("#px-text").value = bad.map((x) => lines[x.line - 1]).join("\n");
+        await loadProxiesPage();
+      } finally { btn.disabled = false; }
+    });
+  });
+  $("#px-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-px]");
+    if (!btn) return;
+    const id = btn.closest("[data-id]").dataset.id;
+    const p = state.proxies.find((x) => x.id === id);
+    const path = `/admin/proxies/${encodeURIComponent(id)}`;
+    guarded(async () => {
+      if (btn.dataset.px === "test") {
+        btn.disabled = true;
+        btn.textContent = "…";
+        try {
+          const res = await testProxy(id);
+          toast(res.ok ? `Proxy hoạt động, IP ra: ${res.exit_ip}` : `Proxy lỗi: ${res.error}`);
+        } finally { btn.disabled = false; btn.textContent = "Test"; }
+      } else if (btn.dataset.px === "edit") {
+        const change = await modal({
+          title: "Sửa proxy",
+          body: `<label class="f">Tên<input type="text" id="px-name" value="${esc(p.name)}"></label>
+            <label class="f" style="margin-top:10px">Địa chỉ mới<input type="text" id="px-url" spellcheck="false" autocomplete="off" placeholder="Để trống để giữ ${esc(p.url)}"></label>`,
+          actions: [{label: "Cancel", value: null},
+            {label: "Lưu", primary: true, cls: "primary", collect: () => ({name: $("#px-name").value.trim(), url: $("#px-url").value.trim()})}],
+        });
+        if (!change) return;
+        await api(path, {method: "PATCH", body: change});
+        toast("Đã lưu proxy");
+      } else {
+        if (!await confirmBox("Xóa proxy?", `<p>Xóa <b>${esc(p.name)}</b> khỏi kho.</p>`, "Xóa")) return;
+        await api(path, {method: "DELETE"});
+        toast("Đã xóa proxy");
+      }
+      await loadProxiesPage();
+    });
+  });
 
   // ---- accounts ----
   const isQuota = (a) => /quota|credit|out of (usage|messages)|limit reached|exhaust/i.test(a.last_error || "");
@@ -887,6 +1133,88 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     return `<div class="acc-note acc-session">${session} · ${Object.keys(a.cookies || {}).length} cookie${vm ? ` (VM: ${esc(vm)})` : ""}</div>`;
   }
 
+  function videoTestLine(a) {
+    const t = state.videoTests[a.id];
+    if (!t) return "";
+    const line = (cls, label, rest = "") => `<div class="cookie-exp video-test"><span class="badge plain ${cls}">${label}</span>${rest}</div>`;
+    if (t.status === "running") return line("b-warn", "Đang tạo video 3s…", "<span>có thể mất vài phút</span>");
+    if (t.status === "succeeded") return line("b-ok", "Tạo video OK", `<a class="link" href="${esc(t.url)}" target="_blank" rel="noopener">Xem video</a>`);
+    if (t.status === "cancelled") return line("b-warn", "Đã hủy test video");
+    return line("b-err", "Test video lỗi", `<span>${esc(t.error)}</span>`);
+  }
+
+  async function watchVideoTest(accountId, taskId) {
+    try {
+      for (;;) {
+        await new Promise((done) => setTimeout(done, 3000));
+        const task = (await api("/admin/tasks?limit=500")).data.find((x) => x.id === taskId);
+        if (!task) break;
+        if (task.status === "queued" || task.status === "running") continue;
+        state.videoTests[accountId] = {status: task.status, url: task.result?.url, error: task.error?.message || ""};
+        await loadAccountsPage();
+        return;
+      }
+    } catch (e) {
+      if (e instanceof AuthError) { delete state.videoTests[accountId]; return; }
+    }
+    // Lost track of it (history cleared or server unreachable); Lịch sử Task has the truth.
+    delete state.videoTests[accountId];
+    await guarded(loadAccountsPage);
+  }
+
+  const accButton = (act, glyph, label, cls = "", disabled = false) =>
+    `<button class="acc-btn ${cls}" type="button" data-act="${act}" title="${label}" aria-label="${label}" ${disabled ? "disabled" : ""}>${glyph}</button>`;
+
+  async function checkAccount(id) {
+    // The session first (it decides whether the account is usable), then its quota.
+    if (state.capabilities.renew_session) {
+      const res = await api(`/admin/accounts/${encodeURIComponent(id)}/renew`, {method: "POST"});
+      if (!res.ok) { toast(`Kiểm tra: session lỗi · ${res.error || "không rõ nguyên nhân"}`); return; }
+    }
+    try {
+      const q = (await api(`/admin/accounts/${encodeURIComponent(id)}/quota?refresh=1`)).quota || {};
+      const used = q.weekly_used_pct != null ? ` · đã dùng ${q.weekly_used_pct}% tuần` : "";
+      toast(`Kiểm tra OK${used}`);
+    } catch (e) {
+      if (e instanceof AuthError) throw e;
+      toast(`Session OK, chưa đọc được quota: ${e.message}`);
+    }
+  }
+
+  async function renameAccount(id, current) {
+    const label = await modal({
+      title: "Đổi tên tài khoản",
+      body: `<label class="f">Nhãn mới<input type="text" id="acc-label" maxlength="100" value="${esc(current)}" autocomplete="off"></label>`,
+      actions: [{label: "Hủy", value: null},
+        {label: "Lưu", primary: true, cls: "primary", collect: () => $("#acc-label").value.trim(),
+         check: (v) => v ? "" : "Hãy nhập tên."}],
+    });
+    if (!label) return false;
+    await api(`/admin/accounts/${encodeURIComponent(id)}`, {method: "PATCH", body: {label}});
+    toast("Đã đổi tên");
+    return true;
+  }
+
+  async function updateCookies(id) {
+    const pasted = await modal({
+      title: "Cập nhật cookie",
+      body: `<label class="f">Chuỗi Cookie hoặc JSON xuất từ extension cookie<textarea class="cookie-paste" id="acc-cookies" placeholder="hatch_sess=...; hatch_native_auth_device=..." spellcheck="false"></textarea></label>
+        <p class="muted" style="font-size:12.5px">Thay toàn bộ cookie cũ của tài khoản này. Cần có <span class="mono">hatch_sess</span>.</p>`,
+      actions: [{label: "Hủy", value: null},
+        {label: "Cập nhật", primary: true, cls: "primary",
+         collect: () => {
+           const text = $("#acc-cookies").value.trim();
+           if (!text.startsWith("[")) return text;
+           try { return JSON.parse(text); } catch { return null; }
+         },
+         check: (v) => v === null ? "JSON không đọc được." : v.length ? "" : "Hãy dán cookie."}],
+    });
+    if (!pasted) return false;
+    await api(`/admin/accounts/${encodeURIComponent(id)}`, {method: "PATCH", body: {cookies: pasted}});
+    toast("Đã cập nhật cookie");
+    return true;
+  }
+
   function accountCard(a) {
     const t = now(), s = accState(a, t);
     const cooling = s.key === "quota" || s.key === "cooling";
@@ -898,7 +1226,6 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
           <div class="id">${esc(a.id)}</div>
         </div>
         <span class="badge ${s.badge}">${esc(s.label)}</span>
-        <label class="switch" title="${a.enabled ? "Enabled — click to disable" : "Disabled — click to enable"}"><input type="checkbox" data-act="toggle" ${a.enabled ? "checked" : ""} aria-label="Enable account ${esc(name)}"><span></span></label>
       </div>
       <dl class="metrics">
         <div><dt>Succeeded</dt><dd>${fmtNum(a.success_count)}</dd></div>
@@ -916,19 +1243,27 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
         ${a.meta.vm_state_after ? `<span>${esc(a.meta.vm_state_after)}</span>` : ""}
       </div>` : ""}
       ${sessionLine(a)}
+      ${proxyRow(a)}
+      ${videoTestLine(a)}
       ${a.last_error ? `<div class="reason" title="last_error">${esc(a.last_error)}</div>` : ""}
+      ${s.key !== "disabled" && (a.last_error || s.key !== "active") ? `<div class="acc-reset"><button class="btn sm ghost" type="button" data-act="reset" title="Xóa lỗi và thời gian nghỉ, đánh dấu tài khoản hoạt động">Bỏ trạng thái lỗi</button></div>` : ""}
       <div class="acc-actions">
-        ${state.capabilities.renew_session ? `<button class="btn sm" type="button" data-act="renew">Renew</button>` : ""}
-        <button class="btn sm" type="button" data-act="reset" ${s.key === "active" && !a.last_error ? "disabled" : ""} title="Clear the cooldown and error, and mark the account active">Reset</button>
-        <button class="btn sm ghost" type="button" data-act="requests">Requests</button>
-        <button class="btn sm ghost" type="button" data-act="quota" title="Read the latest quota from the browser driver">Quota</button>
+        ${accButton("check", "↻", "Kiểm tra")}
+        ${accButton("testvideo", "▶", "Test tạo video (3s)", "hot", state.videoTests[a.id]?.status === "running")}
+        ${accButton("renew", "⟳", "Keep-alive", "hot", !state.capabilities.renew_session)}
+        ${accButton("quota", "%", "Quota")}
+        ${accButton("cookies", "⚙", "Cập nhật cookie")}
+        ${accButton("rename", "✎", "Đổi tên")}
+        ${accButton("delete", "🗑", "Xóa", "del")}
         <span class="spacer"></span>
-        <button class="btn sm danger" type="button" data-act="delete">Delete</button>
+        <label class="acc-on"><span class="switch" title="${a.enabled ? "Tắt tài khoản" : "Bật tài khoản"}"><input type="checkbox" data-act="toggle" ${a.enabled ? "checked" : ""} aria-label="Bật tài khoản ${esc(name)}"><span></span></span>Bật</label>
       </div>
     </article>`;
   }
 
   function renderAccounts() {
+    // A refresh must not close a proxy list that is being picked from.
+    if (document.activeElement && document.activeElement.matches("#accounts select")) return;
     const t = now(), counts = {active: 0, quota: 0, cooling: 0, invalid: 0, disabled: 0};
     for (const a of state.accounts) counts[accState(a, t).key] += 1;
     const chip = (k, label, badge) => counts[k] ? `<span class="badge ${badge}">${label} <b>${counts[k]}</b></span>` : "";
@@ -951,6 +1286,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       if (res) state.history[a.id] = res.data || [];
     }));
     renderAccounts();
+    await loadPoolSummary();
     // Read a missing quota once per page load; the Quota button reads it again.
     for (const a of state.accounts) {
       if (!a.enabled || a.status !== "active" || (a.meta && a.meta.quota) || quotaTried.has(a.id)) continue;
@@ -960,12 +1296,30 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   }
 
   $("#accounts").addEventListener("change", (e) => {
+    const pick = e.target.closest("select[data-act=proxy]");
+    if (pick) {
+      const id = pick.closest("[data-id]").dataset.id;
+      const a = state.accounts.find((x) => x.id === id);
+      const value = pick.value;
+      pick.blur();
+      guarded(async () => {
+        if (!value && !await confirmBox("Đi trực tiếp?", `<p><b>${esc(a.label || a.id)}</b> sẽ dùng mạng của máy chủ, không qua proxy.</p>`, "Đi trực tiếp")) {
+          renderAccounts();
+          return;
+        }
+        try {
+          await api(`/admin/accounts/${encodeURIComponent(id)}`, {method: "PATCH", body: {proxy_id: value}});
+          toast(value ? "Đã đổi proxy" : "Tài khoản đi trực tiếp");
+        } finally { await loadAccountsPage(); }
+      });
+      return;
+    }
     const input = e.target.closest("input[data-act=toggle]");
     if (!input) return;
     const id = input.closest("[data-id]").dataset.id;
     guarded(async () => {
       await api(`/admin/accounts/${encodeURIComponent(id)}`, {method: "PATCH", body: {enabled: input.checked}});
-      toast(input.checked ? "Account enabled" : "Account disabled");
+      toast(input.checked ? "Đã bật tài khoản" : "Đã tắt tài khoản");
       await loadAccountsPage();
     });
   });
@@ -976,6 +1330,17 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     const a = state.accounts.find((x) => x.id === id);
     const act = btn.dataset.act;
     if (act === "requests") return go("requests", {account: id});
+    if (act === "testvideo") {
+      guarded(async () => {
+        const name = a ? (a.label || a.id) : id;
+        if (!await confirmBox("Test tạo video 3s?", `<p>Tạo một video thật bằng tài khoản <b>${esc(name)}</b>. Việc này <b>tốn quota</b>, và lỗi gặp phải được tính vào trạng thái tài khoản.</p>`, "Tạo video")) return;
+        const res = await api(`/admin/accounts/${encodeURIComponent(id)}/test-video`, {method: "POST"});
+        state.videoTests[id] = {status: "running"};
+        watchVideoTest(id, res.task_id);
+        await loadAccountsPage();
+      });
+      return;
+    }
     if (act === "quota") {
       btn.disabled = true;
       const origText = btn.textContent;
@@ -986,9 +1351,25 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
           const q = res.quota || {};
           const pct = q.weekly_used_pct != null ? q.weekly_used_pct
             : (q.messages_limit ? Math.round(q.messages_used / q.messages_limit * 100) : null);
-          toast(`Quota ${q.plan || "?"}: ${pct != null ? pct + "% used" : "—"}`);
+          toast(`Quota ${q.plan || "?"}: ${pct != null ? "đã dùng " + pct + "%" : "—"}`);
           await loadAccountsPage();
         } finally { btn.disabled = false; btn.textContent = origText; }
+      });
+      return;
+    }
+    if (act === "check") {
+      btn.disabled = true;
+      toast("Đang kiểm tra session…");
+      guarded(async () => {
+        try { await checkAccount(id); await loadAccountsPage(); }
+        finally { btn.disabled = false; }
+      });
+      return;
+    }
+    if (act === "rename" || act === "cookies") {
+      guarded(async () => {
+        const changed = act === "rename" ? await renameAccount(id, a?.label || "") : await updateCookies(id);
+        if (changed) await loadAccountsPage();
       });
       return;
     }
@@ -996,15 +1377,15 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       const path = `/admin/accounts/${encodeURIComponent(id)}`;
       if (act === "delete") {
         const name = a ? (a.label || a.id) : id;
-        if (!await confirmBox("Delete account?", `<p>Permanently delete <b>${esc(name)}</b> (<span class="mono">${esc(id)}</span>) from the pool, including stored cookies. Request history is kept.</p>`, "Delete account")) return;
+        if (!await confirmBox("Xóa tài khoản?", `<p>Xóa hẳn <b>${esc(name)}</b> (<span class="mono">${esc(id)}</span>) khỏi pool, gồm cả cookie đã lưu. Không hoàn tác được. Lịch sử request vẫn giữ.</p>`, "Xóa tài khoản")) return;
         await api(path, {method: "DELETE"});
-        toast("Account deleted");
+        toast("Đã xóa tài khoản");
       } else {
         btn.disabled = true;
         try {
           const res = await api(`${path}/${act}`, {method: "POST"});
-          if (act === "renew") toast(res.ok ? "Session renewed" : `Renewal failed: ${res.error || "unknown error"}`);
-          else toast("Account reset");
+          if (act === "renew") toast(res.ok ? "Keep-alive thành công" : `Keep-alive thất bại: ${res.error || "không rõ nguyên nhân"}`);
+          else toast("Đã bỏ trạng thái lỗi");
         } finally { btn.disabled = false; }
       }
       await loadAccountsPage();
@@ -1028,21 +1409,15 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     } finally { btn.disabled = false; }
   }));
 
-  function showBulkImport(show) {
-    $("#bulk-import").hidden = !show;
-    if (show) { $("#bulk-cookies").value = ""; $("#bulk-result").hidden = true; $("#bulk-cookies").focus(); }
-  }
-  $("#acc-bulk-toggle").addEventListener("click", () => showBulkImport($("#bulk-import").hidden));
-
-  $("#bulk-cancel-btn").addEventListener("click", () => showBulkImport(false));
   $("#bulk-import-btn").addEventListener("click", () => guarded(async () => {
     const raw = $("#bulk-cookies").value.trim();
     if (!raw) return;
     const lines = raw.split(/\n+/).map((l) => l.trim()).filter(Boolean);
     const accounts = lines.map((line) => {
       const m = line.match(/^([^|]+)\|(.+)$/);
-      if (m) return {label: m[1].trim(), cookies: m[2].trim()};
-      return {cookies: line};
+      const proxy_id = $("#bulk-proxy").value;
+      if (m) return {label: m[1].trim(), cookies: m[2].trim(), proxy_id};
+      return {cookies: line, proxy_id};
     });
     const btn = $("#bulk-import-btn");
     btn.disabled = true;
@@ -1058,15 +1433,6 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     } finally { btn.disabled = false; }
   }));
 
-  function showManualImport(show) {
-    const form = $("#manual-import");
-    form.hidden = !show;
-    form.reset();
-    $("#manual-result").hidden = true;
-    if (show) form.elements.label.focus();
-  }
-  $("#acc-manual-toggle").addEventListener("click", () => showManualImport($("#manual-import").hidden));
-  $("#manual-cancel-btn").addEventListener("click", () => showManualImport(false));
   $("#manual-import").addEventListener("submit", (e) => {
     e.preventDefault();
     const form = e.currentTarget;
@@ -1078,7 +1444,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       if (value) cookies[name] = value;
     }
     // "required" lets a whitespace-only value through.
-    if (!cookies.hatch_sess || !cookies.hatch_native_auth_device) {
+    if (!cookies.hatch_sess) {
       show("Thiếu cookie bắt buộc", "var(--err)");
       return;
     }
@@ -1095,6 +1461,139 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
         show("Import thất bại", "var(--err)");
         throw err;
       } finally { btn.disabled = false; }
+    });
+  });
+
+  // ---- account pool summary ----
+  async function loadPoolSummary() {
+    const [stats, tasks, recent] = await Promise.all([
+      api("/admin/stats?window=24h"), api("/admin/tasks?limit=500"), api("/admin/requests?limit=8&hide_polls=true")]);
+    const running = tasks.data.filter((t) => t.status === "running" || t.status === "queued").length;
+    const ok = stats.total - stats.errors;
+    $("#pool-requests").innerHTML = tile("Tổng request", fmtNum(stats.total), "24 giờ qua") + tile("Thành công", fmtNum(ok))
+      + tile("Thất bại", fmtNum(stats.errors), "", stats.errors ? "bad" : "") + tile("Task đang chạy", fmtNum(running))
+      + tile("Tỷ lệ thành công", stats.total ? fmtPct(ok / stats.total) : "—");
+    const t = now(), kinds = state.accounts.map((a) => accState(a, t).key);
+    const count = (...keys) => fmtNum(kinds.filter((k) => keys.includes(k)).length);
+    $("#pool-accounts").innerHTML = tile("Tổng account", fmtNum(kinds.length)) + tile("Khả dụng", count("active"))
+      + tile("Lỗi / đang nghỉ", count("invalid", "quota", "cooling")) + tile("Đã tắt", count("disabled"));
+    $("#pool-recent").innerHTML = recent.data.map((r) => `<div class="li">${statusBadge(r.status_code)}<span class="lbl mono">${esc(r.method || "")} ${esc(r.path)} ${esc(r.model || "")}</span><span class="muted">${esc(accountLabel(r.account_id))}</span><span class="n">${esc(fmtMs(r.latency_ms))}</span><span class="muted">${esc(clock(r.ts))}</span></div>`).join("")
+      || `<div class="empty">Chưa có yêu cầu nào.</div>`;
+  }
+  $("#acc-keepalive").addEventListener("click", () => guarded(async () => {
+    const btn = $("#acc-keepalive");
+    const list = state.accounts.filter((a) => a.enabled);
+    if (!list.length) return toast("Chưa có tài khoản nào đang bật");
+    btn.disabled = true;
+    let ok = 0;
+    try {
+      for (const [i, a] of list.entries()) {
+        btn.textContent = `Đang chạy ${i + 1}/${list.length}…`;
+        const res = await api(`/admin/accounts/${encodeURIComponent(a.id)}/renew`, {method: "POST"}).catch(() => null);
+        if (res && res.ok) ok += 1;
+      }
+      toast(`Keep-alive: ${ok}/${list.length} thành công`);
+      await loadAccountsPage();
+    } finally { btn.disabled = false; btn.textContent = "Keep-alive tất cả"; }
+  }));
+
+  // ---- connect ----
+  async function loadConnect() {
+    $("#cn-base").value = `${location.origin}/v1`;
+    await loadAccounts();
+  }
+  $("#ck-base").value = location.origin;
+  async function copyText(text) {
+    if (!text) return toast("Chưa có gì để sao chép");
+    try { await navigator.clipboard.writeText(text); toast("Đã sao chép"); }
+    catch { toast("Trình duyệt không cho sao chép, hãy chọn và chép tay"); }
+  }
+  for (const b of $$("[data-copy]")) b.addEventListener("click", () => copyText($(`#${b.dataset.copy}`).value));
+  for (const b of $$("[data-show]")) b.addEventListener("click", () => {
+    const input = $(`#${b.dataset.show}`);
+    input.type = input.type === "password" ? "text" : "password";
+    b.textContent = input.type === "password" ? "Hiện" : "Ẩn";
+  });
+  $("#cn-new").addEventListener("click", () => guarded(async () => {
+    const res = await api("/admin/keys", {method: "POST", body: {name: `client ${new Date().toLocaleString("vi-VN")}`}});
+    $("#cn-key").value = res.api_key;
+    toast("Đã tạo key mới. Hãy sao chép ngay.");
+  }));
+  $("#cn-curl").addEventListener("click", () => copyText(
+    `curl ${location.origin}/v1/chat/completions -H "Authorization: Bearer ${$("#cn-key").value || "API_KEY"}" -H "Content-Type: application/json" -d '{"model":"muse-spark","messages":[{"role":"user","content":"Xin chao"}]}'`));
+
+  // ---- task history ----
+  const TASK_LABEL = {queued: ["b-info", "đang chờ"], running: ["b-info", "đang chạy"], succeeded: ["b-ok", "xong"],
+                      failed: ["b-err", "lỗi"], cancelled: ["b-mute", "đã hủy"]};
+  async function loadTasks() {
+    const res = await api("/admin/tasks?limit=200");
+    const live = (t) => t.status === "queued" || t.status === "running";
+    $("#nav-tasks").textContent = res.data.length || "";
+    $("#tk-rows").innerHTML = res.data.map((t) => {
+      const [cls, label] = TASK_LABEL[t.status] || ["b-mute", t.status];
+      const urls = JSON.stringify(t.result || {}).match(/https?:[^"\\\s]+\/v1\/media\/[^"\\\s]+/g) || [];
+      const outcome = t.error ? esc(t.error.message)
+        : urls.map((u, i) => `<a class="link" href="${esc(u)}" target="_blank" rel="noopener noreferrer">file ${i + 1}</a>`).join(" ")
+          || (live(t) ? `${esc(t.progress)}%` : "—");
+      return `<tr data-id="${esc(t.id)}"><td class="mono">${esc(t.id)}</td><td>${esc(t.kind)}</td>
+        <td class="trunc" title="${esc(t.request.prompt)}">${esc(t.request.prompt)}</td>
+        <td><span class="badge plain ${cls}">${esc(label)}</span></td>
+        <td class="num">${esc(countdown((live(t) ? now() : t.updated_at) - t.created_at))}</td>
+        <td>${esc(clock(t.created_at))}</td><td class="trunc" title="${esc(t.error ? t.error.message : "")}">${outcome}</td>
+        <td>${live(t) ? `<button class="btn sm danger" type="button" data-cancel>Hủy</button>` : ""}</td></tr>`;
+    }).join("") || `<tr><td colspan="8" class="empty">Chưa có task nào.</td></tr>`;
+  }
+  $("#tk-refresh").addEventListener("click", () => guarded(loadTasks));
+  $("#tk-rows").addEventListener("click", (e) => {
+    if (!e.target.closest("button[data-cancel]")) return;
+    const id = e.target.closest("tr").dataset.id;
+    guarded(async () => { await api(`/admin/tasks/${encodeURIComponent(id)}/cancel`, {method: "POST"}); await loadTasks(); });
+  });
+  async function clearTasks(failedOnly) {
+    const what = failedOnly ? "các task bị lỗi" : "toàn bộ task đã kết thúc";
+    if (!await confirmBox("Xóa lịch sử?", `<p>Xóa ${what}. Task đang chạy được giữ lại.</p>`, "Xóa")) return;
+    const res = await api(`/admin/tasks?failed_only=${failedOnly}`, {method: "DELETE"});
+    toast(`Đã xóa ${res.deleted} task`);
+    await loadTasks();
+  }
+  $("#tk-clear-failed").addEventListener("click", () => guarded(() => clearTasks(true)));
+  $("#tk-clear").addEventListener("click", () => guarded(() => clearTasks(false)));
+
+  // ---- one proxy form ----
+  function proxyFromForm() {
+    const f = $("#px-one");
+    const v = (n) => f.elements[n].value.trim();
+    const host = v("host").includes(":") && !v("host").startsWith("[") ? `[${v("host")}]` : v("host");
+    const password = f.elements.password.value;
+    const auth = v("username") || password ? `${encodeURIComponent(v("username"))}:${encodeURIComponent(password)}@` : "";
+    return {name: v("name"), url: `${v("scheme")}://${auth}${host}:${v("port")}`};
+  }
+  function proxyNote(text, color) {
+    const el = $("#px-one-result");
+    el.textContent = text; el.style.color = color; el.hidden = false;
+  }
+  $("#px-one").addEventListener("submit", (e) => {
+    e.preventDefault();
+    guarded(async () => {
+      try {
+        await api("/admin/proxies", {method: "POST", body: proxyFromForm()});
+        $("#px-one").reset();
+        proxyNote("Đã lưu proxy", "var(--ok)");
+        await loadProxiesPage();
+      } catch (err) { proxyNote(err.message, "var(--err)"); throw err; }
+    });
+  });
+  $("#px-one-test").addEventListener("click", () => {
+    if (!$("#px-one").reportValidity()) return;
+    const btn = $("#px-one-test");
+    btn.disabled = true;
+    proxyNote("Đang kiểm tra…", "var(--muted)");
+    guarded(async () => {
+      try {
+        const res = await api("/admin/proxies/test-url", {method: "POST", body: {url: proxyFromForm().url}});
+        proxyNote(res.ok ? `Hoạt động · IP ra ${res.exit_ip} · ${res.latency_ms} ms` : `Lỗi: ${res.error}`, res.ok ? "var(--ok)" : "var(--err)");
+      } catch (err) { proxyNote(err.message, "var(--err)"); throw err; }
+      finally { btn.disabled = false; }
     });
   });
 
@@ -1605,7 +2104,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   $("#req-next").addEventListener("click", () => { state.offset += state.limit; guarded(loadRequests); });
 
   // ---- routing: #page or #requests?key=..&account=.. ----
-  const loaders = {overview: loadOverview, accounts: loadAccountsPage, chat: loadAccounts, keys: loadKeys, requests: loadRequests};
+  const loaders = {overview: loadOverview, accounts: loadAccountsPage, proxies: loadProxiesPage, connect: loadConnect, cookie: loadAccounts, tasks: loadTasks, chat: loadAccounts, keys: loadKeys, requests: loadRequests};
   function parseHash() {
     const [page, query] = location.hash.replace(/^#/, "").split("?");
     return {page: loaders[page] ? page : "", params: new URLSearchParams(query || "")};
@@ -1689,6 +2188,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     const p = state.page;
     if (p === "requests" && $("#f-live").checked) guarded(loadRequests);
     else if (p === "accounts" && n % 2 === 0) guarded(loadAccountsPage);
+    else if (p === "tasks" && n % 2 === 0) guarded(loadTasks);
     else if ((p === "overview" || p === "keys") && n % 6 === 0) guarded(loaders[p]);
     // Keep the sidebar health indicator fresh on pages that do not fetch status.
     if ((p === "requests" || p === "keys") && n % 3 === 0) guarded(loadAccounts);

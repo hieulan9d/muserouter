@@ -20,7 +20,14 @@ from contextlib import AbstractAsyncContextManager
 from functools import wraps
 from typing import Any, Protocol, TypeVar, cast
 
-from ..errors import NoAccountAvailable, UpstreamAuthError, UpstreamQuotaError, UpstreamTimeout
+from ..errors import (
+    Conflict,
+    NoAccountAvailable,
+    NotFound,
+    UpstreamAuthError,
+    UpstreamQuotaError,
+    UpstreamTimeout,
+)
 from .model import Account, AccountStatus
 from .store import AccountStore
 
@@ -365,3 +372,29 @@ class AccountPool:
             raise
         finally:
             await self.release(acc, lease.error)
+
+    @_asynccontextmanager
+    async def lease_account(self, account_id: str) -> AsyncIterator[Lease]:
+        """Lease one named account, even a disabled or cooling one: for testing it.
+        The result counts towards its health exactly like a pooled request."""
+        async with self._cond:
+            acc = self._accounts.get(account_id)
+            if acc is None:
+                message = f"account '{account_id}' not found"
+                raise NotFound(message)
+            if self._inflight[acc.id] >= self.max_concurrency:
+                message = "the account is busy with other requests, try again later"
+                raise Conflict(message)
+            self._inflight[acc.id] += 1
+            acc.last_used_at = time.time()
+        lease = Lease(acc)
+        try:
+            yield lease
+        except (asyncio.CancelledError, GeneratorExit):
+            raise
+        except BaseException as exc:
+            lease.error = lease.error or exc
+            raise
+        finally:
+            await self.release(acc, lease.error)
+
