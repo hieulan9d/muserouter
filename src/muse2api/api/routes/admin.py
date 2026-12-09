@@ -262,6 +262,19 @@ async def test_video(account_id: str, request: Request,
         req = VideoRequest(prompt=_TEST_VIDEO_PROMPT, model=spec.id, size="9:16", duration=3,
                            timeout=svc.settings.video_timeout, on_progress=progress)
         result = await svc.gateway.generate_video_on(acc.id, req)
+        # Video generation succeeded: clear any stale VM-wake video block/failure flag.
+        changed = False
+        if acc.meta.get("vm_wake_ok") is False:
+            acc.meta["vm_wake_ok"] = None
+            changed = True
+        if acc.meta.pop("wake_blocked_until", None) is not None:
+            changed = True
+        raw_blocks = acc.meta.get("kind_blocked_until")
+        if isinstance(raw_blocks, dict) and "video" in raw_blocks:
+            del raw_blocks["video"]
+            changed = True
+        if changed:
+            await svc.pool.upsert(acc)
         name = svc.media.save(result.data, result.mime, prefix="vid")
         return {"url": f"{base}/v1/media/{name}", "mime": result.mime}
 
@@ -417,6 +430,22 @@ async def check_proxy(proxy_id: str,
     async with svc.proxies.lock:
         svc.proxies.record_test(proxy_id, url, result)
     return result
+
+
+# ---- admin key ----
+class AdminKeyUpdate(BaseModel):
+    new_key: str = Field(..., min_length=6, max_length=256)
+
+
+@router.put("/admin-key")
+async def update_admin_key(body: AdminKeyUpdate,
+                           svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    """Change the admin key immediately and persist it to data/admin_key."""
+    try:
+        svc.settings.save_admin_key(body.new_key)
+    except ValueError as exc:
+        raise InvalidRequest(str(exc)) from None
+    return {"ok": True}
 
 
 # ---- client API keys ----

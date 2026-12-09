@@ -97,6 +97,7 @@ def _asynccontextmanager(
 def create_app(settings: Settings | None = None, driver: MuseDriver | None = None) -> FastAPI:
     settings = settings or get_settings()
     settings.resolve_api_key()
+    settings.resolve_admin_key()
     services = Services.build(settings, driver)
 
     @_asynccontextmanager

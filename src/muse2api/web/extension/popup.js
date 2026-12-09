@@ -172,8 +172,20 @@ async function saveCfg(base, key, label) {
 
 // ---- cookie reading ----
 async function grabCookies() {
-  // Read all muse.ai cookies including httpOnly.
-  const all = await chrome.cookies.getAll({ domain: "muse.ai" });
+  // Read all muse.ai cookies from the active tab's cookie store so Incognito
+  // windows import their own session instead of the normal window's cookies.
+  const query = { domain: "muse.ai" };
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab && tab.cookieStoreId) {
+      query.storeId = tab.cookieStoreId;
+    } else if (tab && tab.id != null) {
+      const stores = await chrome.cookies.getAllCookieStores();
+      const match = stores.find((st) => Array.isArray(st.tabIds) && st.tabIds.includes(tab.id));
+      if (match) query.storeId = match.id;
+    }
+  } catch (e) {}
+  const all = await chrome.cookies.getAll(query);
   const cookies = {}, expiresMap = {};
   for (const c of all) {
     const dom = (c.domain || "").replace(/^\./, "");

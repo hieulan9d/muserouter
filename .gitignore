@@ -12,6 +12,7 @@ htmlcov/
 
 .env
 data/
+bin/
 *.log
 
 .idea/

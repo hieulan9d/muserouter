@@ -636,7 +636,10 @@ main { margin: 0 auto; }
       <section class="page" id="page-keys" hidden>
         <div class="page-head">
           <div class="grow"><h1>API Keys</h1><div class="sub">Keys clients use for <span class="mono">/v1/*</span>. The server stores only a hash — the key is shown once, when it is issued.</div></div>
-          <div class="tools"><button class="btn primary big" id="key-new" type="button"><svg class="i"><use href="#i-plus"/></svg>Issue API key</button></div>
+          <div class="tools">
+            <button class="btn big" id="admin-key-change" type="button"><svg class="i"><use href="#i-keys"/></svg>Đổi Admin key</button>
+            <button class="btn primary big" id="key-new" type="button"><svg class="i"><use href="#i-plus"/></svg>Issue API key</button>
+          </div>
         </div>
         <div class="tiles" id="key-tiles" style="margin-bottom: 12px;"></div>
         <div class="panel">
@@ -812,11 +815,12 @@ main { margin: 0 auto; }
 
   // ---- modal (in-page; never window.confirm/alert) ----
   // Each action: {label, value, cls, primary, collect(), check(value) -> error string}.
-  function modal({title, body, actions, wide}) {
+  function modal({title, body, actions, wide, onOpen}) {
     const opener = document.activeElement;
     return new Promise((resolve) => {
       $("#modal-title").textContent = title;
       $("#modal-body").innerHTML = body;
+      if (onOpen) onOpen($("#modal-body"));
       $("#modal").classList.toggle("wide", !!wide);
       const box = $("#modal-actions");
       box.innerHTML = "";
@@ -1075,7 +1079,11 @@ main { margin: 0 auto; }
   const cookieExpiry = (a) => {
     const exp = a.cookie_expires;
     if (!exp || !Object.keys(exp).length) return null;
-    return exp["hatch_vml"] != null ? exp["hatch_vml"] : Math.min(...Object.values(exp));
+    if (exp["hatch_vml"] != null) return exp["hatch_vml"];
+    if (exp["hatch_sess"] != null) return exp["hatch_sess"];
+    const ignored = new Set(["hatch_native_auth_temp", "__stripe_sid"]);
+    const vals = Object.entries(exp).filter(([k]) => !ignored.has(k)).map(([, v]) => v);
+    return vals.length ? Math.min(...vals) : Math.min(...Object.values(exp));
   };
 
   // Last requests served by this account (oldest first), one square each.
@@ -1238,8 +1246,8 @@ main { margin: 0 auto; }
         </div>` : ""}
       ${historySection(a)}
       ${infoSection(a)}
-      ${a.meta && a.meta.vm_wake_ok != null ? `<div class="cookie-exp" title="VM wake: ${esc(a.meta.vm_state_after || "")}">
-        <span class="badge plain ${a.meta.vm_wake_ok ? "b-ok" : "b-err"}">${a.meta.vm_wake_ok ? "VM running" : a.meta.vm_state_after === "UNKNOWN" ? "Không tạo được video do sai quốc gia" : "VM wake failed"}</span>
+      ${a.meta && a.meta.vm_wake_ok != null && a.meta.vm_state_after !== "UNKNOWN" ? `<div class="cookie-exp" title="VM wake: ${esc(a.meta.vm_state_after || "")}">
+        <span class="badge plain ${a.meta.vm_wake_ok ? "b-ok" : "b-err"}">${a.meta.vm_wake_ok ? "VM running" : "VM chưa sẵn sàng"}</span>
         ${a.meta.vm_state_after ? `<span>${esc(a.meta.vm_state_after)}</span>` : ""}
       </div>` : ""}
       ${sessionLine(a)}
@@ -1934,6 +1942,51 @@ main { margin: 0 auto; }
          check: (v) => v.name ? "" : "A name is required."}],
     });
   }
+
+  function randomAdminKey() {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const b64 = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return "m2a-admin-" + b64;
+  }
+
+  $("#admin-key-change").addEventListener("click", () => guarded(async () => {
+    const newKey = await modal({
+      title: "Đổi Admin key",
+      body: `<p style="margin:0 0 10px;color:var(--muted);font-size:13px;">Admin key dùng để đăng nhập trang quản trị này và gọi <span class="mono">/admin/*</span>. Đổi xong có hiệu lực ngay lập tức và được lưu vào <span class="mono">data/admin_key</span>.</p>
+        <label class="f">Admin key mới (tối thiểu 6 ký tự, không dấu cách)
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="text" id="ak-new" maxlength="256" placeholder="Nhập key mới hoặc bấm Tạo ngẫu nhiên" autocomplete="off" style="flex:1;font-family:var(--mono);">
+            <button class="btn" type="button" id="ak-gen">Tạo ngẫu nhiên</button>
+          </div>
+        </label>`,
+      onOpen: (box) => {
+        box.querySelector("#ak-gen").addEventListener("click", () => {
+          const inp = box.querySelector("#ak-new");
+          inp.value = randomAdminKey();
+          inp.select();
+        });
+      },
+      actions: [
+        {label: "Hủy", value: null},
+        {
+          label: "Lưu Admin key",
+          primary: true,
+          cls: "primary",
+          collect: () => $("#ak-new").value.trim(),
+          check: (v) => {
+            if (v.length < 6) return "Admin key phải có ít nhất 6 ký tự.";
+            if (/\s/.test(v)) return "Admin key không được chứa dấu cách.";
+            return "";
+          },
+        },
+      ],
+    });
+    if (!newKey) return;
+    await api("/admin/admin-key", {method: "PUT", body: {new_key: newKey}});
+    setKey(newKey);
+    toast("Đã đổi Admin key thành công");
+  }));
 
   $("#key-new").addEventListener("click", () => guarded(async () => {
     const form = await keyForm("Issue a new API key", {}, "Issue key");

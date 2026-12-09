@@ -30,8 +30,31 @@ _CANDIDATES = (
 )
 
 
+def _windows_candidates() -> tuple[str, ...]:
+    if sys.platform != "win32":
+        return ()
+    roots = [
+        os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+        os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+        os.environ.get("LOCALAPPDATA", ""),
+    ]
+    relatives = (
+        r"Google\Chrome\Application\chrome.exe",
+        r"Chromium\Application\chrome.exe",
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"Microsoft\Edge\Application\msedge.exe",
+    )
+    out: list[str] = []
+    for rel in relatives:
+        for root in roots:
+            if root:
+                out.append(str(Path(root) / rel))
+    out.extend(("chrome.exe", "msedge.exe"))
+    return tuple(out)
+
+
 def find_chromium(configured: str = "") -> str:
-    for c in ((configured,) if configured else ()) + _CANDIDATES:
+    for c in ((configured,) if configured else ()) + _CANDIDATES + _windows_candidates():
         if c and (Path(c).is_file() or shutil.which(c)):
             return c
     message = "Chromium/Chrome not found; install it or set MUSE2API_CHROMIUM_PATH"
@@ -72,8 +95,10 @@ def is_chrome_process(proc: ProcessInfo) -> bool:
     tokens = cmdline.split()
     exe = tokens[0].strip('"').replace("\\", "/").rsplit("/", 1)[-1] if tokens else ""
     return (exe in ("chrome", "chromium", "chrome.exe", "chromium.exe",
+                    "msedge.exe", "brave.exe",
                     "google-chrome", "google-chrome-stable")
-            or "chrome.exe" in cmdline or "chromium.exe" in cmdline)
+            or "chrome.exe" in cmdline or "chromium.exe" in cmdline
+            or "msedge.exe" in cmdline)
 
 
 def profile_possible_holders(profile_dir: Path,

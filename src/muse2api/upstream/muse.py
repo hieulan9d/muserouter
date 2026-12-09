@@ -181,8 +181,8 @@ async def _wake_vm(
     except httpx.HTTPError as exc:
         meta["vm_wake_http"] = type(exc).__name__
     meta["vm_state_after"] = await _confirm_running(client, jar, expires, timing)
-    # None when no poll answered: unknown is not evidence the VM is down.
-    meta["vm_wake_ok"] = (None if meta["vm_state_after"] is None
+    # None when no poll answered or state is UNKNOWN: unknown is not evidence the VM is down.
+    meta["vm_wake_ok"] = (None if meta["vm_state_after"] in (None, "UNKNOWN")
                           else meta["vm_state_after"] == "RUNNING")
     return meta
 

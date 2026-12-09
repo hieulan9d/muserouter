@@ -188,7 +188,7 @@ def fetch_as_base64(url: str) -> str:
 #   Usage / Free plan / Weekly limit resets on Sep 30 / 1% used /
 #   Additional tokens / Never expires / 0% used (2B tokens left) / Language
 # Labels are matched in English, simplified and traditional Chinese.
-SETTINGS_LABELS = ("Settings", "設定", "设置")
+SETTINGS_LABELS = ("Settings", "設定", "设置", "Cài đặt")
 SETTINGS_DOCK = '[data-testid="hatch-dock-more"]'
 
 _VISIBLE = ("const visible = e => e.getClientRects().length > 0"
@@ -226,16 +226,17 @@ QUOTA_DIALOG_TEXT = """(() => {
   return d ? (d.innerText || '') : '';
 })()"""
 
-_USAGE_HEADINGS = ("usage", "用量", "使用量")
-_LANGUAGE_HEADINGS = ("language", "语言", "語言")
-_PLAN = re.compile(r"(?:\bplan\b|計劃|计划|方案)", re.IGNORECASE)
+_USAGE_HEADINGS = ("usage", "用量", "使用量", "mức sử dụng")
+_LANGUAGE_HEADINGS = ("language", "语言", "語言", "ngôn ngữ")
+_PLAN = re.compile(r"(?:\bplan\b|計劃|计划|方案|\bgói\b)", re.IGNORECASE)
 _RESET_EN = re.compile(r"Weekly limit resets? on ([^\n]+)", re.IGNORECASE)
 _RESET_ZH = re.compile(r"(?:每(?:週|周|星期)|週|周)(?:上限|限額|限额|額度|额度)"
                        r"(?:會|会|將|将)?(?:於|于|在)\s*([^\n]*?)\s*(?:重設|重置)\b")
-_EXTRA = re.compile(r"^(?:(?:Additional|Extra)\s+tokens|(?:額外|额外)(?:的)?"
+_RESET_VI = re.compile(r"Giới hạn hàng tuần sẽ đặt lại vào\s+([^\n]+)", re.IGNORECASE)
+_EXTRA = re.compile(r"^(?:(?:Additional|Extra)\s+tokens|Token bổ sung|(?:額外|额外)(?:的)?"
                     r"(?:符元|符記|代幣|代币|令牌|憑證|凭证|tokens))", re.IGNORECASE)
 _PCT_USED = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*(?:used|已用|已使用)", re.IGNORECASE)
-_USED_PCT = re.compile(r"已(?:使)?用\s*(\d+(?:\.\d+)?)\s*%")
+_USED_PCT = re.compile(r"(?:已(?:使)?用|Đã dùng)\s*(\d+(?:\.\d+)?)\s*%", re.IGNORECASE)
 
 
 def _used_pct(line: str) -> float | None:
@@ -281,7 +282,7 @@ def parse_usage_text(text: str | None) -> dict[str, Any]:
     out: dict[str, Any] = {"plan": None, "weekly_used_pct": None, "resets_at": None,
                            "extra_left": None}
     out["plan"] = next((ln for ln in lines if _PLAN.search(ln)), None)
-    if reset := (_RESET_EN.search(joined) or _RESET_ZH.search(joined)):
+    if reset := (_RESET_EN.search(joined) or _RESET_ZH.search(joined) or _RESET_VI.search(joined)):
         out["resets_at"] = reset.group(1).strip()
     extra_at = next((i for i, ln in enumerate(lines) if _EXTRA.match(ln)), len(lines))
     out["weekly_used_pct"] = next(

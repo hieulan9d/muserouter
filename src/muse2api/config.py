@@ -129,6 +129,10 @@ class Settings(BaseSettings):
         return self.data_dir / "api_key"
 
     @property
+    def admin_key_file(self) -> Path:
+        return self.data_dir / "admin_key"
+
+    @property
     def keys_file(self) -> Path:
         return self.data_dir / "keys.json"
 
@@ -161,6 +165,27 @@ class Settings(BaseSettings):
         self.key_file.chmod(0o600)
         self.api_key = key
         return key
+
+    def resolve_admin_key(self) -> str:
+        """Load persisted admin key from ``data/admin_key`` if present."""
+        if self.admin_key_file.is_file():
+            stored = self.admin_key_file.read_text(encoding="utf-8").strip()
+            if stored:
+                self.admin_key = stored
+                return stored
+        return self.effective_admin_key
+
+    def save_admin_key(self, new_key: str) -> str:
+        """Persist a new admin key to ``data/admin_key`` and activate it immediately."""
+        cleaned = new_key.strip()
+        if len(cleaned) < 6 or any(c.isspace() for c in cleaned):
+            message = "admin key must be at least 6 characters with no spaces"
+            raise ValueError(message)
+        self.ensure_dirs()
+        self.admin_key_file.write_text(cleaned + "\n", encoding="utf-8")
+        self.admin_key_file.chmod(0o600)
+        self.admin_key = cleaned
+        return cleaned
 
     @property
     def effective_admin_key(self) -> str:
