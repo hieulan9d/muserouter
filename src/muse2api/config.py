@@ -69,6 +69,14 @@ class Settings(BaseSettings):
         "Needs MUSE2API_ACCOUNT_MAX_CONCURRENCY of at least 2; 0 disables.",
     )
     warm_prompt: str = Field(default="Hi", description="Message that starts a warm thread.")
+    tab_idle_timeout: float = Field(
+        default=300.0,
+        description="Seconds an idle browser tab is kept open before closing to save RAM/CPU; 0 disables.",
+    )
+    max_open_tabs: int = Field(
+        default=10,
+        description="Maximum total open browser tabs across all accounts; oldest idle tab is evicted when reached. 0 = unlimited.",
+    )
 
     # --- timeouts (seconds) ---
     chat_timeout: float = 300.0

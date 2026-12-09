@@ -167,6 +167,7 @@ class Tab:
     stale: bool = False
     """Cookies were renewed; close this tab once it is idle."""
     closed: bool = False
+    last_used: float = field(default_factory=time.monotonic)
 
     @property
     def has_state(self) -> bool:
@@ -220,6 +221,7 @@ class BrowserDriver(MuseDriver):
         self._quota_cache: dict[str, dict[str, Any]] = {}
         self._quota_locks: dict[str, asyncio.Lock] = {}
         self._warming: dict[str, asyncio.Task[None]] = {}
+        self._reaper: asyncio.Task[None] | None = None
 
     # ------------------------------------------------------------ lifecycle
     async def startup(self) -> None:
@@ -235,9 +237,17 @@ class BrowserDriver(MuseDriver):
         )
         ws_url = await self._chromium.start()
         self._browser = await CDPSession.connect(ws_url)
-        log.info("browser driver ready")
+        if self.settings.tab_idle_timeout > 0:
+            self._reaper = asyncio.create_task(self._reaper_loop())
+        log.info("browser driver ready (tab_idle_timeout=%ss, max_open_tabs=%s)",
+                 int(self.settings.tab_idle_timeout), self.settings.max_open_tabs)
 
     async def shutdown(self) -> None:
+        if self._reaper:
+            self._reaper.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._reaper
+            self._reaper = None
         for task in self._warming.values():
             task.cancel()
         for tabs in self._tabs.values():
@@ -276,6 +286,7 @@ class BrowserDriver(MuseDriver):
         if match is not None or (idle and not can_open):
             tab = match if match is not None else self._fallback_tab(idle)
             tab.busy = True
+            tab.last_used = time.monotonic()
             return tab, False
         if can_open:
             self._opening[account.id] = self._opening.get(account.id, 0) + 1
@@ -315,6 +326,7 @@ class BrowserDriver(MuseDriver):
             await self._close_tab(t)
         if tab:
             return tab
+        await self._evict_idle_tabs_if_needed()
         try:
             tab = await self._open_tab(account)
         finally:
@@ -322,6 +334,7 @@ class BrowserDriver(MuseDriver):
                 self._opening[account.id] -= 1
                 if tab:
                     tab.busy = True
+                    tab.last_used = time.monotonic()
                     self._tabs.setdefault(account.id, []).append(tab)
                 self._tab_cond.notify_all()
         if tab is None:
@@ -333,10 +346,52 @@ class BrowserDriver(MuseDriver):
     async def _checkin(self, tab: Tab) -> None:
         # Free the tab before taking the lock: a request cancelled while waiting for
         # the lock (client gone) must not leave its tab marked busy for good.
+        tab.last_used = time.monotonic()
         tab.busy = False
         await asyncio.shield(self._notify_tabs())
         if tab.stale:
             await self._close_tab(tab)
+
+    async def _reaper_loop(self) -> None:
+        """Periodically close idle tabs older than ``tab_idle_timeout`` to free RAM/CPU."""
+        while True:
+            await asyncio.sleep(30.0)
+            timeout = self.settings.tab_idle_timeout
+            if timeout <= 0:
+                continue
+            cutoff = time.monotonic() - timeout
+            to_close: list[Tab] = []
+            async with self._tab_cond:
+                for tabs in self._tabs.values():
+                    for t in tabs:
+                        if not t.busy and not t.closed and not t.warm and t.last_used <= cutoff:
+                            t.busy = True  # reserve so no checkout grabs it while closing
+                            to_close.append(t)
+            for t in to_close:
+                await self._close_tab(t)
+            if to_close:
+                log.info("closed %d idle browser tab(s) to free memory", len(to_close))
+
+    async def _evict_idle_tabs_if_needed(self) -> None:
+        """Close the least-recently-used idle tab(s) when total open tabs hit ``max_open_tabs``."""
+        cap = self.settings.max_open_tabs
+        if cap <= 0:
+            return
+        to_close: list[Tab] = []
+        async with self._tab_cond:
+            all_open = [t for ts in self._tabs.values() for t in ts if not t.closed]
+            excess = len(all_open) - (cap - 1)
+            if excess > 0:
+                idle = [t for t in all_open if not t.busy]
+                # Prefer closing non-warm tabs first, oldest last_used first.
+                idle.sort(key=lambda t: (t.warm, t.last_used))
+                for t in idle[:excess]:
+                    t.busy = True
+                    to_close.append(t)
+        for t in to_close:
+            await self._close_tab(t)
+        if to_close:
+            log.info("evicted %d LRU idle tab(s) to stay within max_open_tabs=%d", len(to_close), cap)
 
     async def _notify_tabs(self) -> None:
         async with self._tab_cond:
