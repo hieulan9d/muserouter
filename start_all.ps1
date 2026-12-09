@@ -93,9 +93,10 @@ function Ensure-Gateway {
 
 function Ensure-Tunnel {
     if ($script:cfProc -and -not $script:cfProc.HasExited) { return }
-    $existing = Get-Process -Name "cloudflared" -ErrorAction SilentlyContinue
+    $existing = Get-CimInstance Win32_Process -Filter "Name = 'cloudflared.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -eq $CfExe -or $_.CommandLine -like "*$CfExe*" }
     if ($existing) {
-        Write-Log "cloudflared already running (PID=$($existing[0].Id))."
+        Write-Log "muserouter cloudflared already running (PID=$($existing[0].ProcessId))."
         return
     }
     if (!(Test-Path $CfExe) -or !(Test-Path $TokenFile)) {
