@@ -821,8 +821,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
               <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord US NY|new-york.us.socks.nordhold.net" checked> US New York</label>
               <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord US Phoenix|phoenix.us.socks.nordhold.net" checked> US Phoenix</label>
               <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord US Auto|us.socks.nordhold.net"> US Auto</label>
-              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord EU NL|amsterdam.nl.socks.nordhold.net"> EU Hà Lan</label>
-              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord EU SE|stockholm.se.socks.nordhold.net"> EU Thụy Điển</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord EU NL|amsterdam.nl.socks.nordhold.net"> EU Hà Lan (Muse có thể giới hạn vùng)</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord EU SE|stockholm.se.socks.nordhold.net"> EU Thụy Điển (Muse có thể giới hạn vùng)</label>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               <button class="btn primary" type="submit">⚡ Tạo &amp; thêm Proxy NordVPN</button>
@@ -1259,8 +1259,10 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     let ok = 0;
     try {
       for (const [i, p] of state.proxies.entries()) {
+        if (i > 0) await new Promise((r) => setTimeout(r, 1200));
         btn.textContent = `Đang test ${i + 1}/${state.proxies.length}…`;
-        if ((await testProxy(p.id)).ok) ok += 1;
+        const res = await testProxy(p.id).catch(() => ({ok: false}));
+        if (res && res.ok) ok += 1;
       }
       toast(`${ok}/${state.proxies.length} proxy hoạt động`);
       await loadProxiesPage();
@@ -2166,6 +2168,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     let ok = 0;
     try {
       for (const [i, a] of list.entries()) {
+        if (i > 0) await new Promise((r) => setTimeout(r, 1200));
         btn.textContent = `Đang chạy ${i + 1}/${list.length}…`;
         const res = await api(`/admin/accounts/${encodeURIComponent(a.id)}/renew`, {method: "POST"}).catch(() => null);
         if (res && res.ok) ok += 1;

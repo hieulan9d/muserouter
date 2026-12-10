@@ -1,5 +1,6 @@
-# Unified startup & watchdog for NordVPN (US) + MuseRouter Gateway + Cloudflare Tunnel
+# Unified startup & watchdog for MuseRouter Gateway + Cloudflare Tunnel (optional system-wide NordVPN via -UseVpn)
 param(
+    [switch]$UseVpn = $false,
     [string]$VpnCountry = "United States"
 )
 
@@ -19,32 +20,36 @@ function Write-Log($msg) {
 
 Write-Log "=== MuseRouter All-in-One Startup ==="
 
-# 1. Connect NordVPN to United States
+# 1. Optional system-wide NordVPN connect (disabled by default; accounts use SOCKS5 proxies)
 $NordExe = "C:\Program Files\NordVPN\nordvpn.exe"
-if (Test-Path $NordExe) {
-    Write-Log "Connecting NordVPN to '$VpnCountry'..."
-    Start-Process -FilePath $NordExe -ArgumentList @("-c", "-g", $VpnCountry) -WindowStyle Minimized
-    $connected = $false
-    for ($i = 0; $i -lt 15; $i++) {
-        Start-Sleep -Seconds 3
-        try {
-            $country = (Invoke-RestMethod -Uri "https://ipinfo.io/country" -TimeoutSec 4).Trim()
-            Write-Log "Current exit country: $country"
-            if ($country -eq "US") {
-                $connected = $true
-                break
+if ($UseVpn) {
+    if (Test-Path $NordExe) {
+        Write-Log "Connecting NordVPN to '$VpnCountry'..."
+        Start-Process -FilePath $NordExe -ArgumentList @("-c", "-g", $VpnCountry) -WindowStyle Minimized
+        $connected = $false
+        for ($i = 0; $i -lt 15; $i++) {
+            Start-Sleep -Seconds 3
+            try {
+                $country = (Invoke-RestMethod -Uri "https://ipinfo.io/country" -TimeoutSec 4).Trim()
+                Write-Log "Current exit country: $country"
+                if ($country -eq "US") {
+                    $connected = $true
+                    break
+                }
+            } catch {
+                Write-Log "Waiting for VPN network... ($($i + 1)/15)"
             }
-        } catch {
-            Write-Log "Waiting for VPN network... ($($i + 1)/15)"
         }
-    }
-    if ($connected) {
-        Write-Log "NordVPN connected to US."
+        if ($connected) {
+            Write-Log "NordVPN connected to US."
+        } else {
+            Write-Log "Warning: Could not confirm US exit IP within 45s; continuing startup."
+        }
     } else {
-        Write-Log "Warning: Could not confirm US exit IP within 45s; continuing startup."
+        Write-Log "NordVPN not found at $NordExe; skipping VPN step."
     }
 } else {
-    Write-Log "NordVPN not found at $NordExe; skipping VPN step."
+    Write-Log "System-wide NordVPN auto-connect is disabled (using per-account SOCKS5 proxies)."
 }
 
 # Helper to check if port 18610 is already listening

@@ -44,6 +44,11 @@ async def renew_account(pool: AccountPool, driver: MuseDriver, account_id: str) 
     acc.cookie_expires.update(info.cookie_expires)
     acc.meta.update(info.meta)
     acc.meta["renewed_at"] = time.time()
+    if info.ok:
+        acc.last_error = None
+        if acc.status == AccountStatus.COOLING:
+            acc.status = AccountStatus.ACTIVE
+            acc.cooldown_until = 0.0
     note_wake(acc, info.meta)
     await pool.upsert(acc)
     return {"ok": info.ok, "meta": info.meta}
@@ -53,9 +58,22 @@ async def keepalive_loop(pool: AccountPool, driver: MuseDriver, interval: float)
     log.info("keepalive loop started (interval=%ss)", interval)
     while True:
         await asyncio.sleep(interval)
-        for acc in pool.all():
-            if not acc.enabled or acc.status == AccountStatus.INVALID:
+        now = time.time()
+        min_age = max(interval, 3600.0)
+        usable = [
+            acc for acc in pool.all()
+            if acc.enabled and acc.status != AccountStatus.INVALID
+        ]
+        due = []
+        for acc in usable:
+            renewed_at = float(acc.meta.get("renewed_at") or 0.0)
+            healthy = acc.status == AccountStatus.ACTIVE and not acc.last_error
+            if interval >= 60.0 and healthy and renewed_at > now - min_age:
                 continue
+            due.append(acc)
+        for idx, acc in enumerate(due):
+            if idx > 0 and interval >= 5.0:
+                await asyncio.sleep(min(4.0, interval / 10.0))
             try:
                 result = await renew_account(pool, driver, acc.id)
                 log.info("keepalive %s -> %s", acc.id, result.get("ok"))

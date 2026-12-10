@@ -12,12 +12,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import collections
 import contextlib
 import ipaddress
 import logging
 import re
 import ssl
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import quote, unquote
 
 log = logging.getLogger(__name__)
@@ -35,6 +39,131 @@ class ProxyConfigError(ValueError):
 
 class TunnelError(OSError):
     """The proxy could not open a tunnel to the target."""
+
+
+_PACE_WINDOW_S = 65.0
+_PACE_MAX_IN_WINDOW = 6
+_PACE_MIN_GAP_S = 1.5
+_AUTH_COOLDOWN_S = 120.0
+
+
+class _AuthPacer:
+    """Sliding-window rate limiter + fail2ban circuit breaker per SOCKS5 credential."""
+
+    def __init__(self) -> None:
+        self.timestamps: collections.deque[float] = collections.deque()
+        self.blocked_until: float = 0.0
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._lock: asyncio.Lock | None = None
+
+    def lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._lock is None or self._loop is not loop:
+            self._loop = loop
+            self._lock = asyncio.Lock()
+        return self._lock
+
+
+_AUTH_PACERS: dict[tuple[str, str], _AuthPacer] = {}
+
+
+def _managed_socks5(proxy: ProxyAddress | str) -> ProxyAddress | None:
+    if not proxy:
+        return None
+    if isinstance(proxy, str):
+        try:
+            addr = parse_proxy(proxy)
+        except ProxyConfigError:
+            return None
+    else:
+        addr = proxy
+    if (
+        addr.scheme != "socks5"
+        or not addr.username
+        or addr.host in ("127.0.0.1", "::1", "localhost")
+        or addr.host.endswith(".example")
+        or addr.host == "example.com"
+    ):
+        return None
+    return addr
+
+
+def _get_pacer(addr: ProxyAddress) -> _AuthPacer:
+    key = (addr.scheme, addr.username)
+    pacer = _AUTH_PACERS.get(key)
+    if pacer is None:
+        pacer = _AuthPacer()
+        _AUTH_PACERS[key] = pacer
+    return pacer
+
+
+def check_proxy_auth_circuit(
+    proxy: ProxyAddress | str,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+) -> float:
+    """Seconds remaining in auth cooldown circuit breaker (0.0 if clear)."""
+    addr = _managed_socks5(proxy)
+    if addr is None:
+        return 0.0
+    pacer = _AUTH_PACERS.get((addr.scheme, addr.username))
+    if pacer is None:
+        return 0.0
+    return max(0.0, pacer.blocked_until - clock())
+
+
+def note_proxy_auth_failure(
+    proxy: ProxyAddress | str,
+    *,
+    cooldown_s: float = _AUTH_COOLDOWN_S,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Open the circuit breaker so :1080 receives zero auth requests during cooldown."""
+    addr = _managed_socks5(proxy)
+    if addr is None:
+        return
+    pacer = _get_pacer(addr)
+    pacer.blocked_until = max(pacer.blocked_until, clock() + cooldown_s)
+    pacer.timestamps.clear()
+
+
+def note_proxy_auth_success(proxy: ProxyAddress | str) -> None:
+    """Clear any auth cooldown state once a SOCKS5 handshake succeeds."""
+    addr = _managed_socks5(proxy)
+    if addr is None:
+        return
+    pacer = _AUTH_PACERS.get((addr.scheme, addr.username))
+    if pacer is not None:
+        pacer.blocked_until = 0.0
+
+
+async def pace_proxy_handshake(
+    proxy: ProxyAddress | str,
+    *,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Space out new authenticated SOCKS5 handshakes so providers like NordVPN
+    do not trip anti-burst auth limits and reject valid credentials."""
+    addr = _managed_socks5(proxy)
+    if addr is None:
+        return
+    pacer = _get_pacer(addr)
+    async with pacer.lock():
+        now = clock()
+        while pacer.timestamps and pacer.timestamps[0] <= now - _PACE_WINDOW_S:
+            pacer.timestamps.popleft()
+        wait = 0.0
+        if len(pacer.timestamps) >= _PACE_MAX_IN_WINDOW:
+            wait = max(wait, _PACE_WINDOW_S - (now - pacer.timestamps[0]) + 0.05)
+        if pacer.timestamps:
+            wait = max(wait, _PACE_MIN_GAP_S - (now - pacer.timestamps[-1]))
+        if wait > 0:
+            await sleep(wait)
+            now = clock()
+            while pacer.timestamps and pacer.timestamps[0] <= now - _PACE_WINDOW_S:
+                pacer.timestamps.popleft()
+        pacer.timestamps.append(now)
 
 
 def _bracket(host: str) -> str:
@@ -163,6 +292,7 @@ async def _socks5_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWr
         writer.write(bytes((1, len(user))) + user + bytes((len(secret),)) + secret)
         await writer.drain()
         if (await reader.readexactly(2))[1] != 0:
+            note_proxy_auth_failure(proxy)
             message = "proxy rejected the username or password (SOCKS5)"
             raise TunnelError(message)
     name = host.encode("idna")
@@ -184,6 +314,7 @@ async def _socks5_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWr
         message = "invalid SOCKS5 reply"
         raise TunnelError(message)
     await reader.readexactly(size + 2)
+    note_proxy_auth_success(proxy)
 
 
 async def open_tunnel(
@@ -207,6 +338,10 @@ async def open_tunnel(
             raise
         return reader, writer
 
+    if (rem := check_proxy_auth_circuit(proxy)) > 0:
+        message = f"SOCKS5 proxy cooling down after auth rate-limit ({int(rem) + 1}s left)"
+        raise TunnelError(message)
+    await pace_proxy_handshake(proxy)
     try:
         return await asyncio.wait_for(connect(), timeout)
     except TunnelError:

@@ -1449,7 +1449,9 @@ class BrowserDriver(MuseDriver):
         return idle
 
     async def renew_session(self, account: Account) -> SessionInfo:
-        info = await muse.renew_session(account.cookies, proxy=self.resolve_proxy(account))
+        info = await muse.renew_session(
+            account.cookies, wake_vm=False, proxy=self.resolve_proxy(account)
+        )
         # Cookies live in the account's browser context, so writing the rotated ones
         # through any open tab updates every tab and keeps hot and warm pages alive.
         async with self._tab_cond:

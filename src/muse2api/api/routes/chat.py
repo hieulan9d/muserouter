@@ -418,7 +418,10 @@ async def _stream_events(stream: AsyncIterator[str], ctx: _StreamCtx,
         ctx.cancel.set()
         if ctx.job_id in ctx.svc.events.active_jobs:
             ctx.svc.events.finish_job(ctx.job_id, status="failed", error="client disconnected")
-        await stream.aclose()  # type: ignore[attr-defined]  # upstream stream is an async generator
+        try:
+            await stream.aclose()  # type: ignore[attr-defined]  # upstream stream is an async generator
+        except RuntimeError:
+            pass
     yield _sse("[DONE]")
 
 
