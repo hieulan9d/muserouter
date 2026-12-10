@@ -207,6 +207,19 @@ class BrowserLoginManager:
                 raise NotFound(message)
 
         effective_proxy_id = proxy_id or (existing.proxy_id if existing else "")
+        if not effective_proxy_id and not existing:
+            all_px = self._proxies.all()
+            ok_px = [p for p in all_px if isinstance(p.last_test, dict) and p.last_test.get("ok") is True]
+            candidates = ok_px or [
+                p for p in all_px
+                if not isinstance(p.last_test, dict) or p.last_test.get("ok") is not False
+            ]
+            if candidates:
+                counts = {p.id: 0 for p in candidates}
+                for a in self._pool.all():
+                    if a.proxy_id in counts:
+                        counts[a.proxy_id] += 1
+                effective_proxy_id = min(candidates, key=lambda p: counts[p.id]).id
         proxy_url = ""
         if effective_proxy_id:
             try:

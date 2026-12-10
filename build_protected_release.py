@@ -24,6 +24,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -65,6 +67,9 @@ FORBIDDEN_FILENAMES = {
     "credentials.json",
     "requests.db",
     "license.db",
+    "studio_settings.json",
+    "projects_registry.json",
+    "studio.log",
 }
 
 FORBIDDEN_EXTENSIONS = {
@@ -273,6 +278,106 @@ def bundle_python_portable() -> None:
     print(f"  [+] Bundled Python 3.11 Portable with {copied_pkgs} site-packages entries.")
 
 
+def bundle_muse_studio() -> None:
+    """Bundle Muse Studio (Infinite Canvas, key-free, port 18620) standalone with ZERO node_modules/."""
+    print("\n[*] Bundling Muse Studio (Infinite Canvas, key-free, standalone) ...")
+
+    # 1. Copy native launcher + bat/ps1 launchers
+    exe_src = BASE_DIR / "musestudio.exe"
+    if not exe_src.is_file():
+        raise FileNotFoundError(f"Missing Muse Studio launcher: {exe_src}")
+    shutil.copy2(exe_src, DIST_DIR / "musestudio.exe")
+    print(f"  [+] Copied musestudio.exe ({exe_src.stat().st_size} bytes)")
+
+    for script_name in ("start_studio.bat", "start_studio.ps1"):
+        src = BASE_DIR / script_name
+        if not src.is_file():
+            raise FileNotFoundError(f"Missing {src}")
+        write_crlf(DIST_DIR / script_name, src.read_text(encoding="utf-8"))
+        print(f"  [+] Copied {script_name} (CRLF)")
+
+    # 2. Copy studio/assets/ (icons)
+    assets_src = BASE_DIR / "studio" / "assets"
+    if assets_src.is_dir():
+        shutil.copytree(assets_src, DIST_DIR / "studio" / "assets", dirs_exist_ok=True)
+        print("  [+] Copied studio/assets/")
+
+    # 3. Copy Infinite Canvas CLI metadata + built UI assets (ZERO node_modules)
+    cli_src = BASE_DIR / "studio" / "infinite_canvas" / "apps" / "cli"
+    cli_dst = DIST_DIR / "studio" / "infinite_canvas" / "apps" / "cli"
+    (cli_dst / "dist").mkdir(parents=True, exist_ok=True)
+
+    for meta_name in ("package.json", "agent-instructions.md"):
+        meta_src = cli_src / meta_name
+        if not meta_src.is_file():
+            raise FileNotFoundError(f"Missing Muse Studio CLI file: {meta_src}")
+        shutil.copy2(meta_src, cli_dst / meta_name)
+    print("  [+] Copied studio/infinite_canvas/apps/cli/{package.json, agent-instructions.md}")
+
+    ui_src = cli_src / "dist" / "ui"
+    if not ui_src.is_dir() or not (ui_src / "index.html").is_file():
+        raise FileNotFoundError(f"Missing built Muse Studio UI: {ui_src}")
+    shutil.copytree(ui_src, cli_dst / "dist" / "ui", dirs_exist_ok=True)
+    ui_count = sum(1 for p in (cli_dst / "dist" / "ui").rglob("*") if p.is_file())
+    print(f"  [+] Copied studio/infinite_canvas/apps/cli/dist/ui/ ({ui_count} files)")
+
+    # 4. Compile standalone ESM bundle dist/index.js with esbuild so ZERO node_modules/ is needed
+    node_exe = shutil.which("node")
+    if not node_exe:
+        raise FileNotFoundError("Node.js (node) not found in PATH; required to bundle Muse Studio.")
+    esbuild_main = cli_src / "node_modules" / "esbuild" / "lib" / "main.js"
+    if not esbuild_main.is_file():
+        raise FileNotFoundError(f"esbuild not found at {esbuild_main}")
+
+    entry_ts = cli_src / "src" / "index.ts"
+    outfile_js = cli_dst / "dist" / "index.js"
+    bundle_script = (
+        f'import {{ build }} from {json.dumps(esbuild_main.as_uri())};\n'
+        "await build({\n"
+        f"  entryPoints: [{json.dumps(str(entry_ts))}],\n"
+        f"  outfile: {json.dumps(str(outfile_js))},\n"
+        "  bundle: true,\n"
+        "  minify: true,\n"
+        '  platform: "node",\n'
+        '  target: "node22",\n'
+        '  format: "esm",\n'
+        "  banner: {\n"
+        '    js: \'import { createRequire as __mrCreateRequire } from "node:module"; const require = __mrCreateRequire(import.meta.url);\',\n'
+        "  },\n"
+        "  plugins: [{\n"
+        '    name: "shim-fs-native-extensions",\n'
+        "    setup(b) {\n"
+        '      b.onResolve({ filter: /^fs-native-extensions$/ }, () => ({ path: "fs-native-extensions", namespace: "shim" }));\n'
+        '      b.onLoad({ filter: /.*/, namespace: "shim" }, () => ({\n'
+        '        contents: "export function tryLock() { return true; } export function lock() {} export function unlock() {}",\n'
+        '        loader: "js",\n'
+        "      }));\n"
+        "    },\n"
+        "  }],\n"
+        "});\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="musestudio_esbuild_") as tmp_dir:
+        mjs_path = Path(tmp_dir) / "bundle_studio.mjs"
+        mjs_path.write_text(bundle_script, encoding="utf-8")
+        res = subprocess.run(
+            [node_exe, str(mjs_path)],
+            cwd=str(cli_src),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"Muse Studio standalone esbuild failed (exit={res.returncode}):\n"
+                f"STDOUT: {res.stdout}\nSTDERR: {res.stderr}"
+            )
+
+    bundle_mb = outfile_js.stat().st_size / (1024 * 1024)
+    print(f"  [OK] Built standalone Muse Studio bundle: dist/index.js ({bundle_mb:.2f} MB, ZERO node_modules)")
+
+
 def verify_dist_release() -> None:
     print("\n[*] Verifying dist_release/ security & runtime import ...")
 
@@ -298,6 +403,10 @@ def verify_dist_release() -> None:
         name_lower = path.name.lower()
         if rel_posix.startswith("data/") or "/data/" in rel_posix:
             raise RuntimeError(f"SECURITY FAILURE: Found data file in dist_release/: {rel_posix}")
+        if rel_posix.startswith("studio/projects/") or "/studio/projects/" in rel_posix:
+            raise RuntimeError(f"SECURITY FAILURE: Found studio/projects file in dist_release/: {rel_posix}")
+        if "node_modules/" in rel_posix:
+            raise RuntimeError(f"SECURITY FAILURE: Found node_modules file in dist_release/: {rel_posix}")
         if name_lower in FORBIDDEN_FILENAMES or any(
             name_lower.endswith(ext) for ext in FORBIDDEN_EXTENSIONS
         ):
@@ -381,6 +490,61 @@ def verify_dist_release() -> None:
                 f"STDOUT: {res_tamper.stdout}\nSTDERR: {res_tamper.stderr}"
             )
         print(f"  [OK] Embedded Python tamper test passed: {res_tamper.stdout.strip()}")
+
+    # 5. Verify Muse Studio bundled files + standalone smoke test (ZERO node_modules, ZERO license check)
+    required_studio_files = [
+        "musestudio.exe",
+        "start_studio.bat",
+        "start_studio.ps1",
+        "studio/infinite_canvas/apps/cli/package.json",
+        "studio/infinite_canvas/apps/cli/agent-instructions.md",
+        "studio/infinite_canvas/apps/cli/dist/index.js",
+        "studio/infinite_canvas/apps/cli/dist/ui/index.html",
+    ]
+    for rel_item in required_studio_files:
+        if not (DIST_DIR / rel_item).is_file():
+            raise RuntimeError(f"BUILD FAILURE: Missing Muse Studio file in dist_release/: {rel_item}")
+
+    node_exe = shutil.which("node")
+    if node_exe:
+        studio_entry = DIST_DIR / "studio" / "infinite_canvas" / "apps" / "cli" / "dist" / "index.js"
+        test_port = 18629
+        with tempfile.TemporaryDirectory(prefix="musestudio_smoke_") as tmp_data:
+            proc = subprocess.Popen(
+                [node_exe, str(studio_entry), "serve", "--port", str(test_port), "--data-dir", tmp_data],
+                cwd=str(DIST_DIR),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                healthy = False
+                health_body = ""
+                for _ in range(25):
+                    if proc.poll() is not None:
+                        out_b, err_b = proc.communicate(timeout=5)
+                        raise RuntimeError(
+                            f"MUSE STUDIO SMOKE FAILURE (exit={proc.returncode}):\n"
+                            f"STDOUT: {out_b.decode('utf-8', 'replace')}\n"
+                            f"STDERR: {err_b.decode('utf-8', 'replace')}"
+                        )
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{test_port}/health", timeout=2) as resp:
+                            if resp.status == 200:
+                                health_body = resp.read().decode("utf-8", "replace").strip()
+                                healthy = True
+                                break
+                    except Exception:
+                        time.sleep(0.3)
+                if not healthy:
+                    raise RuntimeError("MUSE STUDIO SMOKE FAILURE: /health did not return 200 within timeout!")
+                print(f"  [OK] Muse Studio standalone smoke test passed: {health_body}")
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
 
 
 def build_ota_patch(vinfo: dict[str, str]) -> Path:
@@ -535,6 +699,7 @@ def main() -> None:
     generate_integrity_signature()
     write_customer_env_template()
     bundle_python_portable()
+    bundle_muse_studio()
     verify_dist_release()
     patch_zip = build_ota_patch(vinfo)
     setup_exe = build_inno_installer(vinfo)

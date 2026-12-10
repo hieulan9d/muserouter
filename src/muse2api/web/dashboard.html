@@ -772,6 +772,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <div class="page-head">
           <div class="grow"><h1>Proxy</h1><div class="sub">Thêm proxy vào đây, rồi chọn proxy trên thẻ tài khoản ở trang Account Pool. Proxy lỗi thì tài khoản báo lỗi, không chuyển sang đi trực tiếp.</div></div>
           <div class="tools">
+            <button class="btn primary" id="px-auto-assign" type="button" title="Tự động chia đều toàn bộ tài khoản vào các proxy đang hoạt động">⚡ Tự chia proxy cho các nick</button>
             <button class="btn" id="px-test-all" type="button" title="Mỗi lần test gọi api.ipify.org qua proxy">Test tất cả</button>
             <button class="btn" id="px-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
           </div>
@@ -1242,6 +1243,16 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   }
   const testProxy = (id) => api(`/admin/proxies/${encodeURIComponent(id)}/test`, {method: "POST"});
   $("#px-refresh").addEventListener("click", () => guarded(loadProxiesPage));
+  $("#px-auto-assign").addEventListener("click", () => guarded(async () => {
+    const btn = $("#px-auto-assign");
+    btn.disabled = true;
+    try {
+      const res = await api("/admin/proxies/auto-assign", {method: "POST", body: {only_unassigned: false}});
+      const dist = Object.entries(res.distribution || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
+      toast(`Đã chia đều ${res.total_accounts} nick vào ${res.proxies_used} proxy (${dist})`);
+      await loadProxiesPage();
+    } finally { btn.disabled = false; }
+  }));
   $("#px-test-all").addEventListener("click", () => guarded(async () => {
     const btn = $("#px-test-all");
     btn.disabled = true;

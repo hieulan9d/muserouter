@@ -144,10 +144,35 @@ async def list_accounts(svc: Annotated[Services, Depends(get_services)]) -> dict
     return {"data": [a.public() for a in svc.pool.all()]}
 
 
+def _healthy_proxies(svc: Services) -> list[ProxyEntry]:
+    """Return proxies eligible for auto-assignment: tested OK first, else untested; never failed."""
+    all_px = svc.proxies.all()
+    if not all_px:
+        return []
+    ok = [p for p in all_px if isinstance(p.last_test, dict) and p.last_test.get("ok") is True]
+    if ok:
+        return ok
+    return [p for p in all_px if not isinstance(p.last_test, dict) or p.last_test.get("ok") is not False]
+
+
+def _pick_least_loaded_proxy(svc: Services) -> str:
+    candidates = _healthy_proxies(svc)
+    if not candidates:
+        return ""
+    counts: dict[str, int] = {p.id: 0 for p in candidates}
+    for acc in svc.pool.all():
+        if acc.proxy_id in counts:
+            counts[acc.proxy_id] += 1
+    return min(candidates, key=lambda p: counts[p.id]).id
+
+
 async def _add_account(svc: Services, item: AccountCreate) -> Account:
     acc = _build_account(item)
     async with svc.proxies.lock:
-        _check_proxy_id(svc, acc.proxy_id)
+        if acc.proxy_id:
+            _check_proxy_id(svc, acc.proxy_id)
+        else:
+            acc.proxy_id = _pick_least_loaded_proxy(svc)
         await svc.pool.upsert(acc)
     return acc
 
@@ -528,6 +553,51 @@ async def delete_proxy(proxy_id: str,
             raise Conflict(message)
         svc.proxies.delete(proxy_id)
     return {"deleted": proxy_id}
+
+
+class ProxyAutoAssign(BaseModel):
+    only_unassigned: bool = False
+
+
+@router.post("/proxies/auto-assign")
+async def auto_assign_proxies(
+    svc: Annotated[Services, Depends(get_services)],
+    body: ProxyAutoAssign | None = None,
+) -> dict[str, Any]:
+    """Evenly distribute accounts across all healthy proxies."""
+    only_unassigned = body.only_unassigned if body else False
+    changed: list[Account] = []
+    async with svc.proxies.lock:
+        candidates = _healthy_proxies(svc)
+        if not candidates:
+            message = "không có proxy nào khả dụng để tự chia (hãy thêm hoặc test proxy trước)"
+            raise InvalidRequest(message)
+        accounts = svc.pool.all()
+        counts: dict[str, int] = {p.id: 0 for p in candidates}
+        if only_unassigned:
+            for a in accounts:
+                if a.proxy_id in counts:
+                    counts[a.proxy_id] += 1
+        for acc in accounts:
+            if only_unassigned and acc.proxy_id in counts:
+                continue
+            target = min(candidates, key=lambda p: counts[p.id])
+            counts[target.id] += 1
+            if acc.proxy_id != target.id:
+                acc.proxy_id = target.id
+                await svc.pool.upsert(acc)
+                changed.append(acc)
+        distribution = {
+            (p.name or p.id): counts[p.id] for p in candidates if counts[p.id] > 0
+        }
+    for acc in changed:
+        await svc.driver.proxy_changed(acc)
+    return {
+        "assigned": len(changed),
+        "total_accounts": len(svc.pool.all()),
+        "proxies_used": len(distribution),
+        "distribution": distribution,
+    }
 
 
 @router.post("/proxies/{proxy_id}/test")

@@ -1,5 +1,5 @@
 {
-  "version": "0.6.1",
+  "version": "0.6.2",
   "updated_at": "2026-12-10",
-  "changelog": "Bản cập nhật bảo mật v0.6.1: Bảo vệ chống crack 5 lớp, chữ ký toàn vẹn mã nguồn (.app_integrity.sig), xác thực chữ ký số phản hồi bản quyền HMAC-SHA256, khóa cache bản quyền theo HWID và khiên chống debug."
+  "changelog": "Bản cập nhật v0.6.2: Bổ sung Swarm Live Monitor (SSE realtime trong Account Pool), thống kê Token Usage theo Key & Account, Drag-Drop/Paste Test API (Chat/Ảnh/Video), cấu hình NordVPN SOCKS5 & Auto-Assign Proxy, và đóng gói kèm Muse Studio (Infinite Canvas, cổng 18620, không cần key bản quyền)."
 }
