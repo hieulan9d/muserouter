@@ -127,6 +127,7 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
                     bg.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await bg
+            await services.browser_login.shutdown()
             await services.tasks.shutdown()
             await services.driver.shutdown()
             await services.keys.flush()

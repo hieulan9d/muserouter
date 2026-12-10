@@ -497,6 +497,7 @@ main { margin: 0 auto; }
           <div class="grow"><h1>Account Pool</h1><div class="sub">Tài khoản muse.ai đang dùng. Tài khoản hết quota sẽ tự quay lại sau thời gian nghỉ.</div></div>
           <div class="tools">
             <button class="btn" id="acc-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Làm mới</button>
+            <button class="btn primary" id="acc-browser-login" type="button">+ Đăng nhập Muse</button>
             <a class="btn" href="#cookie" style="text-decoration:none;color:inherit">Thêm tài khoản</a>
             <button class="btn primary" id="acc-keepalive" type="button">Keep-alive tất cả</button>
           </div>
@@ -562,8 +563,8 @@ main { margin: 0 auto; }
 
       <!-- tasks -->
       <section class="page" id="page-tasks" hidden>
-        <div class="page-head"><div class="grow"><h1>Lịch sử Task</h1><div class="sub">Tiến trình tạo ảnh và video bất đồng bộ.</div></div>
-          <div class="tools"><button class="btn" id="tk-refresh" type="button">Làm mới</button><button class="btn" id="tk-clear-failed" type="button">Xóa log fail</button><button class="btn danger" id="tk-clear" type="button">Xóa hết lịch sử</button></div></div>
+        <div class="page-head"><div class="grow"><h1>Lịch sử Task</h1><div class="sub">Tiến trình tạo ảnh và video.</div></div>
+          <div class="tools"><select id="tk-kind" aria-label="Loại task"><option value="">Tất cả</option><option value="image">Ảnh</option><option value="video">Video</option></select><button class="btn" id="tk-refresh" type="button">Làm mới</button><button class="btn" id="tk-clear-failed" type="button">Xóa log fail</button><button class="btn danger" id="tk-clear" type="button">Xóa hết lịch sử</button></div></div>
         <div class="panel tablewrap"><table>
           <thead><tr><th>Task ID</th><th>Loại</th><th>Prompt</th><th>Trạng thái</th><th>Thời gian</th><th>Tạo lúc</th><th>Kết quả / lỗi</th><th>Thao tác</th></tr></thead>
           <tbody id="tk-rows"></tbody>
@@ -759,7 +760,7 @@ main { margin: 0 auto; }
   }
   // Async submits answer 200 at once; the task's own outcome is what the client got.
   const TASK_BADGE = { succeeded: ["b-ok", "ok"], failed: ["b-err", "failed"],
-                       cancelled: ["b-mute", "cancelled"] };
+                       cancelled: ["b-mute", "cancelled"], interrupted: ["b-err", "interrupted"] };
   function taskBadge(r) {
     if (r.poll || !r.task_id) return "";
     const [cls, txt] = TASK_BADGE[r.task_status] || ["b-info", "running"];
@@ -820,12 +821,14 @@ main { margin: 0 auto; }
     return new Promise((resolve) => {
       $("#modal-title").textContent = title;
       $("#modal-body").innerHTML = body;
-      if (onOpen) onOpen($("#modal-body"));
       $("#modal").classList.toggle("wide", !!wide);
       const box = $("#modal-actions");
       box.innerHTML = "";
       const cancellable = actions.some((a) => a.value === null && !a.collect);
+      let closed = false;
       const close = (v) => {
+        if (closed) return;
+        closed = true;
         $("#overlay").hidden = true;
         state.modalOpen = false;
         document.removeEventListener("keydown", onKey, true);
@@ -871,6 +874,7 @@ main { margin: 0 auto; }
       $("#overlay").addEventListener("mousedown", onBackdrop);
       $("#overlay").hidden = false;
       state.modalOpen = true;
+      if (onOpen) onOpen($("#modal-body"), close);
       const focus = $("#modal-body input:not([readonly])") || box.lastElementChild;
       if (focus) focus.focus();
     });
@@ -1092,8 +1096,8 @@ main { margin: 0 auto; }
     const rate = total ? Math.round((a.success_count || 0) / total * 100) : null;
     const rows = [...(state.history[a.id] || [])].reverse();
     const squares = rows.map((r) => {
-      const bad = r.status_code >= 400 || r.task_status === "failed";
-      return `<i class="${bad ? "bad" : ""}" title="${esc(fullTime(r.ts))} · ${esc(r.path)} · ${esc(r.status_code)}"></i>`;
+      const bad = r.status_code >= 400 || r.task_status === "failed" || r.task_status === "interrupted";
+      return `<i class="${bad ? "bad" : ""}" title="${esc(fullTime(r.ts))} · ${esc(r.path)} · ${esc(r.status_code)}${r.task_status ? ` · ${esc(r.task_status)}` : ""}"></i>`;
     }).join("");
     return `<div class="acc-hist">
       <div class="acc-row"><span>Yêu cầu <b>${fmtNum(total)}</b></span><b>${rate == null ? "—" : rate + "%"}</b></div>
@@ -1257,6 +1261,7 @@ main { margin: 0 auto; }
       ${s.key !== "disabled" && (a.last_error || s.key !== "active") ? `<div class="acc-reset"><button class="btn sm ghost" type="button" data-act="reset" title="Xóa lỗi và thời gian nghỉ, đánh dấu tài khoản hoạt động">Bỏ trạng thái lỗi</button></div>` : ""}
       <div class="acc-actions">
         ${accButton("check", "↻", "Kiểm tra")}
+        ${accButton("relogin", "🔑", "Đăng nhập lại bằng trình duyệt", "hot")}
         ${accButton("testvideo", "▶", "Test tạo video (3s)", "hot", state.videoTests[a.id]?.status === "running")}
         ${accButton("renew", "⟳", "Keep-alive", "hot", !state.capabilities.renew_session)}
         ${accButton("quota", "%", "Quota")}
@@ -1374,6 +1379,14 @@ main { margin: 0 auto; }
       });
       return;
     }
+    if (act === "relogin") {
+      btn.disabled = true;
+      guarded(async () => {
+        try { await startBrowserLogin({account_id: id}, a ? (a.label || a.id) : id); }
+        finally { btn.disabled = false; }
+      });
+      return;
+    }
     if (act === "rename" || act === "cookies") {
       guarded(async () => {
         const changed = act === "rename" ? await renameAccount(id, a?.label || "") : await updateCookies(id);
@@ -1400,6 +1413,118 @@ main { margin: 0 auto; }
     });
   });
   $("#acc-refresh").addEventListener("click", () => guarded(loadAccountsPage));
+
+  async function waitBrowserLogin(jobId, displayName) {
+    let stopped = false;
+    let pollTimer = null;
+    const title = displayName ? `Đăng nhập Muse · ${displayName}` : "Đăng nhập Muse";
+    const outcome = await modal({
+      title,
+      body: `<div style="display:flex;align-items:center;gap:10px;margin-bottom:4px">
+          <span class="pulse ok" style="flex:none"></span>
+          <b id="bl-state">Đang chờ đăng nhập trên trình duyệt…</b>
+        </div>
+        <p style="font-size:13px;color:var(--muted);line-height:1.55">Đang mở cửa sổ trình duyệt tới muse.ai... Hãy đăng nhập vào tài khoản trên cửa sổ đó. Sau khi vào màn hình chat, MuseRouter sẽ tự lấy cookie và tự đóng cửa sổ (đừng bấm Đăng xuất).</p>`,
+      actions: [{label: "Hủy", value: null, cls: "danger"}],
+      onOpen: (_box, close) => {
+        let consecutiveErrs = 0;
+        const poll = async () => {
+          if (stopped) return;
+          try {
+            const res = await api(`/admin/login-browser/${encodeURIComponent(jobId)}`);
+            if (stopped) return;
+            consecutiveErrs = 0;
+            const job = res && res.job ? res.job : res;
+            if (!job || job.status !== "waiting") {
+              stopped = true;
+              close({done: true, job: job || {status: "failed", error: "Không nhận được trạng thái đăng nhập"}});
+              return;
+            }
+          } catch (e) {
+            if (stopped) return;
+            if (e instanceof AuthError) {
+              stopped = true;
+              close({authError: e});
+              return;
+            }
+            consecutiveErrs += 1;
+            if (consecutiveErrs >= 3) {
+              stopped = true;
+              close({done: true, job: {status: "failed", error: e.message || String(e)}});
+              return;
+            }
+          }
+          if (!stopped) pollTimer = setTimeout(poll, 1500);
+        };
+        pollTimer = setTimeout(poll, 1500);
+      },
+    });
+    stopped = true;
+    if (pollTimer) clearTimeout(pollTimer);
+    if (!outcome) {
+      await api(`/admin/login-browser/${encodeURIComponent(jobId)}`, {method: "DELETE"}).catch(() => {});
+      toast("Đã hủy đăng nhập");
+      return;
+    }
+    if (outcome.authError) throw outcome.authError;
+    const job = outcome.job || {};
+    if (job.status === "succeeded") {
+      const name = (job.account && (job.account.label || job.account.id)) || "";
+      toast(`Đã đăng nhập & lưu tài khoản ${name}`.trim());
+      await loadAccountsPage();
+    } else {
+      toast(job.error || "Đã hủy đăng nhập");
+    }
+  }
+
+  async function startBrowserLogin(body, displayName) {
+    const res = await api("/admin/login-browser", {method: "POST", body});
+    const job = res && res.job;
+    if (!job || !job.id) throw new Error("Server không trả về job đăng nhập");
+    if (job.status === "succeeded") {
+      toast(`Đã đăng nhập & lưu tài khoản ${(job.account && (job.account.label || job.account.id)) || ""}`.trim());
+      await loadAccountsPage();
+      return;
+    }
+    if (job.status !== "waiting") {
+      toast(job.error || "Đã hủy đăng nhập");
+      return;
+    }
+    await waitBrowserLogin(job.id, displayName || job.label || "");
+  }
+
+  $("#acc-browser-login").addEventListener("click", () => guarded(async () => {
+    const form = await modal({
+      title: "Đăng nhập Muse bằng trình duyệt",
+      body: `<label class="f"><span>Nhãn tài khoản <span class="hint">(không bắt buộc)</span></span>
+          <input type="text" id="bl-label" maxlength="100" placeholder="VD: hieulan19d" autocomplete="off">
+        </label>
+        <label class="f"><span>Proxy <span class="hint">(không bắt buộc)</span></span>
+          <select id="bl-proxy" style="color:var(--text);font-size:14px;font-weight:400;padding:7px 10px">${proxyOptions("")}</select>
+        </label>`,
+      actions: [
+        {label: "Hủy", value: null},
+        {
+          label: "Mở trình duyệt đăng nhập",
+          primary: true,
+          cls: "primary",
+          collect: () => ({
+            label: $("#bl-label").value.trim(),
+            proxy_id: $("#bl-proxy").value,
+          }),
+        },
+      ],
+    });
+    if (!form) return;
+    const btn = $("#acc-browser-login");
+    btn.disabled = true;
+    try {
+      const body = {};
+      if (form.label) body.label = form.label;
+      if (form.proxy_id) body.proxy_id = form.proxy_id;
+      await startBrowserLogin(body, form.label);
+    } finally { btn.disabled = false; }
+  }));
 
   $("#acc-ext-dl").addEventListener("click", () => guarded(async () => {
     const btn = $("#acc-ext-dl");
@@ -1485,7 +1610,7 @@ main { margin: 0 auto; }
     const count = (...keys) => fmtNum(kinds.filter((k) => keys.includes(k)).length);
     $("#pool-accounts").innerHTML = tile("Tổng account", fmtNum(kinds.length)) + tile("Khả dụng", count("active"))
       + tile("Lỗi / đang nghỉ", count("invalid", "quota", "cooling")) + tile("Đã tắt", count("disabled"));
-    $("#pool-recent").innerHTML = recent.data.map((r) => `<div class="li">${statusBadge(r.status_code)}<span class="lbl mono">${esc(r.method || "")} ${esc(r.path)} ${esc(r.model || "")}</span><span class="muted">${esc(accountLabel(r.account_id))}</span><span class="n">${esc(fmtMs(r.latency_ms))}</span><span class="muted">${esc(clock(r.ts))}</span></div>`).join("")
+    $("#pool-recent").innerHTML = recent.data.map((r) => `<div class="li">${statusBadge(r.status_code)}${taskBadge(r)}<span class="lbl mono">${esc(r.method || "")} ${esc(r.path)} ${esc(r.model || "")}</span><span class="muted">${esc(accountLabel(r.account_id))}</span><span class="n">${esc(fmtMs(r.latency_ms))}</span><span class="muted">${esc(clock(r.ts))}</span></div>`).join("")
       || `<div class="empty">Chưa có yêu cầu nào.</div>`;
   }
   $("#acc-keepalive").addEventListener("click", () => guarded(async () => {
@@ -1532,25 +1657,40 @@ main { margin: 0 auto; }
 
   // ---- task history ----
   const TASK_LABEL = {queued: ["b-info", "đang chờ"], running: ["b-info", "đang chạy"], succeeded: ["b-ok", "xong"],
-                      failed: ["b-err", "lỗi"], cancelled: ["b-mute", "đã hủy"]};
-  async function loadTasks() {
-    const res = await api("/admin/tasks?limit=200");
+                      failed: ["b-err", "lỗi"], cancelled: ["b-mute", "đã hủy"], interrupted: ["b-err", "gián đoạn"]};
+  let lastTasks = [];
+  function renderTasks() {
     const live = (t) => t.status === "queued" || t.status === "running";
-    $("#nav-tasks").textContent = res.data.length || "";
-    $("#tk-rows").innerHTML = res.data.map((t) => {
+    const kind = $("#tk-kind").value;
+    const rows = kind ? lastTasks.filter((t) => t.kind === kind) : lastTasks;
+    $("#tk-rows").innerHTML = rows.map((t) => {
       const [cls, label] = TASK_LABEL[t.status] || ["b-mute", t.status];
-      const urls = JSON.stringify(t.result || {}).match(/https?:[^"\\\s]+\/v1\/media\/[^"\\\s]+/g) || [];
-      const outcome = t.error ? esc(t.error.message)
+      const prompt = (t.request && t.request.prompt) || "";
+      const errMsg = t.error ? (typeof t.error === "string" ? t.error : (t.error.message || "")) : "";
+      const urls = [...new Set(JSON.stringify(t.result || {}).match(/(?:https?:[^"\\\s]+)?\/v1\/media\/[^"\\\s]+/g) || [])];
+      const outcome = errMsg ? esc(errMsg)
         : urls.map((u, i) => `<a class="link" href="${esc(u)}" target="_blank" rel="noopener noreferrer">file ${i + 1}</a>`).join(" ")
           || (live(t) ? `${esc(t.progress)}%` : "—");
       return `<tr data-id="${esc(t.id)}"><td class="mono">${esc(t.id)}</td><td>${esc(t.kind)}</td>
-        <td class="trunc" title="${esc(t.request.prompt)}">${esc(t.request.prompt)}</td>
+        <td class="trunc" title="${esc(prompt)}">${esc(prompt)}</td>
         <td><span class="badge plain ${cls}">${esc(label)}</span></td>
         <td class="num">${esc(countdown((live(t) ? now() : t.updated_at) - t.created_at))}</td>
-        <td>${esc(clock(t.created_at))}</td><td class="trunc" title="${esc(t.error ? t.error.message : "")}">${outcome}</td>
+        <td title="${esc(fullTime(t.created_at))}">${esc(clock(t.created_at))}</td><td class="trunc" title="${esc(errMsg)}">${outcome}</td>
         <td>${live(t) ? `<button class="btn sm danger" type="button" data-cancel>Hủy</button>` : ""}</td></tr>`;
     }).join("") || `<tr><td colspan="8" class="empty">Chưa có task nào.</td></tr>`;
+    if (state.highlightTask) {
+      const target = $(`#tk-rows tr[data-id="${CSS.escape(state.highlightTask)}"]`);
+      state.highlightTask = "";
+      if (target) { target.scrollIntoView({block: "center"}); target.focus?.(); }
+    }
   }
+  async function loadTasks() {
+    const res = await api("/admin/tasks?limit=500");
+    lastTasks = res.data || [];
+    $("#nav-tasks").textContent = lastTasks.length || "";
+    renderTasks();
+  }
+  $("#tk-kind").addEventListener("change", renderTasks);
   $("#tk-refresh").addEventListener("click", () => guarded(loadTasks));
   $("#tk-rows").addEventListener("click", (e) => {
     if (!e.target.closest("button[data-cancel]")) return;
@@ -2121,7 +2261,7 @@ main { margin: 0 auto; }
     $("#req-next").disabled = end >= res.total;
   }
 
-  function showRequest(r) {
+  async function showRequest(r) {
     const fields = [
       ["ID", r.id], ["Time", fullTime(r.ts)], ["Method", r.method], ["Path", r.path],
       ["Status", r.status_code], ["Latency", fmtMs(r.latency_ms)], ["Stream", r.stream ? "yes" : "no"],
@@ -2129,12 +2269,19 @@ main { margin: 0 auto; }
       ["Account", r.account_id ? `${accountLabel(r.account_id)} (${r.account_id})` : ""],
       ["Task", r.task_id ? `${r.task_id} · ${r.task_status || "running"}${r.task_ms != null ? ` · ${fmtMs(r.task_ms)}` : ""}` : ""], ["Client IP", r.client_ip], ["User agent", r.user_agent],
     ];
-    modal({
+    const actions = [{label: "Close", value: null, primary: true, cls: "primary"}];
+    if (r.task_id) actions.unshift({label: "Xem trong Lịch sử Task", value: "task"});
+    const act = await modal({
       title: `${r.method} ${r.path}`, wide: true,
       body: `${r.error ? `<div class="errbox">${esc(r.error)}</div>` : ""}
         <dl class="kv">${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v == null || v === "" ? "–" : v)}</dd>`).join("")}</dl>`,
-      actions: [{label: "Close", value: null, primary: true, cls: "primary"}],
+      actions,
     });
+    if (act === "task") {
+      $("#tk-kind").value = "";
+      state.highlightTask = r.task_id;
+      go("tasks");
+    }
   }
   $("#req-body").addEventListener("click", (e) => {
     const tr = e.target.closest("tr[data-i]");

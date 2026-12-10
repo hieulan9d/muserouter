@@ -280,7 +280,22 @@ async def test_video(account_id: str, request: Request,
 
     meta: dict[str, Any] = {"model": spec.id, "prompt": f"[Test 3s] {acc.label or acc.id}",
                             "duration": 3, "test_account_id": acc.id}
-    return {"task_id": svc.tasks.submit("video", meta, runner).id}
+    task = svc.tasks.submit("video", meta, runner)
+    await svc.requests.add({
+        "ts": task.created_at,
+        "method": "POST",
+        "path": f"/admin/accounts/{acc.id}/test-video",
+        "model": spec.id,
+        "key_id": "admin",
+        "key_name": "admin",
+        "account_id": acc.id,
+        "status_code": 200,
+        "latency_ms": 0,
+        "stream": 0,
+        "poll": 0,
+        "task_id": task.id,
+    })
+    return {"task_id": task.id}
 
 
 @router.get("/accounts/{account_id}/quota")
@@ -301,6 +316,51 @@ async def account_quota(account_id: str,
     acc.meta["quota"] = {"checked_at": time.time(), **snapshot}
     await svc.pool.upsert(acc)
     return {"account_id": acc.id, "quota": acc.meta["quota"]}
+
+
+# ---- 1-click browser login ----
+class BrowserLoginStart(BaseModel):
+    label: str = Field(default="", max_length=100)
+    account_id: str = ""
+    proxy_id: str = ""
+
+
+@router.post("/login-browser")
+async def start_browser_login(
+    body: BrowserLoginStart,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    job = await svc.browser_login.start(
+        label=body.label.strip(),
+        account_id=body.account_id.strip(),
+        proxy_id=body.proxy_id.strip(),
+    )
+    return {"job": job.public()}
+
+
+@router.get("/login-browser/{job_id}")
+async def get_browser_login(
+    job_id: str,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    job = svc.browser_login.get(job_id)
+    if job is None:
+        message = f"login job '{job_id}' not found"
+        raise NotFound(message)
+    return {"job": job.public()}
+
+
+@router.delete("/login-browser/{job_id}")
+async def cancel_browser_login(
+    job_id: str,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    job = svc.browser_login.get(job_id)
+    if job is None:
+        message = f"login job '{job_id}' not found"
+        raise NotFound(message)
+    await svc.browser_login.cancel(job_id)
+    return {"job": job.public()}
 
 
 @router.get("/extension.zip")

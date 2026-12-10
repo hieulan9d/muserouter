@@ -13,6 +13,7 @@ from ..core.matting import Matting
 from ..core.media import MediaStore
 from ..drivers.base import MuseDriver
 from ..drivers.registry import create_driver
+from .browser_login import BrowserLoginManager
 from .gateway import Gateway
 from .request_log import RequestLog, current_record
 from .tasks import Task, TaskManager
@@ -30,6 +31,7 @@ class Services:
     keys: KeyStore
     requests: RequestLog
     proxies: ProxyStore
+    browser_login: BrowserLoginManager
 
     @classmethod
     def build(cls, settings: Settings, driver: MuseDriver | None = None) -> Services:
@@ -63,4 +65,5 @@ class Services:
             keys=KeyStore(settings.keys_file),
             requests=requests,
             proxies=proxies,
+            browser_login=BrowserLoginManager(settings, pool, proxies, driver),
         )

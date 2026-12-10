@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import mimetypes
 import time
@@ -12,8 +13,8 @@ from starlette.datastructures import FormData, UploadFile
 
 from ...core.media import load_image_ref
 from ...core.models import resolve_model
-from ...drivers.base import ImageRequest, InputImage, MediaResult, ProgressCallback
-from ...errors import InvalidRequest, NotFound
+from ...drivers.base import ImageRequest, InputImage, ProgressCallback
+from ...errors import InvalidRequest, Muse2APIError, NotFound
 from ...services.container import Services
 from ...services.tasks import Task
 from ..deps import get_services, public_base, require_api_key
@@ -27,16 +28,6 @@ MAX_REFERENCE_IMAGES = 4
 # Asking muse.ai for a "transparent background" makes it reply with text only, so
 # ask for an easy-to-cut plain background and remove it locally instead.
 _CUTOUT_HINT = "Isolated subject on a plain, uncluttered studio background."
-
-
-def _image_item(r: MediaResult, fmt: str, svc: Services, base: str) -> dict[str, Any]:
-    item: dict[str, Any] = {"revised_prompt": r.revised_prompt}
-    if fmt == "b64_json":
-        item["b64_json"] = base64.b64encode(r.data).decode()
-    else:
-        name = svc.media.save(r.data, r.mime, prefix="img")
-        item["url"] = f"{base}/v1/media/{name}"
-    return item
 
 
 def _task_view(task: Task) -> dict[str, Any]:
@@ -60,7 +51,24 @@ async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
         raise InvalidRequest(message)
     if body.async_:
         return _submit(body, refs, request, svc)
-    return await _run(body, refs, public_base(request), svc)
+    spec = resolve_model(body.model, "image")
+    meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
+                             "n": body.n, "references": len(refs)}
+    task = svc.tasks.start_sync("image", meta)
+    request.state.task_id = task.id
+    try:
+        resp, task_result = await _run_media(body, refs, public_base(request), svc)
+    except asyncio.CancelledError:
+        await svc.tasks.finish_sync(task, cancelled=True)
+        raise
+    except Muse2APIError as exc:
+        await svc.tasks.finish_sync(task, error={"message": exc.message, "code": exc.code})
+        raise
+    except Exception as exc:
+        await svc.tasks.finish_sync(task, error={"message": str(exc), "code": "internal_error"})
+        raise
+    await svc.tasks.finish_sync(task, result=task_result)
+    return resp
 
 
 def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Request,
@@ -71,7 +79,8 @@ def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Reque
     base = public_base(request)
 
     async def runner(_progress: ProgressCallback) -> dict[str, Any]:
-        return await _run(body, refs, base, svc)
+        resp, _ = await _run_media(body, refs, base, svc)
+        return resp
 
     meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
                              "n": body.n, "references": len(refs)}
@@ -80,8 +89,9 @@ def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Reque
     return _task_view(task)
 
 
-async def _run(body: ImageGenerationRequest, refs: list[InputImage], base: str,
-               svc: Services) -> dict[str, Any]:
+async def _run_media(body: ImageGenerationRequest, refs: list[InputImage], base: str,
+                     svc: Services) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Generate images, save media copies for task history, and return ``(api_response, task_result)``."""
     spec = resolve_model(body.model, "image")
     transparent = body.background == "transparent"
     prompt = f"{body.prompt.rstrip('. ')}. {_CUTOUT_HINT}" if transparent else body.prompt
@@ -92,8 +102,24 @@ async def _run(body: ImageGenerationRequest, refs: list[InputImage], base: str,
         # After the gateway call, so the account is not held during matting.
         results = [replace(r, data=await svc.matting.remove(r.data), mime="image/png")
                    for r in results]
-    return {"created": int(time.time()),
-            "data": [_image_item(r, body.response_format, svc, base) for r in results]}
+    created = int(time.time())
+    response_items: list[dict[str, Any]] = []
+    task_items: list[dict[str, Any]] = []
+    for r in results:
+        name = svc.media.save(r.data, r.mime, prefix="img")
+        url = f"{base}/v1/media/{name}"
+        task_items.append({"revised_prompt": r.revised_prompt, "url": url, "mime": r.mime})
+        if body.response_format == "b64_json":
+            response_items.append({
+                "revised_prompt": r.revised_prompt,
+                "b64_json": base64.b64encode(r.data).decode(),
+            })
+        else:
+            response_items.append({"revised_prompt": r.revised_prompt, "url": url})
+    return (
+        {"created": created, "data": response_items},
+        {"created": created, "data": task_items, "count": len(task_items)},
+    )
 
 
 @router.post("/v1/images/generations")

@@ -63,12 +63,17 @@ class TaskManager:
         except json.JSONDecodeError:
             log.warning("tasks file corrupted, starting empty")
             return
+        dirty = False
         for item in items:
             task = Task.model_validate(item)
             if not task.finished:
                 task.status = TaskStatus.FAILED
                 task.error = {"message": "interrupted by server restart", "code": "interrupted"}
+                task.updated_at = time.time()
+                dirty = True
             self._tasks[task.id] = task
+        if dirty:
+            self._persist()
 
     def _persist(self) -> None:
         tasks = sorted(self._tasks.values(), key=lambda t: t.created_at)[-self.max_kept :]
@@ -93,6 +98,39 @@ class TaskManager:
         self._persist()
         self._running[task.id] = asyncio.create_task(self._run(task, runner))
         return task
+
+    def start_sync(self, kind: str, request: dict[str, Any]) -> Task:
+        """Record a synchronous generation as a running task in history."""
+        task = Task(kind=kind, status=TaskStatus.RUNNING, request=request)
+        self._tasks[task.id] = task
+        self._persist()
+        return task
+
+    async def finish_sync(
+        self,
+        task: Task,
+        *,
+        result: dict[str, Any] | None = None,
+        error: dict[str, Any] | None = None,
+        cancelled: bool = False,
+    ) -> None:
+        """Complete a synchronous task, persist it, and fire the on_finish hook."""
+        if cancelled:
+            task.status = TaskStatus.CANCELLED
+        elif error is not None:
+            task.status = TaskStatus.FAILED
+            task.error = error
+        else:
+            task.status = TaskStatus.SUCCEEDED
+            task.progress = 100
+            task.result = result
+        task.updated_at = time.time()
+        self._persist()
+        if self.on_finish:
+            try:
+                await self.on_finish(task)
+            except Exception:
+                log.exception("on_finish hook failed for task %s", task.id)
 
     async def _run(self, task: Task, runner: Runner) -> None:
         def progress(p: int) -> None:
