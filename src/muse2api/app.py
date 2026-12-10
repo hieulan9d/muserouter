@@ -25,6 +25,7 @@ from .api.routes import build_router
 from .config import Settings, get_settings
 from .drivers.base import MuseDriver
 from .errors import Muse2APIError
+from .security import is_protected_build, start_anti_debug_guard, verify_code_integrity
 from .services.container import Services
 
 log = logging.getLogger("muse2api")
@@ -95,6 +96,14 @@ def _asynccontextmanager(
 
 
 def create_app(settings: Settings | None = None, driver: MuseDriver | None = None) -> FastAPI:
+    if is_protected_build():
+        ok, reason = verify_code_integrity()
+        if not ok:
+            msg = f"[SECURITY] MuseRouter code integrity check failed: {reason}"
+            log.critical(msg)
+            raise RuntimeError(msg)
+        start_anti_debug_guard()
+
     settings = settings or get_settings()
     settings.resolve_api_key()
     settings.resolve_admin_key()
@@ -118,10 +127,12 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
             keepalive = asyncio.create_task(
                 keepalive_loop(services.pool, services.driver, settings.keepalive_interval),
             )
+        await services.license.start_loop()
         log.info("muse2api %s ready (driver=%s)", __version__, services.driver.name)
         try:
             yield
         finally:
+            await services.license.stop_loop()
             for bg in (keepalive, housekeeping):
                 if bg:
                     bg.cancel()

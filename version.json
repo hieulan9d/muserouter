@@ -1,0 +1,5 @@
+{
+  "version": "0.6.1",
+  "updated_at": "2026-12-10",
+  "changelog": "Bản cập nhật bảo mật v0.6.1: Bảo vệ chống crack 5 lớp, chữ ký toàn vẹn mã nguồn (.app_integrity.sig), xác thực chữ ký số phản hồi bản quyền HMAC-SHA256, khóa cache bản quyền theo HWID và khiên chống debug."
+}

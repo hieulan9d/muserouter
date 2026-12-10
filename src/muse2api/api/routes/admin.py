@@ -601,3 +601,36 @@ async def list_requests(
 async def stats(svc: Annotated[Services, Depends(get_services)],
                 window: Literal["1h", "24h", "7d"] = "24h") -> dict[str, Any]:
     return {"now": time.time(), **await svc.requests.stats(window)}
+
+
+# ---- licensing & OTA updates ----
+class LicenseActivate(BaseModel):
+    license_key: str = Field(..., min_length=1, max_length=256)
+
+
+@router.get("/license")
+async def get_license(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    return svc.license.status()
+
+
+@router.post("/license/activate")
+async def activate_license(
+    body: LicenseActivate,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    return await svc.license.activate(body.license_key)
+
+
+@router.post("/license/refresh")
+async def refresh_license(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    return await svc.license.verify_online()
+
+
+@router.get("/updates/check")
+async def check_updates(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    return await svc.updater.check_update()
+
+
+@router.post("/updates/apply")
+async def apply_updates(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    return await svc.updater.apply_update()

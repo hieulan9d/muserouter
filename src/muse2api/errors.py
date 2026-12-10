@@ -33,6 +33,12 @@ class Unauthorized(Muse2APIError):
     code = "invalid_api_key"
 
 
+class LicenseError(Muse2APIError):
+    status_code = 403
+    error_type = "license_error"
+    code = "license_required"
+
+
 class NotFound(Muse2APIError):
     status_code = 404
     error_type = "invalid_request_error"

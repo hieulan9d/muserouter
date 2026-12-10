@@ -107,6 +107,20 @@ class Settings(BaseSettings):
     keepalive_enabled: bool = True
     keepalive_interval: float = 600
 
+    # --- licensing & updates ---
+    license_url: str = Field(
+        default="https://htmediakey.click",
+        description="License and OTA update gateway base URL.",
+    )
+    license_key: str = Field(
+        default="",
+        description="MuseRouter license key (MSR-XXXX-XXXX). Also stored in data/license.json.",
+    )
+    license_enforce: bool = Field(
+        default=True,
+        description="Require an active license for /v1/* when not running the mock driver.",
+    )
+
     @field_validator("browser_profile_dir", mode="before")
     @classmethod
     def _blank_profile_dir_is_unset(cls, value: object) -> object:
@@ -147,6 +161,10 @@ class Settings(BaseSettings):
     @property
     def requests_db(self) -> Path:
         return self.data_dir / "requests.db"
+
+    @property
+    def license_file(self) -> Path:
+        return self.data_dir / "license.json"
 
     @property
     def profile_dir(self) -> Path:

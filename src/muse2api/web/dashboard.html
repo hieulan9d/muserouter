@@ -393,6 +393,39 @@ main { margin: 0 auto; }
 .acc-reset { padding: 0 14px 8px 16px; }
 .cards { grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); }
 #modal-body textarea.cookie-paste { width: 100%; min-height: 110px; }
+
+/* ---------- OTA update banner ---------- */
+.update-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; padding: 11px 14px; border-radius: 12px;
+  background: linear-gradient(90deg, var(--accent-soft), var(--panel)); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); box-shadow: var(--shadow); }
+.update-banner .ub-main { flex: 1; min-width: 220px; }
+.update-banner .ub-title { font-weight: 650; font-size: 13.5px; color: var(--text); }
+.update-banner .ub-note { font-size: 12.5px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 680px; }
+.update-banner .ub-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.update-banner .ub-close { font-size: 16px; line-height: 1; padding: 2px 7px; }
+.changelog-box { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--border);
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; max-height: 240px; overflow-y: auto; color: var(--text); }
+
+/* ---------- license sidebar pill & lock gate ---------- */
+.lic-pill { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 8px;
+  background: var(--side-2); border: 1px solid var(--side-border); color: var(--side-text); cursor: pointer; text-align: left; font-size: 12px; font-weight: 550; }
+.lic-pill:hover { border-color: var(--side-accent); color: #fff; }
+.lic-pill.is-err { border-color: rgba(240, 107, 103, .55); background: rgba(240, 107, 103, .1); color: #fca5a5; }
+.lic-pill.is-mute { color: var(--side-muted); }
+.lic-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--side-muted); }
+.lic-dot.ok { background: #3ecf7f; box-shadow: 0 0 0 3px rgba(62, 207, 127, .18); }
+.lic-dot.err { background: #f06b67; box-shadow: 0 0 0 3px rgba(240, 107, 103, .22); }
+.lic-dot.mute { background: var(--side-muted); }
+.lic-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.license-gate { margin-bottom: 18px; padding: 18px 20px; border-radius: 14px; background: var(--panel);
+  border: 2px solid var(--err); box-shadow: var(--shadow-lg); position: relative; z-index: 5; }
+.license-gate .lg-head { margin-bottom: 14px; }
+.license-gate .lg-title { margin: 8px 0 4px; font-size: 17px; text-transform: none; letter-spacing: -.01em; color: var(--text); font-weight: 700; display: block; }
+.license-gate .lg-reason { margin: 0; font-size: 13px; color: var(--err); }
+.license-gate .lg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; align-items: start; }
+.license-gate .lg-form { display: flex; flex-direction: column; gap: 8px; }
+main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select: none; filter: grayscale(.45); transition: opacity .15s; }
+.lic-modal-sep { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
 </style>
 </head>
 <body>
@@ -446,6 +479,10 @@ main { margin: 0 auto; }
     </nav>
     <div class="side-foot">
       <div class="side-status"><span>Dịch vụ API</span><b id="st-api">…</b><span>Chrome CDP</span><b id="st-cdp">…</b><span>Cổng dịch vụ</span><b id="st-port">…</b></div>
+      <button type="button" class="lic-pill" id="lic-pill" hidden title="Xem thông tin bản quyền MuseRouter">
+        <span class="lic-dot" id="lic-pill-dot"></span>
+        <span class="lic-pill-text" id="lic-pill-text">Bản quyền…</span>
+      </button>
       <div class="themes" role="group" aria-label="Theme">
         <button type="button" data-theme="auto" title="Follow system" aria-label="Follow system"><svg class="i"><use href="#i-auto"/></svg></button>
         <button type="button" data-theme="light" title="Light" aria-label="Light"><svg class="i"><use href="#i-sun"/></svg></button>
@@ -464,6 +501,41 @@ main { margin: 0 auto; }
     </header>
 
     <main>
+      <div class="update-banner" id="update-banner" hidden role="region" aria-label="Cập nhật phần mềm">
+        <div class="ub-main">
+          <div class="ub-title" id="ub-title"></div>
+          <div class="ub-note" id="ub-note"></div>
+        </div>
+        <div class="ub-actions" id="ub-actions"></div>
+        <button type="button" class="btn ghost sm ub-close" id="ub-close" aria-label="Ẩn thông báo cập nhật" title="Ẩn">&times;</button>
+      </div>
+
+      <div class="license-gate" id="license-gate" hidden role="alert">
+        <div class="lg-head">
+          <span class="badge b-err" id="lg-badge">API /v1/* đang tạm khóa</span>
+          <h2 class="lg-title">🔒 Bản quyền MuseRouter chưa được kích hoạt</h2>
+          <p class="lg-reason" id="lg-reason"></p>
+        </div>
+        <div class="lg-grid">
+          <label class="f">Mã máy (HWID) <span class="hint">Gửi mã này để nhận hoặc chuyển đổi key</span>
+            <span class="copyrow">
+              <input type="text" id="lg-hwid" class="mono" readonly spellcheck="false">
+              <button type="button" class="btn" id="lg-copy-hwid">Copy HWID</button>
+            </span>
+          </label>
+          <form id="lg-form" class="lg-form">
+            <label class="f">Nhập License Key
+              <span class="copyrow">
+                <input type="text" id="lg-key" class="mono" placeholder="MSR-XXXX-XXXX" autocomplete="off" spellcheck="false" required>
+                <button type="submit" class="btn primary" id="lg-activate">Kích hoạt bản quyền</button>
+                <button type="button" class="btn" id="lg-refresh" title="Kiểm tra lại trạng thái bản quyền">Kiểm tra lại</button>
+              </span>
+            </label>
+            <div class="errbox" id="lg-err" hidden></div>
+          </form>
+        </div>
+      </div>
+
       <!-- overview -->
       <section class="page" id="page-overview" hidden>
         <div class="page-head">
@@ -715,7 +787,8 @@ main { margin: 0 auto; }
   const PAGES = {overview: "Tổng quan", accounts: "Account Pool", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
-    accounts: [], videoTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {}, timer: null, modalOpen: false,
+    accounts: [], videoTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {},
+    license: null, updateInfo: null, timer: null, modalOpen: false,
   };
 
   // ---- helpers ----
@@ -2382,6 +2455,366 @@ main { margin: 0 auto; }
     }
   }, 1000);
 
+  // ---- license & OTA updates ----
+  function licenseStatusMeta(lic) {
+    if (!lic) return {cls: "b-mute", label: "Không rõ", reason: ""};
+    if (!lic.enforced) return {cls: "b-mute", label: "Dev mode (không bật bản quyền)", reason: ""};
+    if (lic.valid) return {cls: "b-ok", label: "Đang hoạt động", reason: lic.message || ""};
+    const st = String(lic.status || "").toLowerCase();
+    let label = "Chưa kích hoạt / Hết hạn";
+    let fallbackReason = "Vui lòng nhập License Key hợp lệ để mở khóa API /v1/*.";
+    if (st === "expired") {
+      label = "Đã hết hạn";
+      fallbackReason = "Bản quyền đã hết hạn. Vui lòng gia hạn hoặc nhập key mới.";
+    } else if (st.includes("hwid") || st.includes("machine") || st.includes("device")) {
+      label = "Khóa máy khác";
+      fallbackReason = "Key này đã được gắn với máy khác. Gửi Mã máy (HWID) để hỗ trợ chuyển máy.";
+    } else if (st === "missing" || st === "not_activated" || st === "unactivated" || st === "none") {
+      label = "Chưa kích hoạt";
+      fallbackReason = "Chưa nhập License Key cho máy này.";
+    } else if (st === "revoked" || st === "banned" || st === "suspended" || st === "disabled") {
+      label = "Key bị thu hồi";
+      fallbackReason = "License Key này đã bị khóa hoặc thu hồi.";
+    } else if (st === "invalid") {
+      label = "Key không hợp lệ";
+      fallbackReason = "License Key không hợp lệ.";
+    }
+    return {cls: "b-err", label, reason: lic.message || fallbackReason};
+  }
+
+  function formatLicenseExpiry(lic) {
+    if (!lic) return "–";
+    const exp = lic.expire_at ? String(lic.expire_at).slice(0, 10) : "";
+    if (lic.days_left != null) {
+      const days = Number(lic.days_left);
+      const dayText = days >= 0 ? `còn ${days} ngày` : `quá hạn ${Math.abs(days)} ngày`;
+      return exp ? `${exp} (${dayText})` : dayText;
+    }
+    return exp || "–";
+  }
+
+  function renderLicenseUI(lic) {
+    const pill = $("#lic-pill");
+    const dot = $("#lic-pill-dot");
+    const txt = $("#lic-pill-text");
+    const gate = $("#license-gate");
+    const mainEl = $("main");
+    if (!lic) {
+      pill.hidden = true;
+      gate.hidden = true;
+      mainEl.classList.remove("lic-locked");
+      return;
+    }
+    pill.hidden = false;
+    pill.classList.remove("is-err", "is-mute");
+    if (!lic.enforced) {
+      dot.className = "lic-dot mute";
+      txt.textContent = "Dev mode (no license)";
+      pill.classList.add("is-mute");
+      gate.hidden = true;
+      mainEl.classList.remove("lic-locked");
+      return;
+    }
+    if (lic.valid) {
+      dot.className = "lic-dot ok";
+      if (lic.days_left != null) txt.textContent = `Bản quyền: còn ${lic.days_left} ngày`;
+      else if (lic.expire_at) txt.textContent = `Hết hạn: ${String(lic.expire_at).slice(0, 10)}`;
+      else txt.textContent = "Bản quyền: Hợp lệ";
+      gate.hidden = true;
+      mainEl.classList.remove("lic-locked");
+      return;
+    }
+    const meta = licenseStatusMeta(lic);
+    dot.className = "lic-dot err";
+    txt.textContent = String(lic.status || "").toLowerCase() === "expired"
+      ? "Bản quyền: Hết hạn"
+      : "Bản quyền: Chưa kích hoạt / Hết hạn";
+    pill.classList.add("is-err");
+    $("#lg-badge").textContent = `API /v1/* đang tạm khóa · ${meta.label}`;
+    $("#lg-reason").textContent = `${meta.reason}${lic.status ? ` (mã: ${lic.status})` : ""}`;
+    $("#lg-hwid").value = lic.hwid || "";
+    $("#lg-err").hidden = true;
+    gate.hidden = false;
+    mainEl.classList.add("lic-locked");
+  }
+
+  async function loadLicense() {
+    try {
+      state.license = await api("/admin/license");
+      renderLicenseUI(state.license);
+    } catch (e) {
+      if (e instanceof AuthError) throw e;
+      // Silently ignore if license endpoint is unavailable.
+    }
+  }
+
+  async function copyWithFallback(text, inputEl) {
+    if (!text) return toast("Chưa có dữ liệu để sao chép");
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Đã sao chép Mã máy (HWID)");
+      return true;
+    } catch {
+      if (inputEl) {
+        inputEl.select();
+        try {
+          if (document.execCommand("copy")) { toast("Đã sao chép Mã máy (HWID)"); return true; }
+        } catch {}
+      }
+      toast("Không thể tự sao chép, hãy chọn và chép tay");
+      return false;
+    }
+  }
+
+  function renderLicenseModalInfo(box, lic) {
+    const meta = licenseStatusMeta(lic);
+    const infoEl = box.querySelector("#lic-m-info");
+    if (!infoEl) return;
+    const rows = [
+      ["Trạng thái", `<span class="badge ${meta.cls}">${esc(meta.label)}</span>${lic && lic.status ? ` <span class="mono muted">(${esc(lic.status)})</span>` : ""}`],
+      ["Khách hàng", esc((lic && lic.customer_name) || "–")],
+      ["Hạn dùng", esc(formatLicenseExpiry(lic))],
+      ["Key hiện tại", `<span class="mono">${esc((lic && lic.key_masked) || "Chưa kích hoạt")}</span>`],
+      ["Kiểm tra lần cuối", esc(lic && lic.checked_at ? fullTime(lic.checked_at) : "–")],
+    ];
+    infoEl.innerHTML = `${lic && lic.message && (!lic.valid || !lic.enforced) ? `<div class="${lic.enforced && !lic.valid ? "errbox" : "infobox"}">${esc(lic.message)}</div>` : ""}
+      <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`;
+    const hwidEl = box.querySelector("#lic-m-hwid");
+    if (hwidEl) hwidEl.value = (lic && lic.hwid) || "";
+  }
+
+  async function openLicenseModal() {
+    if (!state.license) await loadLicense();
+    const lic = state.license || {};
+    await modal({
+      title: "Bản quyền MuseRouter",
+      body: `<div id="lic-m-info" style="display:flex;flex-direction:column;gap:10px"></div>
+        <label class="f">Mã máy (HWID)
+          <span class="copyrow">
+            <input type="text" id="lic-m-hwid" class="mono" readonly spellcheck="false" value="${esc(lic.hwid || "")}">
+            <button type="button" class="btn" id="lic-m-copy">${icon("copy")}Copy HWID</button>
+          </span>
+        </label>
+        <hr class="lic-modal-sep">
+        <label class="f">Kích hoạt / Đổi License Key
+          <span class="copyrow">
+            <input type="text" id="lic-m-key" class="mono" placeholder="MSR-XXXX-XXXX" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn primary" id="lic-m-activate">Kích hoạt / Đổi key</button>
+          </span>
+        </label>
+        <div class="row" style="justify-content:space-between">
+          <span class="muted" style="font-size:12px">Cập nhật trạng thái trực tiếp từ máy chủ bản quyền.</span>
+          <button type="button" class="btn sm" id="lic-m-refresh">${icon("refresh")}Kiểm tra lại</button>
+        </div>
+        <div class="errbox" id="lic-m-err" hidden></div>`,
+      actions: [{label: "Đóng", value: null}],
+      onOpen: (box, close) => {
+        renderLicenseModalInfo(box, state.license);
+        const errBox = box.querySelector("#lic-m-err");
+        const setErr = (msg) => { errBox.textContent = msg || ""; errBox.hidden = !msg; };
+
+        box.querySelector("#lic-m-copy").addEventListener("click", () => {
+          const inp = box.querySelector("#lic-m-hwid");
+          copyWithFallback(inp.value, inp);
+        });
+
+        const refreshBtn = box.querySelector("#lic-m-refresh");
+        refreshBtn.addEventListener("click", async () => {
+          setErr("");
+          refreshBtn.disabled = true;
+          try {
+            const wasLocked = !!(state.license && state.license.enforced && !state.license.valid);
+            const res = await api("/admin/license/refresh", {method: "POST"});
+            state.license = res;
+            renderLicenseUI(res);
+            renderLicenseModalInfo(box, res);
+            toast(res.valid ? "Bản quyền hợp lệ" : (res.message || "Đã kiểm tra lại bản quyền"));
+            if (wasLocked && res.valid) {
+              close(true);
+              setTimeout(() => location.reload(), 600);
+            }
+          } catch (e) {
+            if (e instanceof AuthError) { close(null); setKey(""); stop(); showLogin("Admin key is invalid or has changed."); return; }
+            setErr(e.message || String(e));
+          } finally { refreshBtn.disabled = false; }
+        });
+
+        const actBtn = box.querySelector("#lic-m-activate");
+        const keyInput = box.querySelector("#lic-m-key");
+        const doActivate = async () => {
+          const license_key = keyInput.value.trim();
+          if (!license_key) { setErr("Vui lòng nhập License Key."); keyInput.focus(); return; }
+          setErr("");
+          actBtn.disabled = true;
+          try {
+            const res = await api("/admin/license/activate", {method: "POST", body: {license_key}});
+            state.license = {...(state.license || {}), ...res};
+            renderLicenseUI(state.license);
+            renderLicenseModalInfo(box, state.license);
+            if (res.valid) {
+              toast("Kích hoạt bản quyền thành công!");
+              close(true);
+              setTimeout(() => location.reload(), 600);
+            } else {
+              setErr(res.message || "Kích hoạt bản quyền thất bại.");
+            }
+          } catch (e) {
+            if (e instanceof AuthError) { close(null); setKey(""); stop(); showLogin("Admin key is invalid or has changed."); return; }
+            setErr(e.message || String(e));
+          } finally { actBtn.disabled = false; }
+        };
+        actBtn.addEventListener("click", doActivate);
+        keyInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); doActivate(); }
+        });
+      },
+    });
+  }
+
+  $("#lic-pill").addEventListener("click", () => openLicenseModal());
+  $("#lg-copy-hwid").addEventListener("click", () => copyWithFallback($("#lg-hwid").value, $("#lg-hwid")));
+  $("#lg-refresh").addEventListener("click", () => guarded(async () => {
+    const btn = $("#lg-refresh");
+    btn.disabled = true;
+    $("#lg-err").hidden = true;
+    try {
+      const res = await api("/admin/license/refresh", {method: "POST"});
+      state.license = res;
+      renderLicenseUI(res);
+      if (res.valid) {
+        toast("Bản quyền đã được kích hoạt!");
+        setTimeout(() => location.reload(), 600);
+      } else {
+        $("#lg-err").textContent = res.message || "Bản quyền vẫn chưa hợp lệ.";
+        $("#lg-err").hidden = false;
+      }
+    } finally { btn.disabled = false; }
+  }));
+  $("#lg-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const license_key = $("#lg-key").value.trim();
+    if (!license_key) return;
+    const btn = $("#lg-activate");
+    const errEl = $("#lg-err");
+    btn.disabled = true;
+    errEl.hidden = true;
+    guarded(async () => {
+      try {
+        const res = await api("/admin/license/activate", {method: "POST", body: {license_key}});
+        state.license = {...(state.license || {}), ...res};
+        renderLicenseUI(state.license);
+        if (res.valid) {
+          toast("Kích hoạt bản quyền thành công! Đang tải lại dashboard…");
+          setTimeout(() => location.reload(), 600);
+        } else {
+          errEl.textContent = res.message || "Kích hoạt thất bại. Vui lòng kiểm tra lại key.";
+          errEl.hidden = false;
+        }
+      } catch (err) {
+        if (err instanceof AuthError) throw err;
+        errEl.textContent = err.message || String(err);
+        errEl.hidden = false;
+      } finally { btn.disabled = false; }
+    });
+  });
+
+  function renderUpdateBanner(info) {
+    const banner = $("#update-banner");
+    if (!info || !info.has_update) {
+      banner.hidden = true;
+      return;
+    }
+    $("#ub-title").textContent = `⚡ Có bản cập nhật mới v${info.latest_version} (hiện tại v${info.current_version})`;
+    const firstLine = String(info.changelog || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0] || "";
+    const meta = [info.release_date ? `Ngày phát hành: ${info.release_date}` : "", info.size_mb != null ? `${info.size_mb} MB` : ""].filter(Boolean).join(" · ");
+    const preview = [firstLine, meta].filter(Boolean).join(" — ");
+    $("#ub-note").textContent = preview || "Bấm cập nhật để xem chi tiết thay đổi.";
+    $("#ub-actions").innerHTML = info.force_installer
+      ? `<a class="btn primary sm" href="${esc(info.setup_url || "#")}" target="_blank" rel="noopener">Tải bộ cài mới</a>`
+      : `<button type="button" class="btn primary sm" id="ub-apply">⚡ Cập nhật ngay (1-Click)</button>`;
+    banner.hidden = false;
+  }
+
+  async function checkUpdates() {
+    try {
+      const info = await api("/admin/updates/check");
+      state.updateInfo = info;
+      renderUpdateBanner(info);
+    } catch {
+      // Silently ignore update check errors on startup.
+    }
+  }
+
+  function waitForRestartAndReload() {
+    const started = Date.now();
+    const poll = async () => {
+      if (Date.now() - started > 45000) {
+        toast("Đã hết thời gian chờ tự khởi động lại. Hãy tải lại trang thủ công.");
+        return;
+      }
+      try {
+        const res = await fetch("/admin/status", {headers: {Authorization: `Bearer ${getKey()}`}});
+        if (res.ok) { location.reload(); return; }
+      } catch {}
+      setTimeout(poll, 1500);
+    };
+    setTimeout(poll, 2500);
+  }
+
+  async function openUpdateModal(info) {
+    if (!info) return;
+    const metaParts = [
+      `Phiên bản: <b>v${esc(info.current_version)}</b> → <b>v${esc(info.latest_version)}</b>`,
+      info.release_date ? `Ngày: ${esc(info.release_date)}` : "",
+      info.size_mb != null ? `Dung lượng: ${esc(info.size_mb)} MB` : "",
+    ].filter(Boolean);
+    const ok = await modal({
+      title: `Cập nhật lên v${info.latest_version}`,
+      body: `<p style="font-size:13px;color:var(--muted)">${metaParts.join(" · ")}</p>
+        <div style="font-size:12.5px;font-weight:600;color:var(--muted)">Nội dung thay đổi (Changelog):</div>
+        <pre class="changelog-box">${esc(info.changelog || "Không có mô tả chi tiết.")}</pre>
+        <p style="font-size:12.5px;color:var(--muted)">Hệ thống sẽ tự tải bản vá, áp dụng và khởi động lại dịch vụ nếu cần.</p>`,
+      actions: [
+        {label: "Để sau", value: null},
+        {label: "⚡ Cập nhật ngay", value: true, primary: true, cls: "primary"},
+      ],
+    });
+    if (!ok) return;
+    const btn = $("#ub-apply");
+    if (btn) { btn.disabled = true; btn.textContent = "Đang cập nhật…"; }
+    const tEl = $("#toast");
+    tEl.textContent = `Đang tải và áp dụng bản cập nhật v${info.latest_version}…`;
+    tEl.hidden = false;
+    clearTimeout(toastTimer);
+    try {
+      const res = await api("/admin/updates/apply", {method: "POST"});
+      if (res && res.ok) {
+        const ver = res.updated_to || info.latest_version;
+        if (res.restart_required) {
+          tEl.textContent = res.message || `Đã cập nhật lên v${ver}. Đang khởi động lại và tự tải lại trang…`;
+          tEl.hidden = false;
+          waitForRestartAndReload();
+        } else {
+          toast(res.message || `Đã cập nhật lên v${ver}!`);
+          $("#update-banner").hidden = true;
+          setTimeout(() => location.reload(), 1200);
+        }
+      } else {
+        if (btn) { btn.disabled = false; btn.textContent = "⚡ Cập nhật ngay (1-Click)"; }
+        toast((res && res.message) || "Cập nhật thất bại.");
+      }
+    } catch (e) {
+      if (e instanceof AuthError) { setKey(""); stop(); showLogin("Admin key is invalid or has changed."); return; }
+      if (btn) { btn.disabled = false; btn.textContent = "⚡ Cập nhật ngay (1-Click)"; }
+      toast(e.message || "Lỗi khi áp dụng bản cập nhật.");
+    }
+  }
+
+  $("#ub-close").addEventListener("click", () => { $("#update-banner").hidden = true; });
+  $("#ub-actions").addEventListener("click", (e) => {
+    if (e.target.closest("#ub-apply")) openUpdateModal(state.updateInfo);
+  });
+
   // ---- refresh loop ----
   function tick(n) {
     if (document.hidden || state.modalOpen) return;
@@ -2401,6 +2834,9 @@ main { margin: 0 auto; }
     // Labels for filters and names come from these two lists.
     await guarded(async () => { await loadAccounts(); await fetchKeys(); });
     if (!getKey()) return;
+    // Non-blocking startup checks for license status and OTA updates.
+    loadLicense().catch(() => {});
+    checkUpdates();
     route();
     let n = 0;
     state.timer = setInterval(() => tick(++n), 5000);

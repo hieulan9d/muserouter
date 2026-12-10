@@ -47,14 +47,17 @@ def require_api_key(request: Request) -> None:
     # The admin key is a superset of the API key.
     if _matches(provided, s.admin_key):
         _identify(request, "admin", "admin")
+        svc.license.require_valid()
         return
     if _matches(provided, s.api_key):
         _identify(request, "legacy", "legacy")
+        svc.license.require_valid()
         return
     key = svc.keys.verify(provided)
     if key is not None:
         svc.keys.touch(key)
         _identify(request, key.id, key.name)
+        svc.license.require_valid()
         return
 
     raise Unauthorized(_INVALID_OR_MISSING_API_KEY)

@@ -13,6 +13,8 @@ from ..core.matting import Matting
 from ..core.media import MediaStore
 from ..drivers.base import MuseDriver
 from ..drivers.registry import create_driver
+from ..licensing import LicenseManager
+from ..updater import UpdateManager
 from .browser_login import BrowserLoginManager
 from .gateway import Gateway
 from .request_log import RequestLog, current_record
@@ -32,6 +34,8 @@ class Services:
     requests: RequestLog
     proxies: ProxyStore
     browser_login: BrowserLoginManager
+    license: LicenseManager
+    updater: UpdateManager
 
     @classmethod
     def build(cls, settings: Settings, driver: MuseDriver | None = None) -> Services:
@@ -54,6 +58,9 @@ class Services:
                                        (task.error or {}).get("message"),
                                        record.get("account_id") if record else None)
 
+        license_mgr = LicenseManager(settings)
+        updater = UpdateManager(settings, license_mgr, auto_restart=(settings.driver != "mock"))
+
         return cls(
             settings=settings,
             driver=driver,
@@ -66,4 +73,6 @@ class Services:
             requests=requests,
             proxies=proxies,
             browser_login=BrowserLoginManager(settings, pool, proxies, driver),
+            license=license_mgr,
+            updater=updater,
         )
