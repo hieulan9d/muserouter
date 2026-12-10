@@ -30,6 +30,7 @@ from ...core.prompt import FlatPrompt, flatten_messages, message_turns
 from ...drivers.base import ChatRequest, InputImage
 from ...errors import InvalidRequest, Muse2APIError
 from ...services.container import Services
+from ...services.events import current_job_id
 from ..deps import conversation_key, get_services, require_api_key
 
 log = logging.getLogger(__name__)
@@ -151,6 +152,8 @@ class _RespStreamCtx:
     cancel: asyncio.Event
     ids: _ResponseIds
     flat: FlatPrompt
+    request: Request
+    job_id: str
 
 
 async def _response_events(
@@ -160,6 +163,7 @@ async def _response_events(
     ids = ctx.ids
     msg_id = ids.msg_id
     seq = 0
+    tok = current_job_id.set(ctx.job_id)
     try:
         if first is None:
             first, heartbeats = await _collect_first(stream, ctx.svc)
@@ -183,6 +187,8 @@ async def _response_events(
                     "part": {"type": "output_text", "text": "", "annotations": []}})
         seq += 1
         produced = first or ""
+        chunks = 0
+        last_emit = time.monotonic()
 
         def delta_event(delta: str) -> dict[str, Any]:
             return {"type": "response.output_text.delta", "sequence_number": seq,
@@ -190,24 +196,40 @@ async def _response_events(
                     "delta": delta, "logprobs": []}
 
         if produced:
+            ctx.svc.events.update_job(ctx.job_id, stage="streaming", preview=produced[:160])
             yield _sse(delta_event(produced))
             seq += 1
         async for delta in stream:
             produced += delta
+            chunks += 1
+            now = time.monotonic()
+            if chunks % 10 == 0 or (now - last_emit) >= 0.5:
+                last_emit = now
+                ctx.svc.events.update_job(ctx.job_id, stage="streaming", preview=produced[:160])
             yield _sse(delta_event(delta))
             seq += 1
         yield _sse({"type": "response.output_item.done", "sequence_number": seq,
                     "output_index": 0, "item": _message_item(msg_id, produced)})
         seq += 1
+        usage = _usage(ctx.flat.text, produced)
+        ctx.request.state.prompt_tokens = usage["input_tokens"]
+        ctx.request.state.completion_tokens = usage["output_tokens"]
+        ctx.request.state.total_tokens = usage["total_tokens"]
+        ctx.svc.events.finish_job(ctx.job_id, status="succeeded", total_tokens=usage["total_tokens"])
         yield _sse({"type": "response.completed", "sequence_number": seq,
                     "response": _response_object(ids, produced, ctx.flat.text)})
     except Muse2APIError as exc:
+        ctx.svc.events.finish_job(ctx.job_id, status="failed", error=exc.message)
         yield _sse(exc.to_body())
-    except Exception:
+    except Exception as exc:
         log.exception("responses stream crashed")
+        ctx.svc.events.finish_job(ctx.job_id, status="failed", error=str(exc) or type(exc).__name__)
         yield _sse({"error": {"message": "internal error", "type": "server_error"}})
     finally:
+        current_job_id.reset(tok)
         ctx.cancel.set()
+        if ctx.job_id in ctx.svc.events.active_jobs:
+            ctx.svc.events.finish_job(ctx.job_id, status="failed", error="client disconnected")
         await stream.aclose()  # type: ignore[attr-defined]  # upstream stream is an async generator
 
 
@@ -261,12 +283,39 @@ async def create_response(body: ResponseRequest, request: Request,
         model_name=body.model or spec.id,
     )
 
+    key_name = getattr(request.state, "key_name", None) or "admin"
+    svc.events.start_job(
+        ids.resp_id,
+        kind="chat",
+        model=ids.model_name,
+        prompt=flat.text[:140],
+        key_name=key_name,
+    )
+
     if not body.stream:
         # The driver's final reply text itself, not a join of streamed deltas.
-        return _non_streaming_response(await svc.gateway.chat_complete(req), ids, flat)
+        tok = current_job_id.set(ids.resp_id)
+        try:
+            text = await svc.gateway.chat_complete(req)
+        except BaseException as exc:
+            svc.events.finish_job(
+                ids.resp_id,
+                status="failed",
+                error=str(exc) or type(exc).__name__,
+            )
+            raise
+        finally:
+            current_job_id.reset(tok)
+        usage = _usage(flat.text, text)
+        request.state.prompt_tokens = usage["input_tokens"]
+        request.state.completion_tokens = usage["output_tokens"]
+        request.state.total_tokens = usage["total_tokens"]
+        svc.events.finish_job(ids.resp_id, status="succeeded", total_tokens=usage["total_tokens"])
+        return _non_streaming_response(text, ids, flat)
 
+    current_job_id.set(ids.resp_id)
     stream = svc.gateway.chat_stream(req)
-    ctx = _RespStreamCtx(svc, cancel, ids, flat)
+    ctx = _RespStreamCtx(svc, cancel, ids, flat, request, ids.resp_id)
 
     def streaming(first: str | None) -> StreamingResponse:
         return StreamingResponse(
@@ -287,5 +336,12 @@ async def create_response(body: ResponseRequest, request: Request,
         first = await anext(stream)
     except StopAsyncIteration:
         first = ""
+    except BaseException as exc:
+        svc.events.finish_job(
+            ids.resp_id,
+            status="failed",
+            error=str(exc) or type(exc).__name__,
+        )
+        raise
 
     return streaming(first)

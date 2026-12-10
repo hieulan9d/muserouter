@@ -115,7 +115,10 @@ class RequestLogMiddleware:
         record["latency_ms"] = int((time.perf_counter() - started) * 1000)
         if error_body and not record.get("error"):
             record["error"] = _error_message(bytes(error_body))
-        for field in ("model", "key_id", "key_name", "task_id"):
+        for field in (
+            "model", "key_id", "key_name", "task_id",
+            "prompt_tokens", "completion_tokens", "total_tokens",
+        ):
             if state.get(field) is not None:
                 record[field] = state[field]
         # Shielded so a client disconnect (task cancellation) still logs the row.

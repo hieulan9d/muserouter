@@ -6,14 +6,19 @@ extension for one-click cookie import (served by ``GET /admin/extension.zip``).
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import hmac
 import io
+import json
 import time
 import zipfile
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ... import __version__
@@ -23,10 +28,11 @@ from ...accounts.proxy_store import ProxyEntry
 from ...auth.keys import ApiKey
 from ...core.models import resolve_model
 from ...drivers.base import ProgressCallback, VideoRequest
-from ...errors import Conflict, InvalidRequest, Muse2APIError, NotFound
+from ...errors import Conflict, InvalidRequest, Muse2APIError, NotFound, Unauthorized
 from ...net.exit_ip import probe_proxy
 from ...net.proxy import ProxyConfigError
 from ...services.container import Services
+from ...services.events import current_job_id
 from ...services.request_log import RequestQuery
 from ...upstream.muse import missing_session_cookies
 from ..deps import get_services, public_base, require_admin_key
@@ -42,6 +48,7 @@ from ..schemas import (
 )
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_key)])
+events_router = APIRouter(prefix="/admin", tags=["admin"])
 
 EXTENSION_DIR = Path(__file__).resolve().parents[2] / "web" / "extension"
 """Unpacked Chrome extension that imports muse.ai cookies into this gateway."""
@@ -257,30 +264,69 @@ async def test_video(account_id: str, request: Request,
         raise Conflict(message)
     spec = resolve_model(None, "video")
     base = public_base(request)
+    prompt_tokens = max(1, len(_TEST_VIDEO_PROMPT) // 4)
+    completion_tokens = 2500 * 3
+    total_tokens = prompt_tokens + completion_tokens
+    job_id_holder: list[str] = []
 
     async def runner(progress: ProgressCallback) -> dict[str, Any]:
+        job_id = job_id_holder[0]
+
+        def on_prog(pct: int) -> None:
+            progress(pct)
+            svc.events.update_job(job_id, stage="generating", progress=pct)
+
         req = VideoRequest(prompt=_TEST_VIDEO_PROMPT, model=spec.id, size="9:16", duration=3,
-                           timeout=svc.settings.video_timeout, on_progress=progress)
-        result = await svc.gateway.generate_video_on(acc.id, req)
-        # Video generation succeeded: clear any stale VM-wake video block/failure flag.
-        changed = False
-        if acc.meta.get("vm_wake_ok") is False:
-            acc.meta["vm_wake_ok"] = None
-            changed = True
-        if acc.meta.pop("wake_blocked_until", None) is not None:
-            changed = True
-        raw_blocks = acc.meta.get("kind_blocked_until")
-        if isinstance(raw_blocks, dict) and "video" in raw_blocks:
-            del raw_blocks["video"]
-            changed = True
-        if changed:
-            await svc.pool.upsert(acc)
-        name = svc.media.save(result.data, result.mime, prefix="vid")
-        return {"url": f"{base}/v1/media/{name}", "mime": result.mime}
+                           timeout=svc.settings.video_timeout, on_progress=on_prog)
+        tok = current_job_id.set(job_id)
+        try:
+            result = await svc.gateway.generate_video_on(acc.id, req)
+            # Video generation succeeded: clear any stale VM-wake video block/failure flag.
+            changed = False
+            if acc.meta.get("vm_wake_ok") is False:
+                acc.meta["vm_wake_ok"] = None
+                changed = True
+            if acc.meta.pop("wake_blocked_until", None) is not None:
+                changed = True
+            raw_blocks = acc.meta.get("kind_blocked_until")
+            if isinstance(raw_blocks, dict) and "video" in raw_blocks:
+                del raw_blocks["video"]
+                changed = True
+            if changed:
+                await svc.pool.upsert(acc)
+            name = svc.media.save(result.data, result.mime, prefix="vid")
+            media_url = f"{base}/v1/media/{name}"
+            svc.events.finish_job(
+                job_id,
+                status="succeeded",
+                media_url=media_url,
+                media_mime=result.mime,
+                total_tokens=total_tokens,
+            )
+            return {"url": media_url, "mime": result.mime}
+        except BaseException as exc:
+            svc.events.finish_job(
+                job_id,
+                status="failed",
+                error=str(exc) or type(exc).__name__,
+            )
+            raise
+        finally:
+            current_job_id.reset(tok)
 
     meta: dict[str, Any] = {"model": spec.id, "prompt": f"[Test 3s] {acc.label or acc.id}",
                             "duration": 3, "test_account_id": acc.id}
     task = svc.tasks.submit("video", meta, runner)
+    job_id_holder.append(task.id)
+    svc.events.start_job(
+        task.id,
+        kind="video",
+        model=spec.id,
+        prompt=meta["prompt"][:140],
+        key_name="admin",
+        account_id=acc.id,
+        account_label=acc.label or acc.id,
+    )
     await svc.requests.add({
         "ts": task.created_at,
         "method": "POST",
@@ -294,6 +340,9 @@ async def test_video(account_id: str, request: Request,
         "stream": 0,
         "poll": 0,
         "task_id": task.id,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
     })
     return {"task_id": task.id}
 
@@ -634,3 +683,61 @@ async def check_updates(svc: Annotated[Services, Depends(get_services)]) -> dict
 @router.post("/updates/apply")
 async def apply_updates(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
     return await svc.updater.apply_update()
+
+
+# ---- real-time live monitor SSE ----
+def _extract_admin_token(request: Request, token: str | None) -> str:
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    if xkey := request.headers.get("x-api-key", "").strip():
+        return xkey
+    return (token or "").strip()
+
+
+@events_router.get("/events")
+async def admin_events(
+    request: Request,
+    svc: Annotated[Services, Depends(get_services)],
+    token: str | None = None,
+) -> StreamingResponse:
+    """Real-time SSE feed of active jobs and recent swarm events."""
+    provided = _extract_admin_token(request, token)
+    expected = svc.settings.effective_admin_key
+    if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
+        raise Unauthorized("invalid or missing API key")
+
+    async def stream() -> AsyncIterator[bytes]:
+        snap = json.dumps(svc.events.snapshot(), ensure_ascii=False)
+        yield f"event: init\ndata: {snap}\n\n".encode()
+        sub = svc.events.subscribe()
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    ev = await asyncio.wait_for(anext(sub), timeout=15.0)
+                except TimeoutError:
+                    if await request.is_disconnected():
+                        break
+                    yield b": keepalive\n\n"
+                    continue
+                except StopAsyncIteration:
+                    break
+                data = json.dumps(ev, ensure_ascii=False)
+                yield f"event: update\ndata: {data}\n\n".encode()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            with contextlib.suppress(Exception):
+                await sub.aclose()  # type: ignore[attr-defined]
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )

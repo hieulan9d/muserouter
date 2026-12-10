@@ -9,6 +9,7 @@ from ...core.models import resolve_model
 from ...drivers.base import InputImage, ProgressCallback, VideoRequest
 from ...errors import NotFound
 from ...services.container import Services
+from ...services.events import current_job_id
 from ...services.tasks import Task
 from ..deps import get_services, public_base, require_api_key
 from ..schemas import VideoCreateRequest
@@ -38,19 +39,61 @@ async def create_video(body: VideoCreateRequest, request: Request,
     frame_ref = body.image or body.input_reference
     first_frame = InputImage(*(await load_image_ref(frame_ref))) if frame_ref else None
     base = public_base(request)
+    duration = body.duration or body.seconds or 5
+    prompt_tokens = max(1, len(body.prompt) // 4)
+    completion_tokens = 2500 * max(1, int(duration))
+    total_tokens = prompt_tokens + completion_tokens
+    request.state.prompt_tokens = prompt_tokens
+    request.state.completion_tokens = completion_tokens
+    request.state.total_tokens = total_tokens
+    key_name = getattr(request.state, "key_name", None) or "admin"
+    job_id_holder: list[str] = []
 
     async def runner(progress: ProgressCallback) -> dict[str, Any]:
+        job_id = job_id_holder[0]
+
+        def on_prog(pct: int) -> None:
+            progress(pct)
+            svc.events.update_job(job_id, stage="generating", progress=pct)
+
         req = VideoRequest(prompt=body.prompt, model=spec.id, size=body.size,
                            duration=body.duration or body.seconds, first_frame=first_frame,
-                           timeout=svc.settings.video_timeout, on_progress=progress)
-        result = await svc.gateway.generate_video(req)
-        name = svc.media.save(result.data, result.mime, prefix="vid")
-        return {"url": f"{base}/v1/media/{name}", "mime": result.mime,
-                "width": result.width, "height": result.height}
+                           timeout=svc.settings.video_timeout, on_progress=on_prog)
+        tok = current_job_id.set(job_id)
+        try:
+            result = await svc.gateway.generate_video(req)
+            name = svc.media.save(result.data, result.mime, prefix="vid")
+            media_url = f"{base}/v1/media/{name}"
+            svc.events.finish_job(
+                job_id,
+                status="succeeded",
+                media_url=media_url,
+                media_mime=result.mime,
+                total_tokens=total_tokens,
+            )
+            return {"url": media_url, "mime": result.mime,
+                    "width": result.width, "height": result.height}
+        except BaseException as exc:
+            svc.events.finish_job(
+                job_id,
+                status="failed",
+                error=str(exc) or type(exc).__name__,
+            )
+            raise
+        finally:
+            current_job_id.reset(tok)
 
     request_meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
                     "duration": body.duration or body.seconds, "has_first_frame": bool(first_frame)}
     task = svc.tasks.submit("video", request_meta, runner)
+    job_id_holder.append(task.id)
+    svc.events.start_job(
+        task.id,
+        kind="video",
+        model=spec.id,
+        prompt=body.prompt[:140],
+        key_name=key_name,
+    )
     request.state.task_id = task.id
     return _task_view(task)
 

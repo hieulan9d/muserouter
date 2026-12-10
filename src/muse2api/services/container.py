@@ -16,6 +16,7 @@ from ..drivers.registry import create_driver
 from ..licensing import LicenseManager
 from ..updater import UpdateManager
 from .browser_login import BrowserLoginManager
+from .events import EventBus
 from .gateway import Gateway
 from .request_log import RequestLog, current_record
 from .tasks import Task, TaskManager
@@ -36,6 +37,7 @@ class Services:
     browser_login: BrowserLoginManager
     license: LicenseManager
     updater: UpdateManager
+    events: EventBus
 
     @classmethod
     def build(cls, settings: Settings, driver: MuseDriver | None = None) -> Services:
@@ -60,12 +62,13 @@ class Services:
 
         license_mgr = LicenseManager(settings)
         updater = UpdateManager(settings, license_mgr, auto_restart=(settings.driver != "mock"))
+        events = EventBus()
 
         return cls(
             settings=settings,
             driver=driver,
             pool=pool,
-            gateway=Gateway(pool, driver, max_failover=settings.max_failover),
+            gateway=Gateway(pool, driver, max_failover=settings.max_failover, events=events),
             tasks=TaskManager(settings.tasks_file, on_finish=record_outcome),
             media=MediaStore(settings.media_dir),
             matting=Matting(settings.matting_model),
@@ -75,4 +78,5 @@ class Services:
             browser_login=BrowserLoginManager(settings, pool, proxies, driver),
             license=license_mgr,
             updater=updater,
+            events=events,
         )

@@ -21,3 +21,7 @@ bin/
 .idea/
 .vscode/
 .DS_Store
+node_modules/
+studio/infinite_canvas/node_modules/
+studio/infinite_canvas/**/dist/
+studio/projects/

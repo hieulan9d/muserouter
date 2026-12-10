@@ -16,6 +16,7 @@ from ...core.models import resolve_model
 from ...drivers.base import ImageRequest, InputImage, ProgressCallback
 from ...errors import InvalidRequest, Muse2APIError, NotFound
 from ...services.container import Services
+from ...services.events import current_job_id
 from ...services.tasks import Task
 from ..deps import get_services, public_base, require_api_key
 from ..schemas import ImageGenerationRequest
@@ -45,59 +46,117 @@ def _task_view(task: Task) -> dict[str, Any]:
 
 async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
                     request: Request, svc: Services) -> dict[str, Any]:
-    request.state.model = body.model or resolve_model(body.model, "image").id
+    spec = resolve_model(body.model, "image")
+    request.state.model = body.model or spec.id
     if len(refs) > MAX_REFERENCE_IMAGES:
         message = f"at most {MAX_REFERENCE_IMAGES} reference images are supported"
         raise InvalidRequest(message)
+    prompt_tokens = max(1, len(body.prompt) // 4)
+    completion_tokens = 1000 * max(1, body.n)
+    total_tokens = prompt_tokens + completion_tokens
+    request.state.prompt_tokens = prompt_tokens
+    request.state.completion_tokens = completion_tokens
+    request.state.total_tokens = total_tokens
     if body.async_:
-        return _submit(body, refs, request, svc)
-    spec = resolve_model(body.model, "image")
+        return _submit(body, refs, request, svc, total_tokens=total_tokens)
     meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
                              "n": body.n, "references": len(refs)}
     task = svc.tasks.start_sync("image", meta)
     request.state.task_id = task.id
+    key_name = getattr(request.state, "key_name", None) or "admin"
+    svc.events.start_job(
+        task.id,
+        kind="image",
+        model=spec.id,
+        prompt=body.prompt[:140],
+        key_name=key_name,
+    )
     try:
-        resp, task_result = await _run_media(body, refs, public_base(request), svc)
+        resp, task_result = await _run_media(body, refs, public_base(request), svc, job_id=task.id)
     except asyncio.CancelledError:
+        svc.events.finish_job(task.id, status="failed", error="cancelled")
         await svc.tasks.finish_sync(task, cancelled=True)
         raise
     except Muse2APIError as exc:
+        svc.events.finish_job(task.id, status="failed", error=exc.message)
         await svc.tasks.finish_sync(task, error={"message": exc.message, "code": exc.code})
         raise
     except Exception as exc:
+        svc.events.finish_job(task.id, status="failed", error=str(exc) or type(exc).__name__)
         await svc.tasks.finish_sync(task, error={"message": str(exc), "code": "internal_error"})
         raise
+    first_item = (task_result.get("data") or [{}])[0]
+    svc.events.finish_job(
+        task.id,
+        status="succeeded",
+        media_url=first_item.get("url", ""),
+        media_mime=first_item.get("mime", "image/png"),
+        total_tokens=total_tokens,
+    )
     await svc.tasks.finish_sync(task, result=task_result)
     return resp
 
 
 def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Request,
-            svc: Services) -> dict[str, Any]:
+            svc: Services, *, total_tokens: int = 0) -> dict[str, Any]:
     """Run the generation as a background task; results are stored as media URLs."""
     spec = resolve_model(body.model, "image")
     body = body.model_copy(update={"response_format": "url"})  # keep base64 out of tasks.json
     base = public_base(request)
+    key_name = getattr(request.state, "key_name", None) or "admin"
+    job_id_holder: list[str] = []
 
-    async def runner(_progress: ProgressCallback) -> dict[str, Any]:
-        resp, _ = await _run_media(body, refs, base, svc)
+    async def runner(progress: ProgressCallback) -> dict[str, Any]:
+        job_id = job_id_holder[0]
+        try:
+            resp, task_result = await _run_media(body, refs, base, svc, job_id=job_id)
+        except BaseException as exc:
+            svc.events.finish_job(
+                job_id,
+                status="failed",
+                error=str(exc) or type(exc).__name__,
+            )
+            raise
+        progress(100)
+        first_item = (task_result.get("data") or [{}])[0]
+        svc.events.finish_job(
+            job_id,
+            status="succeeded",
+            media_url=first_item.get("url", ""),
+            media_mime=first_item.get("mime", "image/png"),
+            total_tokens=total_tokens,
+        )
         return resp
 
     meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
                              "n": body.n, "references": len(refs)}
     task = svc.tasks.submit("image", meta, runner)
+    job_id_holder.append(task.id)
+    svc.events.start_job(
+        task.id,
+        kind="image",
+        model=spec.id,
+        prompt=body.prompt[:140],
+        key_name=key_name,
+    )
     request.state.task_id = task.id
     return _task_view(task)
 
 
 async def _run_media(body: ImageGenerationRequest, refs: list[InputImage], base: str,
-                     svc: Services) -> tuple[dict[str, Any], dict[str, Any]]:
+                     svc: Services, *, job_id: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Generate images, save media copies for task history, and return ``(api_response, task_result)``."""
     spec = resolve_model(body.model, "image")
     transparent = body.background == "transparent"
     prompt = f"{body.prompt.rstrip('. ')}. {_CUTOUT_HINT}" if transparent else body.prompt
     req = ImageRequest(prompt=prompt, model=spec.id, size=body.size, n=body.n,
                        reference_images=refs, timeout=svc.settings.image_timeout)
-    results = await svc.gateway.generate_image(req)
+    tok = current_job_id.set(job_id) if job_id else None
+    try:
+        results = await svc.gateway.generate_image(req)
+    finally:
+        if tok is not None:
+            current_job_id.reset(tok)
     if transparent:
         # After the gateway call, so the account is not held during matting.
         results = [replace(r, data=await svc.matting.remove(r.data), mime="image/png")

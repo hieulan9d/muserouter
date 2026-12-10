@@ -426,6 +426,96 @@ main { margin: 0 auto; }
 .license-gate .lg-form { display: flex; flex-direction: column; gap: 8px; }
 main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select: none; filter: grayscale(.45); transition: opacity .15s; }
 .lic-modal-sep { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+
+/* ---------- swarm live monitor ---------- */
+.swarm-mon { margin-bottom: 14px; overflow: hidden; border: 1px solid var(--border); background: var(--panel); }
+.swarm-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 11px 14px; border-bottom: 1px solid var(--border); background: var(--panel-2); }
+.swarm-head .swarm-title { font-weight: 700; font-size: 13.5px; display: flex; align-items: center; gap: 7px; letter-spacing: -.01em; }
+.swarm-sse { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-family: var(--mono); }
+.swarm-sse .sdot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+.swarm-sse.live { color: var(--ok); }
+.swarm-sse.live .sdot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
+.swarm-sse.connecting { color: var(--warn); }
+.swarm-sse.connecting .sdot { background: var(--warn); animation: swarmPulse 1.3s ease-in-out infinite; }
+.swarm-head .spacer { flex: 1; }
+.swarm-canvas { position: relative; padding: 14px; background: radial-gradient(600px 220px at 50% 0%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 72%), #0c0d11; color: #e8eaef; border-bottom: 1px solid var(--border); }
+:root[data-theme="light"] .swarm-canvas { background: radial-gradient(600px 220px at 50% 0%, rgba(234, 88, 12, .12), transparent 72%), #111318; color: #eef0f4; }
+.swarm-idle { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 20px 12px; color: #9ca3af; font-size: 13px; text-align: center; }
+.swarm-idle .idle-dot { width: 8px; height: 8px; border-radius: 50%; background: #3ecf7f; opacity: .75; }
+.swarm-flow { position: relative; display: grid; grid-template-columns: minmax(150px, 1fr) minmax(136px, 170px) minmax(220px, 1.45fr); gap: 28px; align-items: center; min-height: 112px; }
+.swarm-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; overflow: visible; }
+.swarm-line { fill: none; stroke: #fb923c; stroke-width: 1.8; stroke-dasharray: 5 5; stroke-opacity: .72; animation: swarmDash 1.1s linear infinite; }
+.swarm-line.sec { stroke: #38bdf8; }
+@keyframes swarmDash { to { stroke-dashoffset: -20; } }
+@keyframes swarmPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.85); } }
+.swarm-col { display: flex; flex-direction: column; gap: 8px; position: relative; z-index: 2; min-width: 0; }
+.swarm-col-lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; color: #9ca3af; font-weight: 650; margin-bottom: 2px; }
+.swarm-card { background: rgba(255, 255, 255, .045); border: 1px solid rgba(255, 255, 255, .1); border-radius: 10px; padding: 8px 10px; backdrop-filter: blur(8px); min-width: 0; }
+.swarm-card.client { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.swarm-card.client .cname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swarm-hub { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 14px 12px; border-radius: 14px;
+  background: linear-gradient(155deg, rgba(234, 88, 12, .22), rgba(20, 20, 26, .92)); border: 1.5px solid rgba(251, 146, 60, .65);
+  box-shadow: 0 0 24px rgba(234, 88, 12, .22); text-align: center; }
+.swarm-hub .glyph { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(140deg, #fb923c, #c2410c); color: #fff; font-family: var(--mono); font-weight: 800; font-size: 13px; }
+.swarm-hub b { font-size: 13px; color: #fff; }
+.swarm-hub small { font-family: var(--mono); font-size: 11px; color: #fdba74; }
+.swarm-card.job { border-color: rgba(251, 146, 60, .6); box-shadow: 0 0 0 1px rgba(251, 146, 60, .2), 0 0 16px rgba(234, 88, 12, .14); animation: swarmBorder 2.2s ease-in-out infinite; }
+@keyframes swarmBorder { 0%, 100% { border-color: rgba(251, 146, 60, .55); } 50% { border-color: rgba(251, 146, 60, .95); } }
+.swarm-job-top { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.swarm-job-top .aname { font-weight: 650; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.swarm-job-top .jtime { font-family: var(--mono); font-size: 11px; color: #fdba74; flex: none; }
+.swarm-job-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 4px; font-size: 11.5px; color: #cbd5e1; }
+.swarm-job-meta .jstage { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swarm-job-prompt { margin-top: 3px; font-size: 11.5px; color: #94a3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swarm-prog { height: 4px; border-radius: 3px; background: rgba(255, 255, 255, .1); overflow: hidden; margin-top: 5px; position: relative; }
+.swarm-prog > b { display: block; height: 100%; background: linear-gradient(90deg, #ea580c, #fb923c); border-radius: 3px; transition: width .35s ease; }
+.swarm-prog.indet > b { width: 38%; position: absolute; left: -38%; animation: swarmIndet 1.4s ease-in-out infinite; }
+@keyframes swarmIndet { 0% { left: -38%; } 100% { left: 100%; } }
+.swarm-feed-head { display: flex; align-items: center; justify-content: space-between; padding: 7px 14px; font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); background: var(--panel-2); border-bottom: 1px solid var(--border); }
+.swarm-feed { max-height: 260px; overflow-y: auto; }
+.swarm-ev { display: flex; align-items: center; gap: 9px; padding: 7px 14px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.swarm-ev:last-child { border-bottom: 0; }
+.swarm-ev .ev-ts { font-family: var(--mono); font-size: 11.5px; color: var(--muted); flex: none; }
+.swarm-ev .ev-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.swarm-ev .ev-route { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.swarm-ev .ev-prompt { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swarm-ev .ev-err { font-size: 11.5px; color: var(--err); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swarm-ev .ev-meta { display: flex; align-items: center; gap: 8px; flex: none; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.swarm-thumb { height: 44px; width: auto; max-width: 72px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; flex: none; transition: transform .15s; }
+.swarm-thumb:hover { transform: scale(1.06); border-color: var(--accent); }
+@media (max-width: 760px) {
+  .swarm-flow { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .swarm-svg { display: none; }
+}
+
+/* ---------- token stats panel ---------- */
+.tok-panel { overflow: hidden; }
+.tok-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 11px 14px; border-bottom: 1px solid var(--border); font-weight: 650; font-size: 13px; }
+.tok-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; font-weight: 500; }
+.tok-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.tok-col { min-width: 0; padding: 6px 0; }
+.tok-col + .tok-col { border-left: 1px solid var(--border); }
+.tok-col-title { padding: 4px 14px 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 650; }
+@media (max-width: 680px) { .tok-col + .tok-col { border-left: 0; border-top: 1px solid var(--border); } }
+
+/* ---------- upgraded test api (#page-chat) ---------- */
+.chat-tabs { display: flex; gap: 4px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--panel-2); border-radius: 14px 14px 0 0; }
+.chat-tab { background: none; border: 1px solid transparent; padding: 6px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; color: var(--muted); transition: background .15s, color .15s, border-color .15s; }
+.chat-tab:hover { color: var(--text); background: var(--panel-3); }
+.chat-tab[aria-selected="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.composer { position: relative; transition: border-color .15s, background .15s; }
+.composer.dragover { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 45%, var(--panel)); outline: 2px dashed var(--accent); outline-offset: -4px; }
+.drop-hint { display: none; position: absolute; inset: 6px; border-radius: 10px; background: color-mix(in srgb, var(--panel) 88%, transparent); border: 2px dashed var(--accent); z-index: 5; align-items: center; justify-content: center; font-weight: 650; color: var(--accent); pointer-events: none; font-size: 14px; }
+.composer.dragover .drop-hint { display: flex; }
+.attach-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.attach-item { position: relative; width: 56px; height: 56px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border-strong); background: var(--panel-2); flex: none; }
+.attach-item img, .attach-item video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.attach-rm { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .72); color: #fff; font-size: 12px; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
+.attach-rm:hover { background: var(--err); }
+.attach-count { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.task-prog { height: 5px; border-radius: 3px; background: var(--panel-3); overflow: hidden; margin-top: 6px; max-width: 320px; }
+.task-prog > b { display: block; height: 100%; background: var(--accent); transition: width .35s ease; }
+.media-actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -555,6 +645,22 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           <div id="chart"></div>
           <div class="legend"><span><i style="background: var(--bar)"></i>Succeeded</span><span><i style="background: var(--bar-err)"></i>Errors (4xx/5xx or failed tasks)</span><span id="bucket-note"></span></div>
         </div>
+        <div class="panel tok-panel" id="ov-tokens" style="margin-top: 10px;">
+          <div class="tok-head">
+            <span>Thống kê Token</span>
+            <div class="tok-pills" id="ov-tok-pills"></div>
+          </div>
+          <div class="tok-grid">
+            <div class="tok-col">
+              <div class="tok-col-title">Theo API Key</div>
+              <div class="list" id="ov-tok-keys"></div>
+            </div>
+            <div class="tok-col">
+              <div class="tok-col-title">Theo Tài khoản</div>
+              <div class="list" id="ov-tok-accounts"></div>
+            </div>
+          </div>
+        </div>
         <div class="grid2" style="margin-top: 10px;">
           <div class="panel"><div class="cardhead">Top API keys<a class="link" href="#keys">Manage keys</a></div><div class="list" id="ov-keys"></div></div>
           <div class="panel"><div class="cardhead">Accounts<a class="link" href="#accounts">View all</a></div><div class="list" id="ov-accounts"></div></div>
@@ -576,6 +682,24 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         </div>
         <div class="tiles" id="pool-requests"></div>
         <div class="tiles pool" id="pool-accounts"></div>
+        <div class="panel swarm-mon" id="swarm-monitor">
+          <div class="swarm-head">
+            <span class="swarm-title">⚡ Live Monitor (Swarm)</span>
+            <span class="swarm-sse connecting" id="swarm-sse"><span class="sdot"></span><span id="swarm-sse-text">Đang kết nối…</span></span>
+            <span class="spacer"></span>
+            <span class="badge plain b-mute mono" id="swarm-active-badge">0 đang chạy</span>
+          </div>
+          <div class="swarm-canvas" id="swarm-flow">
+            <div class="swarm-idle"><span class="idle-dot"></span><span>Hệ thống đang sẵn sàng — chưa có luồng nào đang chạy</span></div>
+          </div>
+          <div class="swarm-feed-head">
+            <span>Sự kiện trực tiếp</span>
+            <span class="mono" id="swarm-feed-count">0</span>
+          </div>
+          <div class="swarm-feed" id="swarm-feed">
+            <div class="empty">Chưa có sự kiện nào.</div>
+          </div>
+        </div>
         <div class="summary" id="acc-summary"></div>
         <div class="cards" id="accounts"></div>
         <h2>Yêu cầu gần đây</h2>
@@ -675,30 +799,76 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           </div>
         </form>
         </details>
+        <details class="block" open>
+          <summary style="cursor:pointer;font-weight:600;padding:6px 2px">Hướng dẫn lấy &amp; cài nhanh Proxy SOCKS5 từ NordVPN (Miễn phí theo gói NordVPN)</summary>
+          <form class="panel pad" id="px-nord" autocomplete="off" style="margin-top:8px">
+            <ol style="margin:0 0 12px 18px;padding:0;font-size:13px;line-height:1.65;color:var(--muted)">
+              <li>Mở trang <a class="link" href="https://my.nordaccount.com/dashboard/nordvpn/manual-configuration/" target="_blank" rel="noopener">NordVPN Manual Configuration</a> → chọn <b>Service credentials</b> (hoặc bấm <b>Get setup configuration</b>) để copy cặp <b>Username</b> và <b>Password</b> <i>(chuỗi ký tự ngẫu nhiên, không phải email đăng nhập)</i>.</li>
+              <li>Dán vào 2 ô bên dưới, chọn các cụm server Mỹ/EU rồi bấm <b>Tạo &amp; thêm Proxy NordVPN</b>.</li>
+              <li>Bấm <b>Test tất cả</b> ở góc trên để kiểm tra cụm nào xanh mượt → vào <b>Account Pool</b> chia <b>2–3 nick / 1 proxy</b> (1 tài khoản NordVPN cho tối đa ~10 kết nối đồng thời) rồi <b>tắt app NordVPN toàn máy</b> để mạng &amp; Cloudflare Tunnel nhanh hơn.</li>
+            </ol>
+            <div class="fields" style="margin-bottom:10px">
+              <label class="f">NordVPN Service Username<input type="text" id="nord-user" placeholder="Dán Service Username" autocomplete="off" style="font-family:var(--mono)"></label>
+              <label class="f">NordVPN Service Password<input type="password" id="nord-pass" placeholder="Dán Service Password" autocomplete="off" style="font-family:var(--mono)"></label>
+            </div>
+            <div style="font-size:12.5px;color:var(--muted);margin-bottom:6px">Chọn cụm SOCKS5 muốn thêm (khuyên dùng Mỹ cho muse.ai):</div>
+            <div id="nord-hosts" style="display:flex;flex-wrap:wrap;gap:8px 14px;font-size:12.5px;margin-bottom:12px">
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord US Dallas|dallas.us.socks.nordhold.net" checked> US Dallas</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord US Atlanta|atlanta.us.socks.nordhold.net" checked> US Atlanta</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord US LA|los-angeles.us.socks.nordhold.net" checked> US Los Angeles</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord US Chicago|chicago.us.socks.nordhold.net" checked> US Chicago</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord US NY|new-york.us.socks.nordhold.net" checked> US New York</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord US Phoenix|phoenix.us.socks.nordhold.net" checked> US Phoenix</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord US Auto|us.socks.nordhold.net"> US Auto</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord EU NL|amsterdam.nl.socks.nordhold.net"> EU Hà Lan</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" value="Nord EU SE|stockholm.se.socks.nordhold.net"> EU Thụy Điển</label>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button class="btn primary" type="submit">⚡ Tạo &amp; thêm Proxy NordVPN</button>
+              <span id="nord-result" class="result" role="status" hidden></span>
+            </div>
+          </form>
+        </details>
       </section>
 
       <!-- keys -->
       <section class="page" id="page-chat" hidden>
         <div class="page-head">
-          <div class="grow"><h1>Chat test</h1><div class="sub">Thử API: chat, gửi ảnh/video cho muse xem, tạo ảnh và tạo video.</div></div>
+          <div class="grow"><h1>Test API</h1><div class="sub">Thử API: chat, tạo ảnh (tối đa 4 ảnh tham chiếu) và tạo video. Hỗ trợ kéo-thả ảnh &amp; dán <span class="mono">Ctrl+V</span>.</div></div>
           <div class="tools"><button class="btn" id="chat-new" type="button">Cuộc trò chuyện mới</button></div>
         </div>
-        <div class="panel">
+        <div class="panel" id="chat-panel">
+          <div class="chat-tabs" id="chat-tabs" role="tablist" aria-label="Chế độ Test API">
+            <button type="button" class="chat-tab" role="tab" data-mode="chat" aria-selected="true">Chat</button>
+            <button type="button" class="chat-tab" role="tab" data-mode="image" aria-selected="false">Tạo Ảnh</button>
+            <button type="button" class="chat-tab" role="tab" data-mode="video" aria-selected="false">Tạo Video</button>
+          </div>
           <div class="chatlog" id="chat-log" aria-live="polite"></div>
           <form class="composer" id="chat-form">
-            <textarea id="chat-input" placeholder="Nhập nội dung… (Enter để gửi, Shift+Enter để xuống dòng)" aria-label="Nội dung"></textarea>
+            <div class="drop-hint">Thả ảnh vào đây để đính kèm</div>
+            <div class="attach-bar" id="chat-attach-bar" hidden></div>
+            <textarea id="chat-input" placeholder="Nhập nội dung… (Enter để gửi, Shift+Enter xuống dòng, Ctrl+V dán ảnh)" aria-label="Nội dung"></textarea>
             <div class="row">
-              <select id="chat-mode" aria-label="Chế độ">
-                <option value="chat">Chat</option>
-                <option value="image">Tạo ảnh</option>
-                <option value="video">Tạo video</option>
-              </select>
-              <select id="chat-size" aria-label="Tỉ lệ khung hình" hidden>
-                <option value="16:9">16:9</option>
+              <select id="chat-img-size" aria-label="Tỉ lệ ảnh" hidden>
+                <option value="1:1">1:1</option>
                 <option value="9:16">9:16</option>
+                <option value="16:9">16:9</option>
+                <option value="4:3">4:3</option>
+                <option value="3:4">3:4</option>
+              </select>
+              <select id="chat-vid-size" aria-label="Tỉ lệ video" hidden>
+                <option value="9:16">9:16</option>
+                <option value="16:9">16:9</option>
                 <option value="1:1">1:1</option>
               </select>
-              <input type="file" id="chat-file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime" multiple aria-label="Đính kèm ảnh hoặc video">
+              <select id="chat-vid-dur" aria-label="Thời lượng video" hidden>
+                <option value="3">3s</option>
+                <option value="5" selected>5s</option>
+                <option value="10">10s</option>
+              </select>
+              <button type="button" class="btn sm" id="chat-pick-btn">📎 Đính kèm ảnh</button>
+              <input type="file" id="chat-file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime" multiple hidden aria-label="Đính kèm ảnh hoặc video">
+              <span class="attach-count" id="chat-attach-count"></span>
               <span class="spacer"></span>
               <button class="btn primary" id="chat-send" type="submit">Gửi</button>
             </div>
@@ -789,6 +959,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     page: "overview", window: "24h", offset: 0, limit: 50,
     accounts: [], videoTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {},
     license: null, updateInfo: null, timer: null, modalOpen: false,
+    swarm: { status: "idle", es: null, reconnectTimer: null, activeJobs: [], events: [] },
   };
 
   // ---- helpers ----
@@ -1102,6 +1273,45 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         // Keep only the lines that failed, so they can be corrected.
         const lines = $("#px-text").value.trim().split("\n");
         $("#px-text").value = bad.map((x) => lines[x.line - 1]).join("\n");
+        await loadProxiesPage();
+      } finally { btn.disabled = false; }
+    });
+  });
+  $("#px-nord").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const user = $("#nord-user").value.trim();
+    const pass = $("#nord-pass").value.trim();
+    const result = $("#nord-result");
+    if (!user || !pass) {
+      result.textContent = "Hãy nhập đủ Service Username và Service Password của NordVPN.";
+      result.style.color = "var(--err)";
+      result.hidden = false;
+      return;
+    }
+    const picked = [...$$("#nord-hosts input[type=checkbox]:checked")].map((cb) => cb.value);
+    if (!picked.length) {
+      result.textContent = "Hãy chọn ít nhất 1 cụm server NordVPN.";
+      result.style.color = "var(--err)";
+      result.hidden = false;
+      return;
+    }
+    const uEnc = encodeURIComponent(user);
+    const pEnc = encodeURIComponent(pass);
+    const text = picked.map((v) => {
+      const [name, host] = v.split("|");
+      return `${name} | socks5://${uEnc}:${pEnc}@${host}:1080`;
+    }).join("\n");
+    const btn = e.currentTarget.querySelector("[type=submit]");
+    btn.disabled = true;
+    guarded(async () => {
+      try {
+        const res = await api("/admin/proxies", {method: "POST", body: {text}});
+        const bad = res.errors || [];
+        result.textContent = `Đã thêm ${res.data.length} proxy NordVPN`
+          + (bad.length ? `. Lỗi: ${bad.map((x) => `dòng ${x.line} (${x.error})`).join("; ")}` : ". Hãy bấm 'Test tất cả' ở góc trên để kiểm tra.");
+        result.style.color = bad.length ? "var(--warn)" : "var(--ok)";
+        result.hidden = false;
+        toast(`Đã thêm ${res.data.length} proxy NordVPN`);
         await loadProxiesPage();
       } finally { btn.disabled = false; }
     });
@@ -1676,9 +1886,14 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       api("/admin/stats?window=24h"), api("/admin/tasks?limit=500"), api("/admin/requests?limit=8&hide_polls=true")]);
     const running = tasks.data.filter((t) => t.status === "running" || t.status === "queued").length;
     const ok = stats.total - stats.errors;
+    const totals = stats.totals || {};
+    const totalTok = totals.total_tokens ?? stats.total_tokens ?? 0;
+    const promptTok = totals.prompt_tokens ?? stats.prompt_tokens ?? 0;
+    const compTok = totals.completion_tokens ?? stats.completion_tokens ?? 0;
     $("#pool-requests").innerHTML = tile("Tổng request", fmtNum(stats.total), "24 giờ qua") + tile("Thành công", fmtNum(ok))
       + tile("Thất bại", fmtNum(stats.errors), "", stats.errors ? "bad" : "") + tile("Task đang chạy", fmtNum(running))
-      + tile("Tỷ lệ thành công", stats.total ? fmtPct(ok / stats.total) : "—");
+      + tile("Tỷ lệ thành công", stats.total ? fmtPct(ok / stats.total) : "—")
+      + tile("Token tiêu tốn", fmtNum(totalTok), `Prompt ${fmtNum(promptTok)} / Output ${fmtNum(compTok)}`);
     const t = now(), kinds = state.accounts.map((a) => accState(a, t).key);
     const count = (...keys) => fmtNum(kinds.filter((k) => keys.includes(k)).length);
     $("#pool-accounts").innerHTML = tile("Tổng account", fmtNum(kinds.length)) + tile("Khả dụng", count("active"))
@@ -1686,6 +1901,252 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     $("#pool-recent").innerHTML = recent.data.map((r) => `<div class="li">${statusBadge(r.status_code)}${taskBadge(r)}<span class="lbl mono">${esc(r.method || "")} ${esc(r.path)} ${esc(r.model || "")}</span><span class="muted">${esc(accountLabel(r.account_id))}</span><span class="n">${esc(fmtMs(r.latency_ms))}</span><span class="muted">${esc(clock(r.ts))}</span></div>`).join("")
       || `<div class="empty">Chưa có yêu cầu nào.</div>`;
   }
+
+  // ---- swarm live monitor (SSE) ----
+  const SWARM_KIND = {
+    video: { label: "Video", cls: "b-info" },
+    image: { label: "Ảnh", cls: "b-warn" },
+    chat: { label: "Chat", cls: "b-ok" },
+  };
+  function swarmKindBadge(kind) {
+    const k = SWARM_KIND[String(kind || "").toLowerCase()] || { label: kind || "Task", cls: "b-mute" };
+    return `<span class="badge plain ${k.cls}">${esc(k.label)}</span>`;
+  }
+  function swarmStatusBadge(ev) {
+    const st = String(ev.status || ev.type || "").toLowerCase();
+    if (st === "succeeded" || st === "ok") return `<span class="badge plain b-ok">xong</span>`;
+    if (st === "failed" || st === "error") return `<span class="badge plain b-err">lỗi</span>`;
+    if (st === "started" || st === "running" || st === "update") return `<span class="badge plain b-info">đang chạy</span>`;
+    return st ? `<span class="badge plain b-mute">${esc(st)}</span>` : "";
+  }
+  function fmtElapsedSec(startedAt) {
+    if (!startedAt) return "0s";
+    const s = Math.max(0, Math.floor(now() - Number(startedAt)));
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+  }
+  function openMediaPreview(url, isVideo, title) {
+    if (!url) return;
+    const safeUrl = esc(url);
+    const body = isVideo
+      ? `<video controls autoplay playsinline style="width:100%;max-height:70vh;border-radius:8px;background:#000" src="${safeUrl}"></video>
+         <div class="row" style="justify-content:flex-end">
+           <a class="btn sm" href="${safeUrl}" target="_blank" rel="noopener">Mở tab mới</a>
+           <a class="btn primary sm" href="${safeUrl}" download target="_blank" rel="noopener">⬇ Tải video</a>
+         </div>`
+      : `<div style="text-align:center"><img src="${safeUrl}" alt="" style="max-width:100%;max-height:70vh;border-radius:8px;display:inline-block"></div>
+         <div class="row" style="justify-content:flex-end">
+           <a class="btn sm" href="${safeUrl}" target="_blank" rel="noopener">Mở tab mới</a>
+           <a class="btn primary sm" href="${safeUrl}" download target="_blank" rel="noopener">⬇ Tải ảnh</a>
+         </div>`;
+    modal({ title: title || (isVideo ? "Xem nhanh Video" : "Xem ảnh"), wide: true, body, actions: [{ label: "Đóng", value: null }] });
+  }
+  function drawSwarmLines() {
+    const flow = $("#swarm-flow .swarm-flow");
+    const svg = flow && flow.querySelector("svg.swarm-svg");
+    if (!flow || !svg) return;
+    const rect = flow.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const hub = flow.querySelector("[data-swarm-hub]");
+    if (!hub) return;
+    const hRect = hub.getBoundingClientRect();
+    const hubL = { x: hRect.left - rect.left, y: hRect.top - rect.top + hRect.height / 2 };
+    const hubR = { x: hRect.right - rect.left, y: hRect.top - rect.top + hRect.height / 2 };
+    svg.setAttribute("viewBox", `0 0 ${rect.width} ${rect.height}`);
+    let defs = `<defs><filter id="swarm-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`;
+    let paths = "";
+    const curve = (p1, p2, id, cls, dur) => {
+      const dx = Math.max(24, Math.abs(p2.x - p1.x) * 0.48);
+      const d = `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} C ${(p1.x + dx).toFixed(1)} ${p1.y.toFixed(1)}, ${(p2.x - dx).toFixed(1)} ${p2.y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+      const color = cls === "sec" ? "#38bdf8" : "#fb923c";
+      return `<path id="${id}" class="swarm-line ${cls}" d="${d}"/>
+        <circle r="3.4" fill="${color}" filter="url(#swarm-glow)"><animateMotion dur="${dur}s" repeatCount="indefinite"><mpath href="#${id}"/></animateMotion></circle>`;
+    };
+    let idx = 0;
+    for (const el of flow.querySelectorAll("[data-swarm-client]")) {
+      const r = el.getBoundingClientRect();
+      paths += curve({ x: r.right - rect.left, y: r.top - rect.top + r.height / 2 }, hubL, `sw-c-${idx}`, "", 1.5 + (idx % 3) * 0.25);
+      idx += 1;
+    }
+    idx = 0;
+    for (const el of flow.querySelectorAll("[data-swarm-job]")) {
+      const r = el.getBoundingClientRect();
+      paths += curve(hubR, { x: r.left - rect.left, y: r.top - rect.top + r.height / 2 }, `sw-j-${idx}`, "sec", 1.4 + (idx % 3) * 0.25);
+      idx += 1;
+    }
+    svg.innerHTML = defs + paths;
+  }
+  function renderSwarm() {
+    const sw = state.swarm;
+    const sseEl = $("#swarm-sse"), sseTxt = $("#swarm-sse-text"), badge = $("#swarm-active-badge");
+    if (sseEl && sseTxt) {
+      sseEl.className = `swarm-sse ${sw.status === "live" ? "live" : "connecting"}`;
+      sseTxt.textContent = sw.status === "live" ? "Live" : "Đang kết nối…";
+    }
+    const jobs = sw.activeJobs || [];
+    if (badge) {
+      badge.textContent = `${jobs.length} đang chạy`;
+      badge.className = `badge plain mono ${jobs.length ? "b-ok" : "b-mute"}`;
+    }
+    const flowBox = $("#swarm-flow");
+    if (flowBox) {
+      if (!jobs.length) {
+        flowBox.innerHTML = `<div class="swarm-idle"><span class="idle-dot"></span><span>Hệ thống đang sẵn sàng — chưa có luồng nào đang chạy</span></div>`;
+      } else {
+        const clientMap = new Map();
+        for (const j of jobs) {
+          const name = j.key_name || "(client)";
+          clientMap.set(name, (clientMap.get(name) || 0) + 1);
+        }
+        const clientsHtml = [...clientMap.entries()].map(([name, cnt]) =>
+          `<div class="swarm-card client" data-swarm-client><span class="cname" title="${esc(name)}">${esc(name)}</span><span class="badge plain b-mute mono">${cnt}</span></div>`
+        ).join("");
+        const jobsHtml = jobs.map((j) => {
+          const accName = j.account_label || accountLabel(j.account_id) || j.account_id || "Đang phân bổ…";
+          const hasPct = j.progress != null && !Number.isNaN(Number(j.progress));
+          const pct = hasPct ? Math.max(0, Math.min(100, Math.round(Number(j.progress)))) : null;
+          const stage = j.stage || (j.model ? `Đang chạy ${j.model}` : "Đang xử lý…");
+          const snippet = j.preview || j.prompt || "";
+          return `<div class="swarm-card job" data-swarm-job="${esc(j.job_id || "")}">
+            <div class="swarm-job-top">
+              ${swarmKindBadge(j.kind)}
+              <span class="aname" title="${esc(accName)}">${esc(accName)}</span>
+              <span class="jtime" data-since="${esc(j.started_at || now())}">${esc(fmtElapsedSec(j.started_at || now()))}</span>
+            </div>
+            <div class="swarm-job-meta">
+              <span class="jstage" title="${esc(stage)}">${esc(stage)}</span>
+              ${hasPct ? `<span class="mono">${pct}%</span>` : ""}
+            </div>
+            <div class="swarm-prog${hasPct ? "" : " indet"}"><b${hasPct ? ` style="width:${pct}%"` : ""}></b></div>
+            ${snippet ? `<div class="swarm-job-prompt" title="${esc(snippet)}">${esc(snippet)}</div>` : ""}
+          </div>`;
+        }).join("");
+        flowBox.innerHTML = `<div class="swarm-flow">
+          <svg class="swarm-svg" aria-hidden="true"></svg>
+          <div class="swarm-col"><div class="swarm-col-lbl">Clients / API Keys</div>${clientsHtml}</div>
+          <div class="swarm-col"><div class="swarm-hub" data-swarm-hub><span class="glyph">MR</span><b>MuseRouter</b><small>${jobs.length} đang chạy</small></div></div>
+          <div class="swarm-col"><div class="swarm-col-lbl">Active Accounts</div>${jobsHtml}</div>
+        </div>`;
+        requestAnimationFrame(drawSwarmLines);
+      }
+    }
+    const events = sw.events || [];
+    const feedCount = $("#swarm-feed-count");
+    if (feedCount) feedCount.textContent = String(events.length);
+    const feedBox = $("#swarm-feed");
+    if (feedBox) {
+      feedBox.innerHTML = events.map((ev) => {
+        const acc = ev.account_label || accountLabel(ev.account_id) || ev.account_id || "—";
+        const keyN = ev.key_name || "client";
+        const isImg = ev.media_url && (ev.kind === "image" || String(ev.media_mime || "").startsWith("image/"));
+        const isVid = ev.media_url && !isImg && (ev.kind === "video" || String(ev.media_mime || "").startsWith("video/"));
+        const mediaHtml = isImg
+          ? `<img class="swarm-thumb" src="${esc(ev.media_url)}" alt="preview" data-preview-img="${esc(ev.media_url)}" title="Bấm để xem ảnh đầy đủ">`
+          : isVid
+            ? `<button type="button" class="btn sm primary" data-preview-vid="${esc(ev.media_url)}">▶ Xem nhanh</button>`
+            : "";
+        const metaParts = [];
+        if (ev.elapsed_ms != null) metaParts.push(fmtMs(ev.elapsed_ms));
+        if (ev.total_tokens > 0) metaParts.push(`${fmtNum(ev.total_tokens)} tok`);
+        return `<div class="swarm-ev">
+          <span class="ev-ts" title="${esc(fullTime(ev.ts))}">${esc(ev.ts ? clock(ev.ts) : "—")}</span>
+          <div class="ev-main">
+            <div class="ev-route">
+              ${swarmKindBadge(ev.kind)}
+              ${swarmStatusBadge(ev)}
+              <span class="mono">${esc(keyN)} → ${esc(acc)}</span>
+              ${ev.stage ? `<span class="muted">· ${esc(ev.stage)}</span>` : ""}
+            </div>
+            ${ev.error ? `<div class="ev-err" title="${esc(ev.error)}">${esc(ev.error)}</div>`
+              : ev.prompt ? `<div class="ev-prompt" title="${esc(ev.prompt)}">${esc(ev.prompt)}</div>` : ""}
+          </div>
+          ${metaParts.length ? `<div class="ev-meta">${esc(metaParts.join(" · "))}</div>` : ""}
+          ${mediaHtml}
+        </div>`;
+      }).join("") || `<div class="empty">Chưa có sự kiện nào.</div>`;
+    }
+  }
+  function applySwarmUpdate(payload) {
+    if (!payload) return;
+    const sw = state.swarm;
+    if (Array.isArray(payload.active_jobs)) {
+      sw.activeJobs = payload.active_jobs;
+    } else if (payload.job) {
+      const j = payload.job;
+      const done = payload.type === "finished" || j.status === "succeeded" || j.status === "failed";
+      const idx = sw.activeJobs.findIndex((x) => x.job_id === j.job_id);
+      if (done) {
+        if (idx >= 0) sw.activeJobs.splice(idx, 1);
+      } else if (idx >= 0) {
+        sw.activeJobs[idx] = { ...sw.activeJobs[idx], ...j };
+      } else {
+        sw.activeJobs.push(j);
+      }
+    }
+    if (payload.event) {
+      const ev = payload.event;
+      const filtered = ev.id ? sw.events.filter((x) => x.id !== ev.id) : sw.events;
+      sw.events = [ev, ...filtered].slice(0, 60);
+    }
+    renderSwarm();
+  }
+  function disconnectSwarm() {
+    const sw = state.swarm;
+    if (sw.reconnectTimer) { clearTimeout(sw.reconnectTimer); sw.reconnectTimer = null; }
+    if (sw.es) { try { sw.es.close(); } catch {} sw.es = null; }
+    sw.status = "idle";
+    sw.activeJobs = [];
+    sw.events = [];
+  }
+  function connectSwarm() {
+    const key = getKey();
+    if (!key) return;
+    const sw = state.swarm;
+    if (sw.reconnectTimer) { clearTimeout(sw.reconnectTimer); sw.reconnectTimer = null; }
+    if (sw.es) { try { sw.es.close(); } catch {} sw.es = null; }
+    sw.status = "connecting";
+    renderSwarm();
+    const es = new EventSource(`/admin/events?token=${encodeURIComponent(key)}`);
+    sw.es = es;
+    es.onopen = () => {
+      if (state.swarm.es !== es) return;
+      sw.status = "live";
+      renderSwarm();
+    };
+    es.addEventListener("init", (e) => {
+      if (state.swarm.es !== es) return;
+      try {
+        const data = JSON.parse(e.data || "{}");
+        sw.status = "live";
+        sw.activeJobs = Array.isArray(data.active_jobs) ? data.active_jobs : [];
+        sw.events = Array.isArray(data.recent_events) ? data.recent_events.slice(0, 60) : [];
+        renderSwarm();
+      } catch {}
+    });
+    es.addEventListener("update", (e) => {
+      if (state.swarm.es !== es) return;
+      try {
+        const data = JSON.parse(e.data || "{}");
+        sw.status = "live";
+        applySwarmUpdate(data);
+      } catch {}
+    });
+    es.onerror = () => {
+      if (state.swarm.es !== es) return;
+      try { es.close(); } catch {}
+      sw.es = null;
+      sw.status = "connecting";
+      renderSwarm();
+      if (getKey()) {
+        sw.reconnectTimer = setTimeout(() => { if (getKey()) connectSwarm(); }, 2500);
+      }
+    };
+  }
+  $("#swarm-feed").addEventListener("click", (e) => {
+    const img = e.target.closest("[data-preview-img]");
+    if (img) { openMediaPreview(img.dataset.previewImg, false, "Xem nhanh Ảnh"); return; }
+    const vid = e.target.closest("[data-preview-vid]");
+    if (vid) { openMediaPreview(vid.dataset.previewVid, true, "Xem nhanh Video"); }
+  });
   $("#acc-keepalive").addEventListener("click", () => guarded(async () => {
     const btn = $("#acc-keepalive");
     const list = state.accounts.filter((a) => a.enabled);
@@ -1821,7 +2282,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   // ---- chat test ----
   const MAX_FILE = {image: 20 * 1024 * 1024, video: 50 * 1024 * 1024};
   const newChatId = () => `dash-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  let chat = {id: newChatId(), messages: [], busy: false};
+  let chat = {id: newChatId(), mode: "chat", messages: [], attachments: [], busy: false};
+  let attachSeq = 0;
 
   function addMsg(cls, text) {
     const log = $("#chat-log");
@@ -1834,16 +2296,40 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     log.scrollTop = log.scrollHeight;
     return {box, body};
   }
-  function addMedia(box, url, isVideo) {
+  function addMedia(box, url, isVideo, dlLabel) {
     const el = document.createElement(isVideo ? "video" : "img");
-    if (isVideo) el.controls = true; else el.alt = "";
+    if (isVideo) { el.controls = true; el.playsInline = true; }
+    else {
+      el.alt = "";
+      if (!url.startsWith("data:")) {
+        el.style.cursor = "pointer";
+        el.title = "Bấm để xem ảnh đầy đủ";
+        el.addEventListener("click", () => openMediaPreview(url, false, "Xem ảnh"));
+      }
+    }
     el.src = url;
     box.appendChild(el);
-    const link = document.createElement("a");
-    link.className = "link"; link.href = url; link.target = "_blank"; link.rel = "noopener";
-    link.textContent = "Mở tệp";
     // A data: URL is only a local preview; browsers refuse to open it in a tab.
-    if (!url.startsWith("data:")) box.appendChild(link);
+    if (!url.startsWith("data:")) {
+      const actions = document.createElement("div");
+      actions.className = "media-actions";
+      const dl = document.createElement("a");
+      dl.className = "btn sm";
+      dl.href = url;
+      dl.download = "";
+      dl.target = "_blank";
+      dl.rel = "noopener";
+      dl.textContent = dlLabel || (isVideo ? "⬇ Tải MP4" : "⬇ Tải ảnh");
+      const open = document.createElement("a");
+      open.className = "link";
+      open.href = url;
+      open.target = "_blank";
+      open.rel = "noopener";
+      open.textContent = "Mở tab mới";
+      actions.appendChild(dl);
+      actions.appendChild(open);
+      box.appendChild(actions);
+    }
     $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
   }
   const readDataUrl = (file) => new Promise((resolve, reject) => {
@@ -1852,15 +2338,73 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     r.onerror = () => reject(new Error(`Không đọc được ${file.name}`));
     r.readAsDataURL(file);
   });
-  async function pickedFiles() {
-    const out = [];
-    for (const file of $("#chat-file").files) {
+  function chatMaxAttach(mode) {
+    if (mode === "image") return 4;
+    if (mode === "video") return 1;
+    return 8;
+  }
+  function renderAttachments() {
+    const bar = $("#chat-attach-bar");
+    const cnt = $("#chat-attach-count");
+    const list = chat.attachments;
+    if (chat.mode === "image") cnt.textContent = `${list.length}/4 ảnh`;
+    else if (chat.mode === "video") cnt.textContent = `${list.length}/1 ảnh`;
+    else cnt.textContent = list.length ? `${list.length} tệp` : "";
+    bar.hidden = !list.length;
+    bar.innerHTML = list.map((a) => `<div class="attach-item" data-aid="${esc(a.id)}" title="${esc(a.name)}">
+      ${a.kind === "video" ? `<video src="${esc(a.url)}" muted></video>` : `<img src="${esc(a.url)}" alt="">`}
+      <button type="button" class="attach-rm" data-rm-attach="${esc(a.id)}" aria-label="Gỡ tệp">&times;</button>
+    </div>`).join("");
+  }
+  async function addAttachments(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const max = chatMaxAttach(chat.mode);
+    for (const file of files) {
       const kind = file.type.startsWith("video/") ? "video" : file.type.startsWith("image/") ? "image" : "";
-      if (!kind) throw new Error(`${file.name}: chỉ nhận ảnh hoặc video`);
-      if (file.size > MAX_FILE[kind]) throw new Error(`${file.name}: vượt quá ${MAX_FILE[kind] / 1048576} MB`);
-      out.push({kind, url: await readDataUrl(file)});
+      if (!kind) { toast(`${file.name || "Tệp"}: chỉ hỗ trợ ảnh${chat.mode === "chat" ? " hoặc video" : ""}`); continue; }
+      if (chat.mode !== "chat" && kind !== "image") { toast("Chế độ này chỉ nhận ảnh tham chiếu"); continue; }
+      if (file.size > MAX_FILE[kind]) { toast(`${file.name || "Tệp"}: vượt quá ${MAX_FILE[kind] / 1048576} MB`); continue; }
+      if (chat.attachments.length >= max) {
+        if (chat.mode === "video") {
+          chat.attachments = [];
+        } else {
+          toast(`Tối đa ${max} ${chat.mode === "chat" ? "tệp" : "ảnh tham chiếu"}`);
+          break;
+        }
+      }
+      const url = await readDataUrl(file);
+      chat.attachments.push({ id: String(++attachSeq), kind, name: file.name || `image-${attachSeq}.png`, url });
     }
-    return out;
+    renderAttachments();
+  }
+  function setChatMode(mode) {
+    chat.mode = mode;
+    for (const tab of $$("#chat-tabs .chat-tab")) {
+      tab.setAttribute("aria-selected", String(tab.dataset.mode === mode));
+    }
+    $("#chat-img-size").hidden = mode !== "image";
+    $("#chat-vid-size").hidden = mode !== "video";
+    $("#chat-vid-dur").hidden = mode !== "video";
+    $("#chat-file").accept = mode === "chat"
+      ? "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+      : "image/png,image/jpeg,image/webp,image/gif";
+    $("#chat-file").multiple = mode !== "video";
+    $("#chat-pick-btn").textContent = mode === "chat" ? "📎 Đính kèm" : mode === "image" ? "📎 Ảnh tham chiếu" : "📎 Ảnh đầu khung";
+    $("#chat-send").textContent = mode === "chat" ? "Gửi" : mode === "image" ? "Tạo ảnh" : "Tạo video";
+    $("#chat-input").placeholder = mode === "chat"
+      ? "Nhập nội dung… (Enter để gửi, Shift+Enter xuống dòng, kéo-thả hoặc Ctrl+V dán ảnh)"
+      : mode === "image"
+        ? "Mô tả ảnh cần tạo… (kéo-thả hoặc Ctrl+V tối đa 4 ảnh tham chiếu)"
+        : "Mô tả video cần tạo… (kéo-thả hoặc Ctrl+V tối đa 1 ảnh khung đầu)";
+    if (mode !== "chat") {
+      const before = chat.attachments.length;
+      chat.attachments = chat.attachments.filter((a) => a.kind === "image").slice(0, chatMaxAttach(mode));
+      if (chat.attachments.length < before) {
+        toast(mode === "video" ? "Chế độ Tạo Video giữ tối đa 1 ảnh tham chiếu" : "Đã bỏ tệp không phải ảnh");
+      }
+    }
+    renderAttachments();
   }
 
   // Reads the SSE stream of /v1/chat/completions into ``out``.
@@ -1897,23 +2441,38 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   async function runTask(path, body, out) {
     let task = await api(path, {method: "POST", body});
     const started = Date.now();
-    while (task.status !== "succeeded") {
-      if (["failed", "cancelled", "interrupted"].includes(task.status)) {
-        const err = task.error;
-        throw new Error((err && (err.message || err)) || `Tác vụ ${task.status}`);
+    const progWrap = document.createElement("div");
+    progWrap.className = "task-prog";
+    const progBar = document.createElement("b");
+    progBar.style.width = "8%";
+    progWrap.appendChild(progBar);
+    out.box.appendChild(progWrap);
+    try {
+      while (task.status !== "succeeded") {
+        if (["failed", "cancelled", "interrupted"].includes(task.status)) {
+          const err = task.error;
+          throw new Error((err && (err.message || err)) || `Tác vụ ${task.status}`);
+        }
+        const elapsed = Math.round((Date.now() - started) / 1000);
+        const pct = task.progress != null && !Number.isNaN(Number(task.progress)) ? Math.max(0, Math.min(100, Math.round(Number(task.progress)))) : null;
+        if (pct != null) progBar.style.width = `${Math.max(5, pct)}%`;
+        const stageText = task.stage ? ` · ${task.stage}` : "";
+        out.body.textContent = `Đang tạo…${pct != null ? ` ${pct}%` : ""}${stageText} (${elapsed}s)`;
+        await new Promise((r) => setTimeout(r, 2000));
+        task = await api(`${path}/${encodeURIComponent(task.id)}`);
       }
-      out.body.textContent = `Đang tạo… ${Math.round((Date.now() - started) / 1000)} giây`;
-      await new Promise((r) => setTimeout(r, 2000));
-      task = await api(`${path}/${encodeURIComponent(task.id)}`);
+      progBar.style.width = "100%";
+      return task.result;
+    } finally {
+      progWrap.remove();
     }
-    return task.result;
   }
 
   async function sendChat() {
     if (chat.busy) return;
-    const mode = $("#chat-mode").value, session = chat;
+    const mode = chat.mode, session = chat;
     let text = $("#chat-input").value.trim();
-    const files = await pickedFiles();
+    const files = [...chat.attachments];
     if (!text && !files.length) return;
     if (mode !== "chat" && !text) throw new Error("Hãy nhập mô tả cần tạo");
     if (mode !== "chat" && files.some((f) => f.kind === "video")) throw new Error("Muốn muse xem video, hãy chọn chế độ Chat");
@@ -1927,6 +2486,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     for (const f of files) addMedia(mine.box, f.url, f.kind === "video");
     $("#chat-input").value = "";
     $("#chat-file").value = "";
+    chat.attachments = [];
+    renderAttachments();
     const out = addMsg("bot", "Đang xử lý…");
     try {
       if (mode === "chat") {
@@ -1936,15 +2497,23 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         const reply = await streamChat(messages, out);
         out.body.textContent = reply || "(không có nội dung)";
         session.messages = [...messages, {role: "assistant", content: reply}];
+      } else if (mode === "image") {
+        const size = $("#chat-img-size").value;
+        const result = await runTask("/v1/images/generations", {
+          prompt: text, size, async: true,
+          ...(files.length ? {image: files.map((f) => f.url)} : {}),
+        }, out);
+        out.body.textContent = "Đã tạo ảnh xong";
+        for (const item of (result.data || [])) addMedia(out.box, item.url, false, "⬇ Tải ảnh");
       } else {
-        const size = $("#chat-size").value;
-        const result = mode === "image"
-          ? await runTask("/v1/images/generations", {prompt: text, size, async: true,
-              ...(files.length ? {image: files.map((f) => f.url)} : {})}, out)
-          : await runTask("/v1/videos", {prompt: text, size,
-              ...(files.length ? {image: files[0].url} : {})}, out);
-        out.body.textContent = "Đã tạo xong";
-        for (const item of (mode === "image" ? result.data : [result])) addMedia(out.box, item.url, mode === "video");
+        const size = $("#chat-vid-size").value;
+        const duration = Number($("#chat-vid-dur").value) || 5;
+        const result = await runTask("/v1/videos", {
+          prompt: text, size, duration,
+          ...(files.length ? {image: files[0].url} : {}),
+        }, out);
+        out.body.textContent = "Đã tạo video xong";
+        if (result && result.url) addMedia(out.box, result.url, true, "⬇ Tải MP4");
       }
     } catch (e) {
       out.box.classList.add("err");
@@ -1956,18 +2525,85 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     }
   }
 
+  $("#chat-tabs").addEventListener("click", (e) => {
+    const tab = e.target.closest(".chat-tab[data-mode]");
+    if (tab) setChatMode(tab.dataset.mode);
+  });
+  $("#chat-pick-btn").addEventListener("click", () => $("#chat-file").click());
+  $("#chat-file").addEventListener("change", (e) => {
+    const files = e.target.files;
+    if (files && files.length) guarded(() => addAttachments(files));
+    e.target.value = "";
+  });
+  $("#chat-attach-bar").addEventListener("click", (e) => {
+    const rm = e.target.closest("button[data-rm-attach]");
+    if (!rm) return;
+    chat.attachments = chat.attachments.filter((a) => a.id !== rm.dataset.rmAttach);
+    renderAttachments();
+  });
+  // Drag & Drop images onto the #page-chat composer area.
+  let dragDepth = 0;
+  const chatForm = $("#chat-form");
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+  chatForm.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth += 1;
+    chatForm.classList.add("dragover");
+  });
+  chatForm.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    chatForm.classList.add("dragover");
+  });
+  chatForm.addEventListener("dragleave", (e) => {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) chatForm.classList.remove("dragover");
+  });
+  chatForm.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    chatForm.classList.remove("dragover");
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      guarded(() => addAttachments(e.dataTransfer.files));
+    }
+  });
+  // Ctrl+V paste of image files onto #page-chat composer / page.
+  $("#page-chat").addEventListener("paste", (e) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const imgs = [];
+    for (const item of Array.from(cd.items || [])) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) imgs.push(f);
+      }
+    }
+    if (!imgs.length && cd.files && cd.files.length) {
+      for (const f of Array.from(cd.files)) {
+        if (f.type.startsWith("image/")) imgs.push(f);
+      }
+    }
+    if (imgs.length) {
+      e.preventDefault();
+      guarded(() => addAttachments(imgs));
+    }
+  });
   $("#chat-form").addEventListener("submit", (e) => { e.preventDefault(); guarded(sendChat); });
   $("#chat-input").addEventListener("keydown", (e) => {
     // isComposing: Enter that only confirms an input-method candidate must not send.
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#chat-form").requestSubmit(); }
   });
-  $("#chat-mode").addEventListener("change", () => { $("#chat-size").hidden = $("#chat-mode").value === "chat"; });
   $("#chat-new").addEventListener("click", () => {
-    chat = {id: newChatId(), messages: [], busy: false};
+    chat = {id: newChatId(), mode: chat.mode, messages: [], attachments: [], busy: false};
     $("#chat-log").textContent = "";
     $("#chat-send").disabled = false;
+    renderAttachments();
   });
   $("#signout").addEventListener("click", () => $("#chat-new").click());
+  setChatMode("chat");
 
   // ---- overview ----
   function tile(k, v, s = "", cls = "") {
@@ -2009,17 +2645,37 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   }
 
   function meterList(rows, label, opts = {}) {
-    const max = Math.max(1, ...rows.map((r) => r.count));
-    return rows.slice(0, opts.limit || 6).map((r) => {
-      const okW = ((r.count - (r.errors || 0)) / max) * 100, errW = ((r.errors || 0) / max) * 100;
+    const list = rows || [];
+    const getCount = (r) => r.count ?? r.requests ?? 0;
+    const max = Math.max(1, ...list.map(getCount));
+    return list.slice(0, opts.limit || 6).map((r) => {
+      const cnt = getCount(r);
+      const okW = ((cnt - (r.errors || 0)) / max) * 100, errW = ((r.errors || 0) / max) * 100;
       const attrs = opts.attrs ? opts.attrs(r) : "";
       return `<div class="li${attrs ? " click" : ""}" ${attrs}>
         <span class="lbl" title="${esc(label(r))}">${esc(label(r))}</span>
         <span class="meter" aria-hidden="true"><b style="width:${okW}%"></b><b class="e" style="width:${errW}%"></b></span>
-        <span class="n">${fmtNum(r.count)}</span>
+        <span class="n">${fmtNum(cnt)}</span>
         <span class="n ${r.errors ? "e" : "muted"}" title="4xx/5xx errors or failed tasks">${r.errors ? `${fmtNum(r.errors)} errors` : "–"}</span>
       </div>`;
     }).join("") || `<div class="empty">No requests yet</div>`;
+  }
+
+  function tokenMeterList(rows, label) {
+    const list = (rows || []).filter((r) => (r.total_tokens || 0) > 0)
+      .sort((a, b) => (b.total_tokens || 0) - (a.total_tokens || 0));
+    const max = Math.max(1, ...list.map((r) => r.total_tokens || 0));
+    return list.slice(0, 6).map((r) => {
+      const w = ((r.total_tokens || 0) / max) * 100;
+      const sub = (r.prompt_tokens != null || r.completion_tokens != null)
+        ? `Prompt ${fmtNum(r.prompt_tokens || 0)} / Output ${fmtNum(r.completion_tokens || 0)}`
+        : `${fmtNum(r.total_tokens || 0)} tokens`;
+      return `<div class="li" title="${esc(sub)}">
+        <span class="lbl">${esc(label(r))}</span>
+        <span class="meter" aria-hidden="true"><b style="width:${w}%"></b></span>
+        <span class="n">${fmtNum(r.total_tokens || 0)}</span>
+      </div>`;
+    }).join("") || `<div class="empty">Chưa có dữ liệu token</div>`;
   }
 
   function accountsSummary() {
@@ -2044,6 +2700,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       if (lastStats && state.page === "overview") $("#chart").innerHTML = chart(lastStats.series, lastStats.bucket_seconds);
+      if (state.page === "accounts") drawSwarmLines();
     }, 150);
   });
 
@@ -2051,6 +2708,10 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const [stats, st] = await Promise.all([api(`/admin/stats?window=${state.window}`), loadAccounts()]);
     const pool = st.accounts || {};
     const activeKeys = state.keys.filter((k) => !k.revoked).length;
+    const totals = stats.totals || {};
+    const totalTok = totals.total_tokens ?? stats.total_tokens ?? 0;
+    const promptTok = totals.prompt_tokens ?? stats.prompt_tokens ?? 0;
+    const compTok = totals.completion_tokens ?? stats.completion_tokens ?? 0;
     $("#tiles").innerHTML = [
       tile("Requests", fmtNum(stats.total), `last ${stats.window}`),
       tile("Error rate", fmtPct(stats.error_rate), `${fmtNum(stats.errors)} errors · ${fmtNum(stats.server_errors)} 5xx`, stats.error_rate >= 0.1 ? "bad" : ""),
@@ -2062,6 +2723,13 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     $("#chart").innerHTML = chart(stats.series, stats.bucket_seconds);
     const b = stats.bucket_seconds;
     $("#bucket-note").textContent = `each bar ${b >= 3600 ? `${b / 3600}h` : `${b / 60}m`}`;
+    $("#ov-tok-pills").innerHTML = [
+      `<span class="badge plain b-ok mono">Tổng: ${fmtNum(totalTok)}</span>`,
+      `<span class="badge plain b-mute mono">Prompt: ${fmtNum(promptTok)}</span>`,
+      `<span class="badge plain b-mute mono">Output: ${fmtNum(compTok)}</span>`,
+    ].join("");
+    $("#ov-tok-keys").innerHTML = tokenMeterList(stats.by_key, (r) => keyLabel(r.key_id, r.key_name));
+    $("#ov-tok-accounts").innerHTML = tokenMeterList(stats.by_account, (r) => r.account_label || accountLabel(r.account_id) || r.account_id || "(none)");
     $("#ov-keys").innerHTML = meterList(stats.by_key, (r) => keyLabel(r.key_id, r.key_name),
       {attrs: (r) => r.key_id ? `data-key="${esc(r.key_id)}" tabindex="0"` : ""});
     $("#ov-models").innerHTML = meterList(stats.by_model, (r) => r.model || "(none)");
@@ -2198,6 +2866,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     if (!newKey) return;
     await api("/admin/admin-key", {method: "PUT", body: {new_key: newKey}});
     setKey(newKey);
+    connectSwarm();
     toast("Đã đổi Admin key thành công");
   }));
 
@@ -2340,6 +3009,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       ["Status", r.status_code], ["Latency", fmtMs(r.latency_ms)], ["Stream", r.stream ? "yes" : "no"],
       ["Poll", r.poll ? "yes" : "no"], ["Model", r.model], ["Key", r.key_name ? `${r.key_name} (${r.key_id})` : ""],
       ["Account", r.account_id ? `${accountLabel(r.account_id)} (${r.account_id})` : ""],
+      ...(r.total_tokens > 0 ? [["Tokens", `${fmtNum(r.total_tokens)} (prompt ${fmtNum(r.prompt_tokens || 0)} / completion ${fmtNum(r.completion_tokens || 0)})`]] : []),
       ["Task", r.task_id ? `${r.task_id} · ${r.task_status || "running"}${r.task_ms != null ? ` · ${fmtMs(r.task_ms)}` : ""}` : ""], ["Client IP", r.client_ip], ["User agent", r.user_agent],
     ];
     const actions = [{label: "Close", value: null, primary: true, cls: "primary"}];
@@ -2416,6 +3086,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     store.set("muse2api.page", page);
     setDrawer(false);
     guarded(loaders[page]);
+    if (page === "accounts") requestAnimationFrame(drawSwarmLines);
   }
   window.addEventListener("hashchange", route);
 
@@ -2446,6 +3117,9 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     for (const el of $$("[data-ago]")) {
       const ts = Number(el.dataset.ago);
       el.textContent = ago(ts);
+    }
+    for (const el of $$("[data-since]")) {
+      el.textContent = fmtElapsedSec(Number(el.dataset.since));
     }
     // A cooldown just ran out: refresh so the account shows as active again.
     if (expired && t > refetchAt && !state.modalOpen) {
@@ -2826,7 +3500,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     // Keep the sidebar health indicator fresh on pages that do not fetch status.
     if ((p === "requests" || p === "keys") && n % 3 === 0) guarded(loadAccounts);
   }
-  function stop() { clearInterval(state.timer); state.timer = null; }
+  function stop() { clearInterval(state.timer); state.timer = null; disconnectSwarm(); }
   async function start() {
     stop();
     $("#login").hidden = true;
@@ -2837,6 +3511,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     // Non-blocking startup checks for license status and OTA updates.
     loadLicense().catch(() => {});
     checkUpdates();
+    connectSwarm();
     route();
     let n = 0;
     state.timer = setInterval(() => tick(++n), 5000);

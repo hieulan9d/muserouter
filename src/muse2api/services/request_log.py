@@ -31,26 +31,30 @@ log = logging.getLogger(__name__)
 current_record: ContextVar[dict[str, Any] | None] = ContextVar("current_record", default=None)
 
 COLUMNS = ("ts", "method", "path", "model", "key_id", "key_name", "account_id", "status_code",
-           "latency_ms", "stream", "poll", "error", "client_ip", "user_agent", "task_id")
+           "latency_ms", "stream", "poll", "error", "client_ip", "user_agent", "task_id",
+           "prompt_tokens", "completion_tokens", "total_tokens")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts          REAL    NOT NULL,
-    method      TEXT    NOT NULL,
-    path        TEXT    NOT NULL,
-    model       TEXT,
-    key_id      TEXT,
-    key_name    TEXT,
-    account_id  TEXT,
-    status_code INTEGER NOT NULL,
-    latency_ms  INTEGER NOT NULL,
-    stream      INTEGER NOT NULL DEFAULT 0,
-    poll        INTEGER NOT NULL DEFAULT 0,
-    error       TEXT,
-    client_ip   TEXT,
-    user_agent  TEXT,
-    task_id     TEXT
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts                REAL    NOT NULL,
+    method            TEXT    NOT NULL,
+    path              TEXT    NOT NULL,
+    model             TEXT,
+    key_id            TEXT,
+    key_name          TEXT,
+    account_id        TEXT,
+    status_code       INTEGER NOT NULL,
+    latency_ms        INTEGER NOT NULL,
+    stream            INTEGER NOT NULL DEFAULT 0,
+    poll              INTEGER NOT NULL DEFAULT 0,
+    error             TEXT,
+    client_ip         TEXT,
+    user_agent        TEXT,
+    task_id           TEXT,
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens      INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_requests_ts ON requests (ts);
 CREATE INDEX IF NOT EXISTS idx_requests_key ON requests (key_id, ts);
@@ -59,13 +63,20 @@ CREATE INDEX IF NOT EXISTS idx_requests_task ON requests (task_id);
 """
 
 # Columns added after the first release; created on open when missing.
-_ADDED_COLUMNS = {"task_status": "TEXT", "task_ms": "INTEGER"}
+_ADDED_COLUMNS = {
+    "task_status": "TEXT",
+    "task_ms": "INTEGER",
+    "prompt_tokens": "INTEGER NOT NULL DEFAULT 0",
+    "completion_tokens": "INTEGER NOT NULL DEFAULT 0",
+    "total_tokens": "INTEGER NOT NULL DEFAULT 0",
+}
 
 # Row-insert SQL kept in sync with COLUMNS (static literal, no user input).
 _INSERT_SQL = (
     "INSERT INTO requests (ts, method, path, model, key_id, key_name, account_id, "
-    "status_code, latency_ms, stream, poll, error, client_ip, user_agent, task_id) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "status_code, latency_ms, stream, poll, error, client_ip, user_agent, task_id, "
+    "prompt_tokens, completion_tokens, total_tokens) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 # A request failed if it got an HTTP error or its async task failed later.
@@ -153,7 +164,17 @@ class RequestLog:
 
     # ---- writes ----
     async def add(self, record: dict[str, Any]) -> None:
-        record = {"stream": 0, "poll": 0, **record}
+        record = {
+            "stream": 0,
+            "poll": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            **record,
+        }
+        for tok_col in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            if record.get(tok_col) is None:
+                record[tok_col] = 0
         row = tuple(record.get(c) for c in COLUMNS)
         task_id = None if record["poll"] else record.get("task_id")
 
@@ -269,15 +290,39 @@ class RequestLog:
         def grouped(db: sqlite3.Connection, cols: str) -> list[dict[str, Any]]:
             # cols comes only from fixed internal arguments; cond is whitelisted.
             rows = db.execute(
-                f"SELECT {cols}, COUNT(*) AS count, SUM({FAILED}) AS errors "  # noqa: S608
+                f"SELECT {cols}, COUNT(*) AS count, SUM({FAILED}) AS errors, "  # noqa: S608
+                "COALESCE(SUM(total_tokens), 0) AS total_tokens "
                 f"FROM requests WHERE {cond} GROUP BY {cols} ORDER BY count DESC LIMIT 50",
                 args).fetchall()
             return [dict(r) for r in rows]
 
+        def grouped_by_key(db: sqlite3.Connection) -> list[dict[str, Any]]:
+            rows = db.execute(
+                "SELECT key_id, key_name, COUNT(*) AS count, COUNT(*) AS requests, "  # noqa: S608
+                f"COALESCE(SUM({FAILED}), 0) AS errors, "
+                "COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "
+                "COALESCE(SUM(completion_tokens), 0) AS completion_tokens, "
+                "COALESCE(SUM(total_tokens), 0) AS total_tokens "
+                f"FROM requests WHERE {cond} GROUP BY key_id, key_name "
+                "ORDER BY total_tokens DESC, count DESC LIMIT 50",
+                args).fetchall()
+            return [dict(r) for r in rows]
+
         def run(db: sqlite3.Connection) -> dict[str, Any]:
-            total, errors, server_errors = db.execute(
+            (
+                total,
+                errors,
+                server_errors,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+            ) = db.execute(
                 f"SELECT COUNT(*), COALESCE(SUM({FAILED}), 0), "  # noqa: S608
-                f"COALESCE(SUM(status_code >= 500), 0) FROM requests WHERE {cond}",
+                "COALESCE(SUM(status_code >= 500), 0), "
+                "COALESCE(SUM(prompt_tokens), 0), "
+                "COALESCE(SUM(completion_tokens), 0), "
+                "COALESCE(SUM(total_tokens), 0) "
+                f"FROM requests WHERE {cond}",
                 args).fetchone()
             latencies = [r[0] for r in db.execute(
                 f"SELECT latency_ms FROM requests WHERE {cond} ORDER BY latency_ms", args)]  # noqa: S608
@@ -296,9 +341,17 @@ class RequestLog:
                 "errors": errors,
                 "server_errors": server_errors,
                 "error_rate": errors / total if total else 0.0,
+                "totals": {
+                    "requests": total,
+                    "errors": errors,
+                    "server_errors": server_errors,
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": total_tokens,
+                },
                 "latency_ms": {"p50": _percentile(latencies, 0.50),
                                "p95": _percentile(latencies, 0.95)},
-                "by_key": grouped(db, "key_id, key_name"),
+                "by_key": grouped_by_key(db),
                 "by_account": grouped(db, "account_id"),
                 "by_model": grouped(db, "model"),
                 "by_status": grouped(db, "status_code"),

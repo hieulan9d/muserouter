@@ -13,6 +13,7 @@ from ..accounts.model import Account
 from ..accounts.pool import AccountPool, Lease
 from ..drivers.base import ChatRequest, ImageRequest, MediaResult, MuseDriver, VideoRequest
 from ..errors import UpstreamError
+from .events import EventBus, current_job_id
 from .request_log import note_account
 
 log = logging.getLogger(__name__)
@@ -69,20 +70,38 @@ def _asynccontextmanager(
 
 
 class Gateway:
-    def __init__(self, pool: AccountPool, driver: MuseDriver, *, max_failover: int = 2) -> None:
+    def __init__(
+        self,
+        pool: AccountPool,
+        driver: MuseDriver,
+        *,
+        max_failover: int = 2,
+        events: EventBus | None = None,
+    ) -> None:
         self.pool = pool
         self.driver = driver
         self.max_failover = max_failover
+        self.events = events
+
+    def _note_leased(self, account: Account) -> None:
+        note_account(account.id)
+        if self.events is not None and (job_id := current_job_id.get()):
+            self.events.update_job(
+                job_id,
+                account_id=account.id,
+                account_label=account.label or account.id,
+                stage="generating",
+            )
 
     @_asynccontextmanager
     async def _lease(self, exclude: list[str], hint: str | None,
                      kind: str | None = None) -> AsyncIterator[Lease]:
         if not self.driver.requires_account and not self.pool.all():
-            note_account(_ANONYMOUS.id)
+            self._note_leased(_ANONYMOUS)
             yield Lease(_ANONYMOUS)
             return
         async with self.pool.lease(exclude=exclude, hint=hint, kind=kind) as lease:
-            note_account(lease.account.id)
+            self._note_leased(lease.account)
             yield lease
 
     def _should_retry(self, exc: UpstreamError, attempt: int, tried: list[str],
@@ -141,4 +160,5 @@ class Gateway:
     async def generate_video_on(self, account_id: str, req: VideoRequest) -> MediaResult:
         """One video on the named account, with no failover: tells whether it can."""
         async with self.pool.lease_account(account_id) as lease:
+            self._note_leased(lease.account)
             return await self.driver.generate_video(lease.account, req)

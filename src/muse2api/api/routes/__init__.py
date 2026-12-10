@@ -7,4 +7,5 @@ def build_router() -> APIRouter:
     router = APIRouter()
     for module in (health, models, chat, responses, images, videos, media, admin, dashboard):
         router.include_router(module.router)
+    router.include_router(admin.events_router)
     return router
