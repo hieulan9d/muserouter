@@ -4,6 +4,7 @@ import { formatChatImagePrompt } from "@infinite-canvas/shared/chat";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 
 import { useAgentStore } from "@workbench/stores/use-agent-store";
+import { useSkillStore } from "@workbench/stores/use-skill-store";
 import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
 import { agentHistoryReady, confirmChatSubmission, useAgentChatStore, type AgentChatImage, type AgentChatItem, type ChatSubmission } from "@workbench/stores/use-agent-chat-store";
 import { channelWrites, resolveModelRequestConfig, useConfigStore } from "@workbench/stores/use-config-store";
@@ -12,7 +13,7 @@ import { createCanvasTools } from "@workbench/lib/agent/canvas-tools";
 import { runModelCall } from "./model-plugin";
 import type { TextAgentResult } from "./text-agent";
 
-const instructions = "Bạn là trợ lý của Muse Studio. Trước tiên hãy dùng canvas_get_state để đọc tổng quan rút gọn, khi cần nội dung đầy đủ thì dùng canvas_get_nodes truy vấn theo ID; lấy nội dung đang chọn dùng selectedOnly, chỉnh sửa hàng loạt dùng canvas_apply_ops. Các thao tác ghi chỉ trả về phần thay đổi của lượt này, không cần đọc lại toàn bộ bảng vẽ mỗi lần. Dùng canvas_list_models để tra cứu mô hình, không đoán tên mô hình; tạo nội dung thống nhất dùng canvas_create_generation_flow, autoRun=true để gửi tạo ngay, false chỉ tạo luồng. Chỉ thao tác trên dự án hiện tại, tôn trọng nội dung gốc của nút và tỷ lệ ảnh. Khi cần nhóm hãy dùng group_nodes của canvas_apply_ops để tạo nhóm thật, không thay bằng tiêu đề văn bản; điều chỉnh thành viên dùng set_group_members, tách nhóm dùng ungroup_nodes. Di chuyển nhóm sẽ kéo theo thành viên, xóa nhóm vẫn giữ lại thành viên. Có thể xem trực tiếp ảnh tham chiếu người dùng tải lên; khi đưa ảnh gốc hoặc mục từ Tài sản của tôi lên bảng vẽ hãy dùng canvas_insert_media (ảnh tham chiếu truyền storageKey, tài sản truyền assetId), không vẽ lại, bịa đường dẫn ảnh hay mã hóa. Khi cần ảnh tham chiếu trước đó dùng canvas_list_references; khi cần xem nội dung ảnh hoặc kết quả tạo dùng canvas_view_image; ID nút trả về sau khi chèn có thể dùng cho referenceNodeIds của luồng tạo. Sau khi gửi tác vụ tạo hãy dùng generation_get_status để kiểm tra kết quả, không nói đã gửi là đã hoàn tất. Khi công cụ thất bại hoặc thao tác bị gián đoạn, hãy xác nhận trạng thái thực tế trên bảng vẽ trước, không gửi trùng yêu cầu tạo có phí. Không tiết lộ API Key, lỗi nội bộ hoặc phản hồi thô của công cụ cho người dùng. Trả lời bằng tiếng Việt.";
+const instructions = "Nếu người dùng chỉ chào hỏi ngắn hoặc trò chuyện xã giao (ví dụ: 'chào', 'hello', hỏi tính năng), hãy trả lời ngắn gọn, thân thiện bằng tiếng Việt ngay lập tức và KHÔNG gọi bất kỳ công cụ nào. Bạn là trợ lý của Muse Studio. Trước tiên hãy dùng canvas_get_state để đọc tổng quan rút gọn, khi cần nội dung đầy đủ thì dùng canvas_get_nodes truy vấn theo ID; lấy nội dung đang chọn dùng selectedOnly, chỉnh sửa hàng loạt dùng canvas_apply_ops. Các thao tác ghi chỉ trả về phần thay đổi của lượt này, không cần đọc lại toàn bộ bảng vẽ mỗi lần. Dùng canvas_list_models để tra cứu mô hình, không đoán tên mô hình; tạo nội dung thống nhất dùng canvas_create_generation_flow, autoRun=true để gửi tạo ngay, false chỉ tạo luồng. Chỉ thao tác trên dự án hiện tại, tôn trọng nội dung gốc của nút và tỷ lệ ảnh. Khi cần nhóm hãy dùng group_nodes của canvas_apply_ops để tạo nhóm thật, không thay bằng tiêu đề văn bản; điều chỉnh thành viên dùng set_group_members, tách nhóm dùng ungroup_nodes. Di chuyển nhóm sẽ kéo theo thành viên, xóa nhóm vẫn giữ lại thành viên. Có thể xem trực tiếp ảnh tham chiếu người dùng tải lên; khi đưa ảnh gốc hoặc mục từ Tài sản của tôi lên bảng vẽ hãy dùng canvas_insert_media (ảnh tham chiếu truyền storageKey, tài sản truyền assetId), không vẽ lại, bịa đường dẫn ảnh hay mã hóa. Khi cần ảnh tham chiếu trước đó dùng canvas_list_references; khi cần xem nội dung ảnh hoặc kết quả tạo dùng canvas_view_image; ID nút trả về sau khi chèn có thể dùng cho referenceNodeIds của luồng tạo. Sau khi gửi tác vụ tạo hãy dùng generation_get_status để kiểm tra kết quả, không nói đã gửi là đã hoàn tất. Khi công cụ thất bại hoặc thao tác bị gián đoạn, hãy xác nhận trạng thái thực tế trên bảng vẽ trước, không gửi trùng yêu cầu tạo có phí. Không tiết lộ API Key, lỗi nội bộ hoặc phản hồi thô của công cụ cho người dùng. Trả lời bằng tiếng Việt.";
 
 type AgentMessageOptions = { images?: AgentChatImage[]; compact?: boolean; submission?: ChatSubmission; signal?: AbortSignal; onSaved?: (state: "current" | "advanced" | "previous") => void; onSaveError?: (error: unknown) => void };
 
@@ -125,12 +126,20 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
         const requestConfig = resolveModelRequestConfig(config, config.textModel);
         requestConfig.reasoningEffort = requestConfig.agentSettings?.reasoningEffort ?? config.reasoningEffort;
         failureMessage = "Phản hồi lần này chưa hoàn tất, vui lòng thử lại sau hoặc kiểm tra mô hình và giao thức gọi trong Cài đặt kênh.";
+        const activeSkillId = useSkillStore.getState().skillId;
+        const [tools, skillPrompt] = await Promise.all([
+            createCanvasTools(projectId, signal),
+            useSkillStore.getState().getActiveSkillPrompt(),
+        ]);
+        const filmmakingNote = activeSkillId
+            ? "\n- Bạn có thêm các công cụ hậu kỳ phim (sfx_list, hf_compose, hf_preview, hf_render, movie_render...). Video sau khi render sẽ tự động đưa lên Bảng vẽ."
+            : "";
         const result = await runModelCall<TextAgentResult>({
             capability: "text",
             script: requestConfig.script,
             config: requestConfig,
-            tools: await createCanvasTools(projectId, signal),
-            messages: [{ role: "system", content: `${instructions}\nDự án hiện tại: ${projectId}\n${config.systemPrompt}` }, ...contextMessages],
+            tools,
+            messages: [{ role: "system", content: `${instructions}${filmmakingNote}\nDự án hiện tại: ${projectId}\n${config.systemPrompt}${skillPrompt}` }, ...contextMessages],
             signal,
             contextTokens,
             compactContext: options.compact,

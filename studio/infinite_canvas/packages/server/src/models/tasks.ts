@@ -5,7 +5,7 @@ import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { logger } from "../utils/logger.js";
 import { toModelError } from "@infinite-canvas/model-runtime/execute";
-import { executeModel, type RemoteVideo } from "./execute.js";
+import { executeModel, refreshBuiltinCall, type RemoteVideo } from "./execute.js";
 
 type TaskRecord = { snapshot: ModelTask; fingerprint: string; remote?: RemoteVideo };
 type Worker = { controller: AbortController; started: Promise<void>; done: Promise<void> };
@@ -33,6 +33,13 @@ export class ModelTasks {
     private async restore() {
         for (const row of await this.storage.list("task")) {
             const record = row.value as TaskRecord;
+            if (record.remote?.call) {
+                const fresh = refreshBuiltinCall(record.remote.call);
+                if (fresh !== record.remote.call) {
+                    record.remote = { ...record.remote, call: fresh };
+                    await this.storage.save("task", row.key, record, "models");
+                }
+            }
             const { status, code } = record.snapshot;
             if (record.remote && !record.remote.channelFingerprint && (status === "running" || status === "paused")) {
                 if (status !== "paused" || code !== "MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED") await this.storage.save("task", row.key, { ...record, snapshot: { ...record.snapshot, status: "paused", code: "MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED", updatedAt: Date.now(), revision: randomUUID() } }, "models");
@@ -109,7 +116,8 @@ export class ModelTasks {
                         return;
                     }
                 }
-                const remote = record.remote!;
+                const remote = { ...record.remote!, call: refreshBuiltinCall(record.remote!.call) };
+                record.remote = remote;
                 for (let attempt = 0; attempt < 120; attempt++) {
                     signal.throwIfAborted();
                     const result = await executeModel(this.storage, { action: "video-query", call: remote.call }, signal, onText, { taskId, remote });

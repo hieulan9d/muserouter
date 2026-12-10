@@ -13,8 +13,63 @@ import type { FsStorage } from "../storage/fs-storage.js";
 import { ModelTasks, modelErrorInfo } from "../models/tasks.js";
 
 import { appendFile } from "node:fs/promises";
+import http, { type IncomingMessage } from "node:http";
+import https from "node:https";
 import path from "node:path";
 import { requestSignal } from "./request-signal.js";
+
+const AGENT_UPSTREAM_TIMEOUT_MS = 300_000;
+const AGENT_KEEPALIVE_INTERVAL_MS = 10_000;
+
+function postAgentUpstream(
+    targetUrl: string,
+    headers: Record<string, string>,
+    body: string,
+    signal: AbortSignal,
+    timeoutMs = AGENT_UPSTREAM_TIMEOUT_MS,
+): Promise<IncomingMessage> {
+    return new Promise((resolve, reject) => {
+        const parsed = new URL(targetUrl);
+        const transport = parsed.protocol === "https:" ? https : http;
+        const req = transport.request(
+            parsed,
+            {
+                method: "POST",
+                headers: {
+                    ...headers,
+                    "content-length": String(Buffer.byteLength(body, "utf8")),
+                },
+                timeout: timeoutMs,
+            },
+            (res) => {
+                res.setTimeout(timeoutMs, () => {
+                    res.destroy(new Error(`Upstream response body timed out after ${timeoutMs}ms`));
+                });
+                resolve(res);
+            },
+        );
+        req.setTimeout(timeoutMs, () => {
+            req.destroy(new Error(`Upstream request headers timed out after ${timeoutMs}ms`));
+        });
+        const onAbort = () => req.destroy(new Error("Request aborted"));
+        if (signal.aborted) {
+            onAbort();
+            return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+        req.once("close", () => signal.removeEventListener("abort", onAbort));
+        req.once("error", reject);
+        req.end(body, "utf8");
+    });
+}
+
+async function readIncomingText(stream: IncomingMessage): Promise<string> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+        chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+    }
+    return Buffer.concat(chunks).toString("utf8");
+}
 
 /** 模型失败的完整诊断只写私有日志；页面只收到错误码与模型服务返回的错误说明。 */
 async function logModelFailure(storage: FsStorage, line: string) {
@@ -116,38 +171,79 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
         const signal = requestSignal(res);
         const { groupId, model, protocol, stream, body } = input.data;
         const failure = { error: { type: "api_error", code: "MODEL_FAILED", message: modelErrorMessages.MODEL_FAILED } };
+        let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
         try {
             const { channel, group } = await findChannelGroup(storage, groupId);
             if (!group.apiKey || !group.models.some((item) => item.name === model && item.capability === "text")) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
             const base = channel.baseUrl.replace(/\/+$/, "");
             const googleRoot = /\/v1(?:beta)?$/.test(base) ? base : `${base}/v1beta`;
             const url = protocol === "gemini" ? `${googleRoot}/models/${encodeURIComponent(model)}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}` : buildModelApiUrl(base, protocol === "responses" ? "/responses" : protocol === "anthropic" ? "/messages" : "/chat/completions");
-            const headers = protocol === "gemini" ? { "x-goog-api-key": group.apiKey } : protocol === "anthropic" ? { "x-api-key": group.apiKey, "anthropic-version": "2023-06-01" } : { Authorization: `Bearer ${group.apiKey}` };
-            const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers, ...input.data.protocolHeaders }, body: JSON.stringify(protocol === "gemini" ? body : { ...body, model }), signal });
-            if (!response.ok) return void res.status(response.status).type(response.headers.get("content-type") ?? "application/json").send(await response.text());
-            if (!response.headers.get("content-type")?.includes("text/event-stream")) {
-                const data = await response.json();
-                return void res.json(data);
+            const authHeaders: Record<string, string> = protocol === "gemini"
+                ? { "x-goog-api-key": group.apiKey }
+                : protocol === "anthropic"
+                    ? { "x-api-key": group.apiKey, "anthropic-version": "2023-06-01" }
+                    : { Authorization: `Bearer ${group.apiKey}` };
+            const requestHeaders: Record<string, string> = { "content-type": "application/json", ...authHeaders };
+            for (const [k, v] of Object.entries(input.data.protocolHeaders)) {
+                if (typeof v === "string" && v) requestHeaders[k] = v;
             }
-            res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
-            res.flushHeaders();
+            if (stream) {
+                res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
+                res.flushHeaders();
+                keepaliveTimer = setInterval(() => {
+                    if (!signal.aborted && !res.writableEnded) res.write(": keepalive\n\n");
+                }, AGENT_KEEPALIVE_INTERVAL_MS);
+            }
+            const upstreamRes = await postAgentUpstream(
+                url,
+                requestHeaders,
+                JSON.stringify(protocol === "gemini" ? body : { ...body, model }),
+                signal,
+            );
+            const status = upstreamRes.statusCode ?? 502;
+            const contentType = String(upstreamRes.headers["content-type"] ?? "application/json");
+            if (status >= 400) {
+                const errText = await readIncomingText(upstreamRes);
+                if (res.headersSent) {
+                    res.end(`event: error\ndata: ${JSON.stringify({ type: "error", status, error: errText })}\n\n`);
+                } else {
+                    res.status(status).type(contentType).send(errText);
+                }
+                return;
+            }
+            if (!contentType.includes("text/event-stream")) {
+                const rawText = await readIncomingText(upstreamRes);
+                if (res.headersSent) {
+                    res.write(`data: ${rawText}\n\ndata: [DONE]\n\n`);
+                    res.end();
+                } else {
+                    res.status(status).type(contentType).send(rawText);
+                }
+                return;
+            }
+            if (!res.headersSent) {
+                res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
+                res.flushHeaders();
+            }
             const parser = createParser({ onEvent: (event) => {
+                if (signal.aborted || res.writableEnded) return;
                 if (event.data === "[DONE]") { res.write("data: [DONE]\n\n"); return; }
                 const data = JSON.parse(event.data);
                 res.write(`${event.event ? `event: ${event.event}\n` : ""}data: ${JSON.stringify(data)}\n\n`);
             } });
             const decoder = new TextDecoder();
-            const reader = response.body!.getReader();
             try {
-                for (;;) {
-                    const chunk = await reader.read();
-                    if (chunk.done) break;
-                    parser.feed(decoder.decode(chunk.value, { stream: true }));
+                for await (const chunk of upstreamRes) {
+                    if (signal.aborted) break;
+                    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+                    parser.feed(decoder.decode(buf, { stream: true }));
                 }
                 parser.feed(decoder.decode());
                 parser.reset({ consume: true });
-            } finally { await reader.cancel(); reader.releaseLock(); }
-            res.end();
+            } finally {
+                upstreamRes.destroy();
+            }
+            if (!res.writableEnded) res.end();
         } catch (error) {
             if (signal.aborted) return;
             const detail = error instanceof Error ? `${error.message} ${String((error.cause as { code?: string } | undefined)?.code ?? "")}` : String(error);
@@ -156,8 +252,10 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
             modelErrorInfo(error);
             if (res.headersSent) {
                 const event = protocol === "anthropic" ? { type: "error", ...failure } : protocol === "gemini" ? { error: { code: 500, status: "INTERNAL", message: modelErrorMessages.MODEL_FAILED } } : { type: "error", ...failure };
-                res.end(`event: error\ndata: ${JSON.stringify(event)}\n\n`);
+                if (!res.writableEnded) res.end(`event: error\ndata: ${JSON.stringify(event)}\n\n`);
             } else res.status(502).json(failure);
+        } finally {
+            if (keepaliveTimer) clearInterval(keepaliveTimer);
         }
     });
 }

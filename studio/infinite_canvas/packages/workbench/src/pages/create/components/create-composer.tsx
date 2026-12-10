@@ -8,6 +8,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infin
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { AudioSettingsPanel } from "@workbench/components/audio-settings-panel";
 import { CreateAgentSettings } from "./create-agent-settings";
+import { SkillSelector } from "@workbench/components/agent/skill-selector";
 import { ImageSettingsPanel, imageSizeLabel } from "@workbench/components/image-settings-panel";
 import { ImageThumbnail } from "@workbench/components/image-thumbnail";
 import { ModelPicker } from "@workbench/components/model-picker";
@@ -139,7 +140,7 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                         className="min-w-0 flex-1 sm:max-w-[220px] sm:min-w-[9rem] sm:flex-none"
                         onMissingConfig={() => openConfigDialog(false)}
                     />
-                    {type === "agent" ? <CreateAgentSettings /> : <Popover>
+                    {type === "agent" ? <><CreateAgentSettings /><SkillSelector /></> : <Popover>
                         <PopoverTrigger asChild>
                             <Button type="button" variant="outline" aria-label="Thông số tạo" className="h-8 shrink-0 rounded-full px-2.5 font-normal sm:px-3">
                                 <SlidersHorizontal data-icon="inline-start" />

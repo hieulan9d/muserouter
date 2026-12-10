@@ -2,11 +2,14 @@ import { nanoid } from "nanoid";
 import { tool, zodSchema, type ToolSet } from "ai";
 import { useAgentStore } from "@workbench/stores/use-agent-store";
 import { buildCanvasToolRequest } from "@infinite-canvas/shared/canvas/tools/operations";
-import { compactCanvasState, readCanvasNodes, summarizeCanvasChanges, parseToolInput } from "@infinite-canvas/shared/canvas/tools/tools";
+import { compactCanvasState, nextCanvasX, readCanvasNodes, summarizeCanvasChanges, parseToolInput } from "@infinite-canvas/shared/canvas/tools/tools";
 import { toolDescriptions, toolInputSchemas, toolNames, type ToolName } from "@infinite-canvas/shared/canvas/tools/schemas";
 import { canvasToolError } from "@infinite-canvas/shared/canvas/tools/errors";
 import type { CanvasAgentOp } from "@infinite-canvas/shared/canvas/tools/types";
+import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
+import { videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
 import { isSiteTool, readViewImage, runSiteTool } from "./agent-site-tools";
+import { createFilmmakingTools } from "./filmmaking-tools";
 import { discoverAgentTools } from "./plugin-tools";
 import { pluginProjectBinding } from "@workbench/lib/plugins/runtime";
 
@@ -48,8 +51,46 @@ export async function createCanvasTools(projectId: string, signal?: AbortSignal)
             }
         },
     })]));
+    const filmmaking = createFilmmakingTools({
+        projectId,
+        onMovieRendered: async (result, meta) => {
+            const current = useAgentStore.getState().canvasContext;
+            if (!current || current.snapshot.projectId !== projectId) return;
+            const id = `video-${nanoid()}`;
+            const rawTitle = (result.title || meta.title || "Phim hoàn chỉnh").trim();
+            const prefix = meta.source === "hyperframes" ? "🎞️" : "🎬";
+            const title = (rawTitle.startsWith("🎬") || rawTitle.startsWith("🎞️")) ? rawTitle : `${prefix} ${rawTitle}`;
+            const size = fitNodeSize(result.width || 1280, result.height || 720, 460, 460);
+            const metadata = videoMetadata({
+                url: result.url,
+                storageKey: result.storageKey,
+                width: result.width,
+                height: result.height,
+                bytes: result.bytes ?? 0,
+                mimeType: "video/mp4",
+                durationMs: result.durationSec ? Math.round(result.durationSec * 1000) : undefined,
+            });
+            const next = await current.applyOps([
+                {
+                    type: "add_node",
+                    id,
+                    nodeType: "video",
+                    title,
+                    width: size.width,
+                    height: size.height,
+                    position: { x: nextCanvasX(current.snapshot), y: 0 },
+                    metadata,
+                },
+                { type: "select_nodes", ids: [id] },
+            ]);
+            if (useAgentStore.getState().canvasContext?.applyOps === current.applyOps) {
+                useAgentStore.getState().setCanvasContext({ ...current, snapshot: next });
+            }
+            return { movieNodeId: id };
+        },
+    });
     const plugins = await discoverAgentTools(pluginProjectBinding?.projectId === projectId ? projectId : undefined, signal);
-    return { ...builtins, ...Object.fromEntries(plugins.map(({ descriptor, inputSchema, execute }) => [descriptor.name, tool({
+    return { ...builtins, ...filmmaking, ...Object.fromEntries(plugins.map(({ descriptor, inputSchema, execute }) => [descriptor.name, tool({
         description: descriptor.description, inputSchema: zodSchema(inputSchema),
         execute: async (input, { abortSignal }) => {
             try { return { ok: true, result: await execute(input, abortSignal) }; }

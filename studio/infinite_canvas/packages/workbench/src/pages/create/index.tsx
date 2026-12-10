@@ -30,6 +30,7 @@ import type { ReferenceImage } from "@workbench/types/image";
 import { greeting } from "@workbench/lib/greeting";
 import { createSessionId, createSessions, mergeSessions, sessionIdOf, sessionLogs, type AudioLog, type CreateKind, type CreateLog, type CreateMode, type ImageLog, type VideoLog } from "@workbench/services/create/logs";
 import { agentSession, type CreateAgentItem } from "@workbench/services/create/agent-logs";
+import type { MovieRenderResult, RenderedMovieMeta } from "@workbench/lib/agent/filmmaking-tools";
 import { useCreateAgent } from "./use-create-agent";
 import { CreateAgentConversation } from "./components/create-agent-conversation";
 import { CreateComposer } from "./components/create-composer";
@@ -81,7 +82,60 @@ export default function CreatePage() {
         else updateConfig(key, value);
     }, [updateConfig]);
     const generation = useCreateGeneration({ upsert, update, remove }, pageSignal, generationConfig);
-    const agent = useCreateAgent({ config: generationConfig, openConfigDialog });
+    const handleAgentMovieRendered = useCallback(async (sessionId: string, result: MovieRenderResult, meta: RenderedMovieMeta) => {
+        const now = Date.now();
+        const rawTitle = (result.title || meta.title || "Phim hoàn chỉnh").trim();
+        const prefix = meta.source === "hyperframes" ? "🎞️" : "🎬";
+        const title = (rawTitle.startsWith("🎬") || rawTitle.startsWith("🎞️")) ? rawTitle : `${prefix} ${rawTitle}`;
+        const logId = `movie-${nanoid()}`;
+        const isHf = meta.source === "hyperframes";
+        const modelLabel = isHf ? "hyperframes" : "ffmpeg-movie-editor";
+        const detailParts = [
+            meta.clipCount ? `${meta.clipCount} cảnh` : null,
+            meta.bgmLabel ? `nhạc nền: ${meta.bgmLabel}` : null,
+            meta.hfProjectId ? `dự án: ${meta.hfProjectId}` : null,
+        ].filter(Boolean);
+        const videoLog: VideoLog = {
+            kind: "video",
+            id: logId,
+            generationId: logId,
+            sessionId,
+            createdAt: now,
+            title,
+            prompt: `${isHf ? "Dựng phim HyperFrames" : "Dựng ghép phim hoàn chỉnh"}${detailParts.length ? ` (${detailParts.join(", ")})` : ""}`,
+            time: new Date(now).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }),
+            model: modelLabel,
+            config: {
+                model: modelLabel,
+                videoModel: modelLabel,
+                size: meta.aspectRatio || (result.height > result.width ? "9:16" : result.height === result.width ? "1:1" : "16:9"),
+                vquality: result.height >= 1080 ? "1080p" : "720p",
+                videoSeconds: String(Math.max(1, Math.round(result.durationSec || 0))),
+                videoGenerateAudio: "true",
+                videoWatermark: "false",
+                videoMode: "frames",
+            },
+            references: [],
+            durationMs: Math.round((result.durationSec || 0) * 1000),
+            size: meta.aspectRatio || (result.height > result.width ? "9:16" : result.height === result.width ? "1:1" : "16:9"),
+            resolution: result.height >= 1080 ? "1080p" : "720p",
+            seconds: String(Math.max(1, Math.round(result.durationSec || 0))),
+            status: "success",
+            video: {
+                id: nanoid(),
+                url: result.url,
+                storageKey: result.storageKey,
+                width: result.width,
+                height: result.height,
+                bytes: result.bytes ?? 0,
+                mimeType: "video/mp4",
+            },
+        };
+        await storage.videoRecords.setItem(videoLog.id, videoLog);
+        upsert(videoLog);
+        return { logId: videoLog.id };
+    }, [upsert]);
+    const agent = useCreateAgent({ config: generationConfig, openConfigDialog, onMovieRendered: handleAgentMovieRendered });
     const agentThread = agent.threads.find((thread) => thread.id === activeSessionId);
     const sessions = useMemo(() => mergeSessions(createSessions(logs), agent.threads.map(agentSession)), [logs, agent.threads]);
     const entries = useMemo(() => sessionLogs(logs, activeSessionId), [logs, activeSessionId]);
@@ -239,8 +293,9 @@ export default function CreatePage() {
             patch((current) => ({ ...current, status: "done" }));
             if (!pageSignal.current.signal.aborted && (completed || failed)) {
                 const references = completed && image ? [{ id: image.id, name: "ket-qua-tao.png", type: image.mimeType, storageKey: image.storageKey, ...(image.storageKey ? {} : { dataUrl: image.dataUrl }) }] : item.references ?? [];
+                const videoKeyHint = kind === "video" && videoLog?.video?.storageKey ? ` (storageKey: ${videoLog.video.storageKey})` : "";
                 const note = completed
-                    ? `Người dùng đã xác nhận và hoàn tất lượt tạo ${label.toLowerCase()} này, kết quả đã được ghi vào lịch sử sáng tạo${image ? " và kết quả tạo đã được đính kèm làm ảnh tham chiếu" : ""}. Hãy tiếp tục thực hiện các bước tiếp theo trong kế hoạch; khi cần tạo tiếp hãy tạo trực tiếp thẻ chờ xác nhận mới.`
+                    ? `Người dùng đã xác nhận và hoàn tất lượt tạo ${label.toLowerCase()} này${videoKeyHint}, kết quả đã được ghi vào lịch sử sáng tạo${image ? " và kết quả tạo đã được đính kèm làm ảnh tham chiếu" : ""}. Hãy tiếp tục thực hiện các bước tiếp theo trong kế hoạch; khi cần tạo tiếp hãy tạo trực tiếp thẻ chờ xác nhận mới.`
                     : `Người dùng đã xác nhận lượt tạo ${label.toLowerCase()} này nhưng quá trình tạo bị lỗi${failureMessage ? `: ${failureMessage}` : ""}. Hãy giải thích nguyên nhân cho người dùng và đề xuất bước tiếp theo khả thi (điều chỉnh tham số, đổi mô hình hoặc thử lại); khi cần thử lại hãy tạo lại thẻ chờ xác nhận, không khẳng định đã tạo xong.`;
                 void agent.continueGeneration(agentThread.id, note, { references });
             }

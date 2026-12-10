@@ -106,7 +106,25 @@ Violating any of these rules is blocked at both UI and `model-runtime` (`muse-im
 
 ---
 
-## 6. Common Pitfalls
+## 6. Filmmaking Skills, SFX/BGM Library, HyperFrames (`hf_*`) & FFmpeg Movie Renderer
+
+Muse Studio ships with standalone `d:\muserouter\bin\ffmpeg.exe`, local **`hyperframes@0.10.29`** (`d:\muserouter\studio\hyperframes_runtime\`), **5 built-in filmmaking skills** in `d:\muserouter\studio\skills\`, and a starter royalty-free audio pack in `d:\muserouter\studio\assets\sfx\` & `bgm\` (`audio_manifest.json`):
+
+- **`skills_list`** (`GET /api/skills`): Lists available filmmaking skill folders (`phim-dien-anh`, `phim-hoat-hinh`, `tvc-san-pham`, `phim-ngan-tiktok`, `hyperframes-editor`, plus any user-added folders).
+- **`skill_read({ id })`** (`GET /api/skills/:id`): Reads the full Vietnamese director instructions from `studio\skills\<id>\SKILL.md`.
+- **`sfx_list`** (`GET /api/audio-library`): Lists all available `sfx` (9 starter MP3s) and `bgm` (4 loopable 20s MP3s) with Vietnamese descriptions & suggested uses.
+- **HyperFrames HTML/GSAP Post-Production (`hf_*`, preferred for rich animated titles/captions & frame-accurate editing)**:
+  - `hf_compose` (`POST /api/hyperframes/compose`): Generates a contract-valid HyperFrames project (`index.html` + local assets + Vietnamese `@font-face`), runs `check --json`, and optionally renders `.mp4` (`quality`: `"draft"|"looks"|"delivery"`).
+  - `hf_list_projects` (`GET /api/hyperframes/projects`): Lists HyperFrames projects in `projects/hyperframes/`.
+  - `hf_read_file` / `hf_write_file`: Read/edit `.html`/`.css`/`.js`/`.json` inside a HyperFrames project for frame-accurate tweaks.
+  - `hf_cli`: Run allowlisted HyperFrames CLI commands (`check`, `lint`, `timeline`, `info`, `compositions`, `snapshot`, `catalog`, `add`, `beats`, `normalize-audio`, `audio`, `docs`).
+  - `hf_preview`: Launch/reuse HyperFrames Studio live preview server and return `previewUrl`.
+  - `hf_render`: Render `.mp4` from an edited HyperFrames project (`quality`, optional `outputPath`), importing into `FsStorage` `media`.
+- **`movie_render`** (`POST /api/movie/render`): Direct FFmpeg fast movie renderer (`xfade` transitions, `.ass` Vietnamese captions/titles, looped `bgm`, timed `sfx`), great as a lightweight/quick fallback.
+
+---
+
+## 7. Common Pitfalls
 
 - **Invalid image size**: Never pass `4:3`, `1920x1080`, or `512x512`. Always use `9:16` (`1152x2016`), `16:9` (`1536x864`), or `1:1` (`1024x1024`).
 - **Video duration > 10s**: Always clamp `duration` to `1..10` (recommended: `5`, `8`, or `10`).

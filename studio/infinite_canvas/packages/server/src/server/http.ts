@@ -18,6 +18,24 @@ import { type ServerConfig } from "../config.js";
 import { logger } from "../utils/logger.js";
 import { createCanvasMcpServer } from "./mcp.js";
 import { exportMediaFile } from "./export-media.js";
+import { listSkills, mountSkills, readSkill } from "./skills.js";
+import { listAudioLibrary, mountAudioLibrary } from "./audio-library.js";
+import { mountMovieRender, renderMovie } from "./movie-render.js";
+import {
+    hfCliInputSchema,
+    hfCompose,
+    hfListProjects,
+    hfPreviewInputSchema,
+    hfReadFile,
+    hfReadFileInputSchema,
+    hfRenderInputSchema,
+    hfRenderProject,
+    hfRunCli,
+    hfStartPreview,
+    hfWriteFile,
+    hfWriteFileInputSchema,
+    mountHyperframes,
+} from "./hyperframes.js";
 import { canvasToolError } from "@infinite-canvas/shared/canvas/tools/errors";
 
 export function createCanvasHttpApp(config: ServerConfig, session: CanvasSession, options?: { storage: FsStorage; tasks?: ModelTasks; web?: RequestHandler; plugins?: PluginManager }) {
@@ -29,7 +47,7 @@ export function createCanvasHttpApp(config: ServerConfig, session: CanvasSession
         res.setHeader("X-Content-Type-Options", "nosniff");
         const origin = req.headers.origin;
         const sameOrigin = !origin || origin === `http://${req.headers.host}`;
-        const storageRequest = /^\/api\/(?:archive|storage|storage-inspection|assets|models|channels|network|workspace-config|plugins)(?:\/|$)/i.test(req.path);
+        const storageRequest = /^\/api\/(?:archive|storage|storage-inspection|assets|models|channels|network|workspace-config|plugins|skills|audio-library|movie|hyperframes)(?:\/|$)/i.test(req.path);
         if (storageRequest && !sameOrigin) return void res.sendStatus(403);
         res.setHeader("Vary", "Origin");
         res.setHeader("Access-Control-Allow-Headers", "content-type,x-canvas-client-id,x-canvas-project-id,mcp-protocol-version,mcp-session-id");
@@ -48,6 +66,10 @@ export function createCanvasHttpApp(config: ServerConfig, session: CanvasSession
     if (options?.plugins) mountPlugins(app, options.plugins);
     if (options) mountModels(app, options.storage, options.tasks ?? new ModelTasks(options.storage));
     if (options) mountWorkspaceConfig(app, options.storage);
+    mountSkills(app, options?.storage.directory);
+    mountAudioLibrary(app, options?.storage.directory);
+    mountMovieRender(app, options?.storage);
+    mountHyperframes(app, options?.storage);
     app.get("/health", (_req, res) => res.json(session.health()));
     app.get("/config", (_req, res) => res.json({ ok: true, protocolVersion: AGENT_PROTOCOL_VERSION, url: config.url, mcp: config.mcp }));
     app.post("/canvas/state", (req, res) => {
@@ -86,9 +108,56 @@ export function createCanvasHttpApp(config: ServerConfig, session: CanvasSession
         const server = createCanvasMcpServer(
             (name, input, clientId, requestedProjectId, signal) => session.callTool(name, input, targetClientId ?? clientId, projectId ?? requestedProjectId, signal ? AbortSignal.any([connection, signal]) : connection),
             signal => session.listPluginTools(targetClientId, projectId, AbortSignal.any([connection, signal])),
-            async (input) => {
-                if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
-                return exportMediaFile(options.storage, input);
+            {
+                exportMedia: async (input) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    return exportMediaFile(options.storage, input);
+                },
+                skillsList: () => listSkills(options?.storage.directory),
+                skillRead: async (input) => {
+                    const id = String((input as { id?: string })?.id ?? "");
+                    const skill = await readSkill(id, options?.storage.directory);
+                    if (!skill) throw new Error(`Skill '${id}' not found.`);
+                    return skill;
+                },
+                sfxList: () => listAudioLibrary(options?.storage.directory),
+                movieRender: async (input, signal) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    return renderMovie(options.storage, input, signal ? AbortSignal.any([connection, signal]) : connection);
+                },
+                hfCompose: async (input, signal) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    return hfCompose(options.storage, input, signal ? AbortSignal.any([connection, signal]) : connection);
+                },
+                hfListProjects: async () => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    return hfListProjects(options.storage);
+                },
+                hfReadFile: async (input) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    const { hfProjectId, path: relPath } = hfReadFileInputSchema.parse(input ?? {});
+                    return hfReadFile(options.storage, hfProjectId, relPath);
+                },
+                hfWriteFile: async (input) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    const { hfProjectId, path: relPath, content } = hfWriteFileInputSchema.parse(input ?? {});
+                    return hfWriteFile(options.storage, hfProjectId, relPath, content);
+                },
+                hfCli: async (input, signal) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    const { hfProjectId, args } = hfCliInputSchema.parse(input ?? {});
+                    return hfRunCli(options.storage, hfProjectId, args, signal ? AbortSignal.any([connection, signal]) : connection);
+                },
+                hfPreview: async (input) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    const { hfProjectId } = hfPreviewInputSchema.parse(input ?? {});
+                    return hfStartPreview(options.storage, hfProjectId);
+                },
+                hfRender: async (input, signal) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    const { hfProjectId, quality, outputPath } = hfRenderInputSchema.parse(input ?? {});
+                    return hfRenderProject(options.storage, hfProjectId, { quality, outputPath }, signal ? AbortSignal.any([connection, signal]) : connection);
+                },
             },
         );
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

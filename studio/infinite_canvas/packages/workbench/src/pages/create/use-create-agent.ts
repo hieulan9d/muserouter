@@ -8,6 +8,8 @@ import { hasToolCall, type ModelMessage } from "ai";
 import type { TextAgentResult } from "@workbench/services/api/text-agent";
 import type { ReferenceImage } from "@workbench/types/image";
 import { agentTitle, deleteAgentThread, readAgentThreads, saveAgentThread, type CreateAgentItem, type CreateAgentThread } from "@workbench/services/create/agent-logs";
+import type { MovieRenderResult, RenderedMovieMeta } from "@workbench/lib/agent/filmmaking-tools";
+import { useSkillStore } from "@workbench/stores/use-skill-store";
 import { createAgentSystemPrompt, createCreateAgentTools } from "./create-agent-tools";
 
 type SendOptions = { references: ReferenceImage[] };
@@ -34,9 +36,10 @@ function safeOutput(output: unknown) {
 /**
  * 创作页 Agent 会话：复用文本模型的工具循环，生成结果继续写入普通创作记录。
  */
-export function useCreateAgent({ config, openConfigDialog }: {
+export function useCreateAgent({ config, openConfigDialog, onMovieRendered }: {
     config: AiConfig;
     openConfigDialog: (shouldPromptContinue?: boolean) => void;
+    onMovieRendered?: (sessionId: string, result: MovieRenderResult, meta: RenderedMovieMeta) => Promise<Record<string, unknown> | void>;
 }) {
     const [threads, setThreads] = useState<CreateAgentThread[]>([]);
     const [ready, setReady] = useState(false);
@@ -118,13 +121,17 @@ export function useCreateAgent({ config, openConfigDialog }: {
             }
             const requestConfig = resolveModelRequestConfig(config, config.textModel);
             requestConfig.reasoningEffort = requestConfig.agentSettings?.reasoningEffort ?? config.reasoningEffort;
+            const skillPrompt = await useSkillStore.getState().getActiveSkillPrompt();
+            signal.throwIfAborted();
             const result = await runModelCall<TextAgentResult>({
                 capability: "text",
                 script: requestConfig.script,
                 config: requestConfig,
-                tools: createCreateAgentTools(),
+                tools: createCreateAgentTools({
+                    onMovieRendered: onMovieRendered ? (rendered, meta) => onMovieRendered(sessionId, rendered, meta) : undefined,
+                }),
                 stopWhen: hasToolCall("generate_image", "generate_video", "generate_audio"),
-                messages: [{ role: "system", content: createAgentSystemPrompt }, ...messages],
+                messages: [{ role: "system", content: `${createAgentSystemPrompt}${skillPrompt}` }, ...messages],
                 contextTokens: latest.contextTokens,
                 signal,
                 onAgentCompacting: (value) => setCompacting(value),
@@ -212,7 +219,7 @@ export function useCreateAgent({ config, openConfigDialog }: {
             setRunningSession(null);
             setCompacting(false);
         }
-    }, [commit, config, openConfigDialog]);
+    }, [commit, config, onMovieRendered, openConfigDialog]);
 
     // 用户确认生成后带着结果继续同一轮对话，让 Agent 接着执行规划里的下一步。
     const continueGeneration = useCallback((sessionId: string, note: string, options: SendOptions) => {

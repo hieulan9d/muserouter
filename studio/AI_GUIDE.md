@@ -88,6 +88,67 @@ Mục tiêu: Xuất thẳng file video `.mp4` hoặc ảnh `.png`/`.jpg`/`.webp`
    ```
    *(Cũng có thể gọi trực tiếp qua HTTP API: `POST http://127.0.0.1:18620/api/export-media` với cùng JSON body.)*
 
+### Recipe 6: Làm Phim Hoàn Chỉnh 5 Chặng với Skills, SFX/BGM & `movie_render`
+Mục tiêu: Tự động hóa trọn gói từ kịch bản → nhân vật nhất quán → keyframe → video từng cảnh → hậu kỳ ghép thành **Video Bộ Phim Hoàn Chỉnh (`.mp4`)** bằng FFmpeg (`d:\muserouter\bin\ffmpeg.exe`).
+
+1. **Chọn kỹ năng đạo diễn (`skills_list` + `skill_read`)**:
+   - Gọi `skills_list()` để xem danh sách kỹ năng trong `d:\muserouter\studio\skills\` (`phim-dien-anh`, `phim-hoat-hinh`, `tvc-san-pham`, `phim-ngan-tiktok`, và các skill do người dùng tự thêm).
+   - Gọi `skill_read({ id: "phim-dien-anh" })` để đọc quy trình đạo diễn 5 chặng chi tiết.
+2. **Tạo nhân vật gốc → Keyframe từng cảnh (có `referenceNodeIds`) → Video từng cảnh (`muse-video`, 5..10s)** và chờ hoàn tất qua `generation_get_status`.
+3. **Xem kho SFX & BGM (`sfx_list`)**:
+   - Gọi `sfx_list()` để lấy danh sách âm thanh từ `d:\muserouter\studio\assets\sfx\` và `bgm\` (kèm mô tả & gợi ý sử dụng tiếng Việt từ `audio_manifest.json`).
+4. **Dựng phim hoàn chỉnh (`movie_render`)**:
+   ```json
+   {
+     "title": "Đêm Mưa Sài Gòn 2099",
+     "aspectRatio": "16:9",
+     "clips": [
+       { "nodeId": "video-node-1", "transition": "fadeblack", "transitionDuration": 0.6, "caption": "Thành phố không bao giờ ngủ dưới cơn mưa neon..." },
+       { "nodeId": "video-node-2", "transition": "dissolve", "transitionDuration": 0.5, "caption": "Và cuộc hẹn định mệnh bắt đầu lúc nửa đêm." }
+     ],
+     "texts": [
+       { "text": "ĐÊM MƯA SÀI GÒN 2099", "start": 0.4, "end": 3.2, "position": "center", "style": "gold" }
+     ],
+     "bgm": { "file": "cinematic_epic.mp3", "volume": 0.25, "fadeOut": 1.8 },
+     "sfx": [
+       { "file": "rain_ambient.mp3", "at": 0.0, "volume": 0.45 },
+       { "file": "whoosh_cinematic.mp3", "at": 4.6, "volume": 0.85 },
+       { "file": "boom_impact.mp3", "at": 0.5, "volume": 0.8 }
+     ],
+     "outputPath": "D:\\exports\\dem_mua_2099.mp4"
+   }
+   ```
+   - Trả về `{ ok: true, storageKey, url, durationSec, width, height, bytes, title, outputPath }`.
+   - Khi khách muốn đổi nhạc nền, sửa phụ đề hay đổi chuyển cảnh, chỉ cần gọi lại `movie_render` với các clip sẵn có!
+
+### Recipe 7: Dựng & Edit Phim Chính Xác Từng Khung Hình bằng HyperFrames (`hf_*`)
+Mục tiêu: Sử dụng `hyperframes@0.10.29` cục bộ (`d:\muserouter\studio\hyperframes_runtime\`) để dựng phim HTML/GSAP với chữ động chuyên nghiệp, xem live preview và chỉnh sửa chính xác từng khung hình.
+
+1. **Dựng dự án ban đầu (`hf_compose`)**:
+   ```json
+   {
+     "title": "Đêm Mưa Sài Gòn 2099",
+     "aspectRatio": "16:9",
+     "clips": [
+       { "nodeId": "video-node-1", "transition": "fade", "caption": "Thành phố không bao giờ ngủ..." },
+       { "nodeId": "video-node-2", "transition": "zoom", "caption": "Cuộc hẹn định mệnh lúc nửa đêm." }
+     ],
+     "texts": [
+       { "text": "ĐÊM MƯA SÀI GÒN 2099", "start": 0.4, "duration": 2.8, "position": "center", "animation": "blur-in" }
+     ],
+     "bgm": { "file": "cinematic_epic.mp3", "volume": 0.25, "fadeIn": 0.5, "fadeOut": 1.8 },
+     "sfx": [{ "file": "whoosh_cinematic.mp3", "at": 4.7, "volume": 0.85 }],
+     "autoRender": true,
+     "quality": "looks"
+   }
+   ```
+2. **Chỉnh sửa chi tiết từng khung hình**:
+   - Đọc mã nguồn: `hf_read_file({ hfProjectId, path: "index.html" })`
+   - Sửa HTML/CSS/GSAP: `hf_write_file({ hfProjectId, path: "index.html", content: "..." })`
+   - Kiểm tra timeline & 0 lỗi: `hf_cli({ hfProjectId, args: ["timeline"] })` và `hf_cli({ hfProjectId, args: ["check", "--json"] })`
+   - Mở **HyperFrames Studio live preview**: `hf_preview({ hfProjectId })` → gửi `previewUrl` cho khách xem trực tiếp.
+   - Xuất bản cuối sắc nét: `hf_render({ hfProjectId, quality: "delivery", outputPath: "D:\\exports\\final.mp4" })`.
+
 ---
 
 ## 3. Xử lý Lỗi & Khắc phục Sự cố (Troubleshooting)

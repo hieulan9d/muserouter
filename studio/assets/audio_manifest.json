@@ -1,0 +1,71 @@
+{
+  "sfx": {
+    "whoosh_fast.mp3": {
+      "description": "Tiếng vút chuyển cảnh nhanh, gọn (~0.6s)",
+      "category": "transition",
+      "suggestedUse": "Chèn đúng giây cắt cảnh nhanh, chuyển góc máy TVC hoặc TikTok/Reels"
+    },
+    "whoosh_cinematic.mp3": {
+      "description": "Tiếng vút chuyển cảnh điện ảnh trầm ấm (~1.0s)",
+      "category": "transition",
+      "suggestedUse": "Chuyển hồi hoặc chuyển cảnh mượt trong phim điện ảnh 16:9 / hoạt hình"
+    },
+    "boom_impact.mp3": {
+      "description": "Tiếng va chạm / điểm nhấn trầm kịch tính (~1.5s)",
+      "category": "impact",
+      "suggestedUse": "Điểm nhấn xuất hiện tiêu đề lớn, cú twist, hoặc khoảnh khắc cao trào"
+    },
+    "riser_tension.mp3": {
+      "description": "Âm thanh dồn dập tăng kịch tính trước cao trào (~2.5s)",
+      "category": "tension",
+      "suggestedUse": "Đặt trước cảnh cao trào hoặc ngay trước khi hiện sản phẩm / tiêu đề chính"
+    },
+    "pop_text.mp3": {
+      "description": "Tiếng pop nhẹ tinh tế khi hiện chữ / tiêu đề (~0.25s)",
+      "category": "ui",
+      "suggestedUse": "Chèn đúng lúc chữ nổi, giá bán, call-to-action hoặc nhãn thông tin xuất hiện"
+    },
+    "camera_shutter.mp3": {
+      "description": "Tiếng màn trập máy ảnh sắc nét (~0.4s)",
+      "category": "effect",
+      "suggestedUse": "Khoảnh khắc chụp cận cảnh sản phẩm, đóng băng khung hình hoặc flash chuyển cảnh"
+    },
+    "rain_ambient.mp3": {
+      "description": "Tiếng mưa rơi êm dịu, tự nhiên (~8.0s)",
+      "category": "ambience",
+      "suggestedUse": "Nền không gian cho cảnh đêm mưa, tâm trạng sâu lắng hoặc phố cyberpunk"
+    },
+    "thunder_roll.mp3": {
+      "description": "Tiếng sấm rền vang xa (~3.5s)",
+      "category": "ambience",
+      "suggestedUse": "Tạo không khí bão tố, bí ẩn hoặc cảnh mở màn kịch tính"
+    },
+    "wind_breeze.mp3": {
+      "description": "Tiếng gió thổi tự nhiên nhẹ nhàng (~6.0s)",
+      "category": "ambience",
+      "suggestedUse": "Nền không gian ngoài trời, đồi núi, sân thượng hoặc cảnh thiên nhiên rộng"
+    }
+  },
+  "bgm": {
+    "cinematic_epic.mp3": {
+      "description": "Nhạc nền điện ảnh trầm hùng, giàu cảm xúc (~20s loopable)",
+      "category": "cinematic",
+      "suggestedUse": "Phim điện ảnh 16:9, trailer, hành trình anh hùng, cảnh quay hoành tráng"
+    },
+    "gentle_piano.mp3": {
+      "description": "Nhạc nền piano êm dịu, sâu lắng, giàu tình cảm (~20s loopable)",
+      "category": "emotional",
+      "suggestedUse": "Phim tâm lý, hoạt hình cảm động, câu chuyện thương hiệu ấm áp"
+    },
+    "upbeat_modern.mp3": {
+      "description": "Nhạc nền hiện đại, tươi sáng, nhịp điệu sôi động (~20s loopable)",
+      "category": "commercial",
+      "suggestedUse": "TVC quảng cáo sản phẩm, phim ngắn TikTok / Reels năng động, review"
+    },
+    "mystery_suspense.mp3": {
+      "description": "Nhạc nền bí ẩn, hồi hộp, không gian trầm tối (~20s loopable)",
+      "category": "suspense",
+      "suggestedUse": "Phim trinh thám, khoa học viễn tưởng, cốt truyện kịch tính, plot twist"
+    }
+  }
+}

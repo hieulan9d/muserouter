@@ -20,6 +20,7 @@ import { holdChatDraft, useAgentChatStore, type ChatSubmission } from "@workbenc
 import { createChatSubmission, sendAgentMessage } from "@workbench/services/api/agent-chat";
 import { AgentChatSettings } from "./agent-chat-settings";
 import { AgentChatImages } from "./agent-chat-images";
+import { SkillSelector } from "./skill-selector";
 import { useAgentImages } from "./use-agent-images";
 import "./agent-chat.css";
 
@@ -32,6 +33,9 @@ const toolLabels: Record<string, string> = {
     canvas_create_text_nodes: "Tạo văn bản", canvas_create_generation_flow: "Tạo luồng sinh nội dung",
     generation_get_status: "Xem tiến độ tạo", prompts_search: "Tìm kiếm prompt", assets_list: "Xem tài sản", assets_add: "Thêm tài sản",
     canvas_list_references: "Xem ảnh tham chiếu", canvas_insert_media: "Chèn tài nguyên", canvas_view_image: "Xem ảnh",
+    skills_list: "Xem danh sách Skill", skill_read: "Đọc hướng dẫn Skill", sfx_list: "Xem kho SFX / Nhạc nền", movie_render: "Dựng & xuất phim hoàn chỉnh",
+    hf_compose: "Dựng phim HyperFrames", hf_list_projects: "Danh sách dự án HyperFrames", hf_read_file: "Đọc file HyperFrames",
+    hf_write_file: "Sửa file HyperFrames", hf_cli: "Chạy lệnh HyperFrames", hf_preview: "Mở HyperFrames Studio", hf_render: "Render phim HyperFrames",
 };
 
 export function AgentChat() {
@@ -173,6 +177,7 @@ export function AgentChat() {
                         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(event) => { void addImages(Array.from(event.target.files!)); event.target.value = ""; }} />
                         <Button type="button" variant="ghost" size="icon-sm" className="agent-panel-action" aria-label="Thêm ảnh tham chiếu" title="Thêm ảnh tham chiếu, cũng có thể dán hoặc kéo thả" disabled={busy || threadLocked || adding || !ready || storageError} onClick={() => fileRef.current?.click()}><ImagePlus className="size-4" /></Button>
                         <AgentChatSettings />
+                        <SkillSelector compact />
                         <div className="min-w-0 flex-1"><ModelPicker config={config} capability="text" value={config.textModel} onChange={(model) => updateConfig("textModel", model)} className="!min-w-0 !border-0 !px-1 !shadow-none" /></div>
                         <Button key={actionKey} type="button" variant="ghost" size="icon-sm" className="agent-panel-action" aria-label={saving ? "Hủy gửi" : localRun ? "Dừng phản hồi" : saveError && pending.current ? "Thử gửi lại" : "Gửi tin nhắn"} disabled={!localRun && (busy || (!prompt && !images.length) || adding || !ready || threadLocked)} onClick={localRun ? () => {
                             const history = useAgentChatStore.getState();

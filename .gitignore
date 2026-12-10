@@ -25,6 +25,7 @@ bin/ffmpeg.exe
 node_modules/
 studio/infinite_canvas/node_modules/
 studio/infinite_canvas/**/dist/
+studio/hyperframes_runtime/node_modules/
 studio/projects/
 studio/studio_settings.json
 studio/projects_registry.json

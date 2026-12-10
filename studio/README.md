@@ -92,6 +92,29 @@ AI Agent có thể gọi trực tiếp MCP tool **`export_media`** (hoặc `POST
 - Tham số: `outputPath` (bắt buộc — đường dẫn file hoặc thư mục, tự tạo thư mục cha và tự nối đuôi file theo `mimeType`), `nodeId` hoặc `key` (ít nhất một trong hai), tùy chọn `collection` (`"auto" | "media" | "images"`), `projectId`, `overwrite` (mặc định `true`).
 - Ví dụ: `export_media({ nodeId: "video-1", outputPath: "D:\\exports\\scene1.mp4" })` → trả về `{ ok: true, outputPath, bytes, mimeType, collection, key, nodeId }`.
 
+### Đạo diễn Phim AI, Kho SFX/BGM & Ghép Phim FFmpeg (`skills_list`, `skill_read`, `sfx_list`, `movie_render`)
+Muse Studio tích hợp sẵn bộ công cụ làm phim 5 chặng khép kín (từ kịch bản → nhân vật → keyframe → video từng cảnh → hậu kỳ ghép phim `.mp4` hoàn chỉnh) dùng `d:\muserouter\bin\ffmpeg.exe`:
+- **Thư mục Kỹ năng Làm phim (`d:\muserouter\studio\skills\<skill-id>\SKILL.md`)** — tự quét động không cần khởi động lại:
+  - `phim-dien-anh` (`🎬 Đạo diễn Phim Điện Ảnh 16:9`)
+  - `phim-hoat-hinh` (`✨ Phim Hoạt Hình 3D & Anime`)
+  - `tvc-san-pham` (`🛍️ TVC Quảng Cáo Sản Phẩm`)
+  - `phim-ngan-tiktok` (`📱 Phim Ngắn Dọc TikTok / Reels 9:16`)
+  - *(Bạn có thể thả thêm thư mục mới chứa `SKILL.md` vào `studio\skills\` bất cứ lúc nào.)*
+- **Kho Âm thanh SFX & Nhạc nền BGM (`d:\muserouter\studio\assets\sfx\` & `bgm\`)**:
+  - Có sẵn 9 file SFX (`whoosh_fast`, `whoosh_cinematic`, `boom_impact`, `riser_tension`, `pop_text`, `camera_shutter`, `rain_ambient`, `thunder_roll`, `wind_breeze`) và 4 bản BGM loopable ~20s (`cinematic_epic`, `gentle_piano`, `upbeat_modern`, `mystery_suspense`) mô tả trong `audio_manifest.json`. Người dùng có thể thả thêm file `.mp3`/`.wav` vào hai thư mục này để dùng ngay.
+- **4 MCP Tools & API hậu kỳ FFmpeg & Kỹ năng**:
+  - `skills_list` (`GET /api/skills`): liệt kê toàn bộ kỹ năng làm phim (gồm 5 skill tích hợp sẵn: `phim-dien-anh`, `phim-hoat-hinh`, `tvc-san-pham`, `phim-ngan-tiktok`, `hyperframes-editor`).
+  - `skill_read` (`GET /api/skills/:id`): đọc toàn văn hướng dẫn đạo diễn của 1 skill.
+  - `sfx_list` (`GET /api/audio-library`): liệt kê toàn bộ file SFX & BGM kèm mô tả gợi ý dùng.
+  - `movie_render` (`POST /api/movie/render`): ghép nhanh nhiều clip video kèm chuyển cảnh, phụ đề tiếng Việt & tiêu đề (`.ass`), trộn nhạc nền `bgm` + hiệu ứng `sfx` bằng FFmpeg.
+- **HyperFrames Engine cục bộ (`d:\muserouter\studio\hyperframes_runtime\`, `hyperframes@0.10.29`) — 7 MCP Tools & API (`hf_*`)**:
+  - `hf_compose` (`POST /api/hyperframes/compose`): dựng dự án HyperFrames HTML/GSAP hoàn chỉnh từ `clips`, `texts` (chữ/tiêu đề động), `bgm`, `sfx`, chạy `check --json` và tự động render `.mp4` (`draft` / `looks` / `delivery`).
+  - `hf_list_projects` (`GET /api/hyperframes/projects`): liệt kê các dự án HyperFrames đã tạo.
+  - `hf_read_file` / `hf_write_file` (`GET`/`POST /api/hyperframes/projects/:hfProjectId/file`): đọc & chỉnh sửa trực tiếp `index.html`/`.css`/`.js`/`.json` chính xác từng khung hình.
+  - `hf_cli` (`POST /api/hyperframes/projects/:hfProjectId/cli`): chạy các lệnh `check`, `lint`, `timeline`, `info`, `snapshot`, `beats`, `normalize-audio`…
+  - `hf_preview` (`POST /api/hyperframes/projects/:hfProjectId/preview`): khởi chạy **HyperFrames Studio live preview** trên trình duyệt.
+  - `hf_render` (`POST /api/hyperframes/projects/:hfProjectId/render`): render lại `.mp4` sau khi chỉnh sửa (hỗ trợ `outputPath`).
+
 > **Lưu ý:** Đảm bảo `muserouter` (`start_all.bat`, cổng `18610`) và Muse Studio (`musestudio.exe` / `start_studio.bat`, cổng `18620`) đang chạy trước khi AI Agent tạo ảnh/video.
 
 *(Ngoài ra, repo vẫn giữ sẵn Python MCP bridge `d:\muserouter\studio\mcp_server.py` đi kèm FastAPI backend `python -m studio.run_studio` nếu cần chạy quy trình Python thuần/headless.)*

@@ -21,6 +21,17 @@ const toolLabels: Record<string, string> = {
     search_prompts: "Tìm kiếm prompt",
     add_asset: "Lưu vào tài sản",
     update_plan: "Lập kế hoạch tác vụ",
+    skills_list: "Xem danh sách Skill",
+    skill_read: "Đọc hướng dẫn Skill",
+    sfx_list: "Xem kho SFX / Nhạc nền",
+    movie_render: "Dựng & xuất phim hoàn chỉnh",
+    hf_compose: "Dựng phim HyperFrames",
+    hf_list_projects: "Danh sách dự án HyperFrames",
+    hf_read_file: "Đọc file HyperFrames",
+    hf_write_file: "Sửa file HyperFrames",
+    hf_cli: "Chạy lệnh HyperFrames",
+    hf_preview: "Mở HyperFrames Studio",
+    hf_render: "Render phim HyperFrames",
 };
 
 const numberFormat = new Intl.NumberFormat("zh-CN");

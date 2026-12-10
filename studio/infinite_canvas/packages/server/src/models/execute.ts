@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
+import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import { executeModel as runModel, type SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
 import type { ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { uploadPublicMedia } from "@infinite-canvas/model-runtime/object-storage";
@@ -13,15 +14,27 @@ import { findChannelGroup } from "./channels.js";
 export type RemoteVideo = { upstreamId: string; channelFingerprint: string; call: LocalModelRequest["call"] };
 type TaskOptions = { taskId?: string; remote?: RemoteVideo; onUpstream?: (entry: ModelCallUpstream) => void };
 
+const builtinScriptsById = new Map(builtinCallScripts.map((item) => [item.id, item]));
+
+export function refreshBuiltinCall<T extends LocalModelRequest["call"]>(call: T): T {
+    const builtin = call.scriptId ? builtinScriptsById.get(call.scriptId) : undefined;
+    if (builtin?.source && call.script !== builtin.source) {
+        return { ...call, script: builtin.source };
+    }
+    return call;
+}
+
 export async function executeModel(storage: FsStorage, request: LocalModelRequest, signal: AbortSignal, onText: (text: string) => void, { taskId, remote, onUpstream }: TaskOptions = {}): Promise<ModelAsset | ModelAsset[] | string | RemoteVideo | { pending: true }> {
-    if (remote && (!taskId || !remote.channelFingerprint)) throw new ModelExecutionError("MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED");
-    const { channel, group } = await findChannelGroup(storage, request.call.groupId);
-    if (remote && remote.channelFingerprint !== await modelConnectionFingerprint(taskId!, channel, group)) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
-    const model = group.models.find((item) => item.name === request.call.model);
+    const freshCall = refreshBuiltinCall(request.call);
+    const freshRemote = remote ? { ...remote, call: refreshBuiltinCall(remote.call) } : undefined;
+    if (freshRemote && (!taskId || !freshRemote.channelFingerprint)) throw new ModelExecutionError("MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED");
+    const { channel, group } = await findChannelGroup(storage, freshCall.groupId);
+    if (freshRemote && freshRemote.channelFingerprint !== await modelConnectionFingerprint(taskId!, channel, group)) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
+    const model = group.models.find((item) => item.name === freshCall.model);
     if (!model || !group.apiKey || !channel.baseUrl) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
     const capability = request.action === "video-query" ? "video" : request.action;
-    if (model.capability !== capability || request.action !== "video-query" && model.scriptId !== request.call.scriptId) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
-    const config = { ...request.call, baseUrl: channel.baseUrl, apiKey: group.apiKey, agentSettings: model.agentSettings };
+    if (model.capability !== capability || request.action !== "video-query" && model.scriptId !== freshCall.scriptId) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+    const config = { ...freshCall, baseUrl: channel.baseUrl, apiKey: group.apiKey, agentSettings: model.agentSettings };
     const workspace = await storage.read<WorkspaceConfig>("privateConfig", "workspace");
     const savedScripts = await storage.read<{ state: SavedCallScripts }>("scripts", "state");
     const toBlob = async (source: string | Blob) => {
@@ -80,8 +93,8 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
     // 文本只记录摘要，图片、音频与视频记录实际发给模型服务的请求。
     const run = { config, scripts, signal, onDelta: onText, onUpstream: request.action === "text" ? undefined : onUpstream };
     if (request.action === "video-query") {
-        if (!remote) throw new ModelExecutionError("MODEL_TASK_MISSING");
-        const state = await runModel({ ...run, action: "video-query", call: remote.call, taskId: remote.upstreamId }, host);
+        if (!freshRemote) throw new ModelExecutionError("MODEL_TASK_MISSING");
+        const state = await runModel({ ...run, action: "video-query", call: freshRemote.call, taskId: freshRemote.upstreamId }, host);
         if (state.status === "pending") return { pending: true } as const;
         if (state.status === "failed") throw new ModelExecutionError("MODEL_TASK_FAILED", state.message);
         const [file] = await saveMedia([state.result.blob || state.result.url!], "media", "video");
@@ -95,7 +108,7 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
             content: typeof message.content === "string" ? message.content : await Promise.all(message.content.map(async (part) => part.type === "text" ? part : { type: "image_url", image_url: { url: "collection" in part.image_url ? await toDataUrl(sourceUrl(part.image_url)) : sourceUrl(part.image_url) } })),
         }))),
     });
-    const generation = { ...run, call: request.call, prompt: request.prompt, options: request.options, inputs };
+    const generation = { ...run, call: freshCall, prompt: request.prompt, options: request.options, inputs };
     if (request.action === "image") return saveMedia(await runModel({ ...generation, action: "image" }, host), "images", "image");
     if (request.action === "text") return runModel({ ...generation, action: "text" }, host);
     if (request.action === "audio") {
@@ -103,7 +116,7 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
         return file;
     }
     const video = await runModel({ ...generation, action: "video" }, host);
-    if ("id" in video) return { upstreamId: video.id, channelFingerprint: await modelConnectionFingerprint(taskId!, channel, group), call: request.call } satisfies RemoteVideo;
+    if ("id" in video) return { upstreamId: video.id, channelFingerprint: await modelConnectionFingerprint(taskId!, channel, group), call: freshCall } satisfies RemoteVideo;
     const [file] = await saveMedia([video.result.blob || video.result.url!], "media", "video");
     return file;
 }

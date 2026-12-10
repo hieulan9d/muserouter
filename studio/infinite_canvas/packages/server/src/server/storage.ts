@@ -83,6 +83,11 @@ export function mountStorage(app: Express, storage: FsStorage) {
     app.get("/api/storage/:collection", async (req, res) => {
         res.json(await storage.list(req.params.collection));
     });
+    app.get("/api/storage/media/:key", async (req, res) => {
+        const asset = await storage.openAsset("media", req.params.key);
+        if (!asset) return void res.sendStatus(404);
+        await sendAsset(res, asset);
+    });
     app.get("/api/storage/:collection/:key", async (req, res) => {
         res.json(await storage.read(req.params.collection, req.params.key));
     });
