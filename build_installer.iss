@@ -1,7 +1,7 @@
 ; Inno Setup 6 Script for MuseRouter + Muse Studio
 #define MyAppName "MuseRouter"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.2"
+  #define MyAppVersion "0.6.3"
 #endif
 #define MyAppPublisher "HTMedia"
 #define MyAppURL "https://htmediakey.click"

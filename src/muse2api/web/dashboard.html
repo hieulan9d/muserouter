@@ -248,8 +248,10 @@ tr.builtin td:first-child b { font-family: var(--mono); font-size: 12.5px; }
 .quota-bar .qmeta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cookie-exp { margin: 0 14px 8px 16px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .bulk-import { margin-top: 18px; }
-.bulk-import textarea { width: 100%; min-height: 84px; font-size: 12px; resize: vertical; }
+.bulk-import textarea { width: 100%; min-height: 92px; font-size: 12px; font-family: var(--mono); resize: vertical; }
 .bulk-import .result { margin-top: 8px; font-size: 12.5px; white-space: pre-wrap; font-family: var(--mono); }
+.px-drop { border: 1.5px dashed var(--border-strong); border-radius: 10px; padding: 12px 14px; background: var(--panel-2); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; cursor: pointer; transition: border-color .15s, background .15s; margin-bottom: 10px; }
+.px-drop:hover, .px-drop.dragover { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 40%, var(--panel-2)); }
 .switch { position: relative; width: 34px; height: 20px; flex: none; margin-top: 1px; }
 .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
 .switch span { position: absolute; inset: 0; background: var(--border-strong); border-radius: 10px; cursor: pointer; transition: background .15s; }
@@ -778,29 +780,44 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           </div>
         </div>
         <div class="panel"><div class="list" id="px-list"></div></div>
-        <form class="panel pad block" id="px-one" autocomplete="off" method="post">
-          <h2 style="margin-top:0">Thêm proxy mới</h2>
-          <div class="fields">
-            <label class="f">Loại proxy<select name="scheme"><option value="http">HTTP</option><option value="socks5">SOCKS5</option><option value="https">HTTPS</option></select></label>
-            <label class="f">IP / Host<input type="text" name="host" required spellcheck="false" placeholder="203.0.113.10"></label>
-            <label class="f">Port<input type="text" name="port" required inputmode="numeric" placeholder="40628"></label>
-            <label class="f">Username (tùy chọn)<input type="text" name="username" spellcheck="false"></label>
-            <label class="f">Password (tùy chọn)<input type="password" name="password" autocomplete="new-password"></label>
-            <label class="f">Tên gợi nhớ (tùy chọn)<input type="text" name="name" placeholder="US-01"></label>
+        <form class="bulk-import panel pad block" id="px-add" autocomplete="off">
+          <h2 style="margin-top:0">⚡ Thêm nhanh nhiều Proxy (File .txt / Dán danh sách)</h2>
+          <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Hỗ trợ trực tiếp file tải từ Webshare (<span class="mono">ip:port:user:pass</span>) hoặc <span class="mono">socks5://user:pass@host:port</span>, <span class="mono">http://host:port</span>, <span class="mono">Tên | host:port</span>.</p>
+          <div class="px-drop" id="px-file-drop" role="button" tabindex="0">
+            <input type="file" id="px-file-input" accept=".txt,.csv,text/plain" hidden>
+            <button class="btn" type="button" id="px-file-pick">📂 Chọn file .txt</button>
+            <span id="px-file-label" style="font-size:13px;color:var(--muted)">Kéo thả file Webshare (.txt) vào đây hoặc dán danh sách bên dưới</span>
           </div>
-          <div class="row block"><button class="btn primary" type="submit">+ Lưu proxy</button><button class="btn" type="button" id="px-one-test">Test kết nối</button><span id="px-one-result" class="result" role="status" hidden></span></div>
-        </form>
-        <details class="block"><summary style="cursor:pointer;font-weight:600;padding:6px 2px">Hoặc dán nhanh nhiều dòng proxy</summary>
-        <form class="bulk-import panel pad" id="px-add" autocomplete="off">
-                    <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Mỗi dòng một proxy: <span class="mono">socks5://user:pass@host:port</span>, <span class="mono">http://host:port</span>, <span class="mono">host:port:user:pass</span> (HTTP). Muốn đặt tên: <span class="mono">US-01 | host:port</span>.</p>
-          <textarea id="px-text" spellcheck="false" aria-label="Danh sách proxy" placeholder="US-01 | socks5://user:pass@host:1080&#10;host:8080:user:pass"></textarea>
-          <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
-            <button class="btn primary" type="submit">Thêm vào kho</button>
+          <div class="fields" style="margin-bottom:10px">
+            <label class="f">Loại mặc định<select id="px-bulk-scheme"><option value="http" selected>HTTP (Webshare mặc định)</option><option value="socks5">SOCKS5</option><option value="https">HTTPS</option></select></label>
+            <label class="f">Tiền tố tên (tùy chọn)<input type="text" id="px-bulk-prefix" placeholder="VD: Webshare"></label>
+          </div>
+          <textarea id="px-text" rows="5" spellcheck="false" aria-label="Danh sách proxy" placeholder="198.23.243.226:6361:user:pass&#10;US-01 | socks5://user:pass@host:1080"></textarea>
+          <div style="display:flex;flex-wrap:wrap;gap:10px 18px;margin-top:10px;font-size:12.5px">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="px-bulk-test" checked> Tự động Test &amp; lọc bỏ proxy chết sau khi thêm</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="px-bulk-assign" checked> Tự động chia đều cho toàn bộ tài khoản</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="px-bulk-replace"> Thay thế toàn bộ proxy cũ (chỉ xóa cũ khi có proxy mới sống)</label>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap">
+            <button class="btn primary" type="submit">⚡ Thêm &amp; Kích hoạt nhanh</button>
             <span id="px-result" class="result" role="status" hidden></span>
           </div>
         </form>
+        <details class="block">
+          <summary style="cursor:pointer;font-weight:600;padding:6px 2px">Thêm lẻ 1 proxy thủ công</summary>
+          <form class="panel pad" id="px-one" autocomplete="off" method="post" style="margin-top:8px">
+            <div class="fields">
+              <label class="f">Loại proxy<select name="scheme"><option value="http">HTTP</option><option value="socks5">SOCKS5</option><option value="https">HTTPS</option></select></label>
+              <label class="f">IP / Host<input type="text" name="host" required spellcheck="false" placeholder="203.0.113.10"></label>
+              <label class="f">Port<input type="text" name="port" required inputmode="numeric" placeholder="40628"></label>
+              <label class="f">Username (tùy chọn)<input type="text" name="username" spellcheck="false"></label>
+              <label class="f">Password (tùy chọn)<input type="password" name="password" autocomplete="new-password"></label>
+              <label class="f">Tên gợi nhớ (tùy chọn)<input type="text" name="name" placeholder="US-01"></label>
+            </div>
+            <div class="row block"><button class="btn primary" type="submit">+ Lưu proxy</button><button class="btn" type="button" id="px-one-test">Test kết nối</button><span id="px-one-result" class="result" role="status" hidden></span></div>
+          </form>
         </details>
-        <details class="block" open>
+        <details class="block">
           <summary style="cursor:pointer;font-weight:600;padding:6px 2px">Hướng dẫn lấy &amp; cài nhanh Proxy SOCKS5 từ NordVPN (Miễn phí theo gói NordVPN)</summary>
           <form class="panel pad" id="px-nord" autocomplete="off" style="margin-top:8px">
             <ol style="margin:0 0 12px 18px;padding:0;font-size:13px;line-height:1.65;color:var(--muted)">
@@ -1268,26 +1285,177 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       await loadProxiesPage();
     } finally { btn.disabled = false; btn.textContent = "Test tất cả"; }
   }));
+  function extractProxyHostPort(url) {
+    const raw = String(url || "").trim().replace(/^[a-z0-9+.-]+:\/\//i, "").replace(/\/+$/, "");
+    const at = raw.lastIndexOf("@");
+    const addr = at >= 0 ? raw.slice(at + 1) : raw;
+    if (addr.includes(":")) return addr;
+    return "";
+  }
+  function normalizeBulkProxyLines(rawText, defaultScheme, prefix, existingProxies) {
+    const seen = new Set(
+      (existingProxies || []).map((p) => extractProxyHostPort(p.url).toLowerCase()).filter(Boolean)
+    );
+    const out = [];
+    const origLines = [];
+    let skippedDup = 0;
+    let idx = 0;
+    for (const rawLine of rawText.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      let label = "";
+      let addr = trimmed;
+      const bar = trimmed.lastIndexOf(" | ");
+      if (bar >= 0) {
+        label = trimmed.slice(0, bar).trim();
+        addr = trimmed.slice(bar + 3).trim();
+      }
+      let formatted = addr;
+      if (!addr.includes("://")) {
+        const parts = addr.split(":");
+        if (parts.length === 2 || parts.length >= 4) {
+          const host = parts[0].trim();
+          const port = parts[1].trim();
+          const user = parts.length >= 4 ? parts[2] : "";
+          const pass = parts.length >= 4 ? parts.slice(3).join(":") : "";
+          const auth = (user || pass) ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@` : "";
+          formatted = `${defaultScheme}://${auth}${host}:${port}`;
+        }
+      }
+      const hp = extractProxyHostPort(formatted).toLowerCase();
+      if (hp && seen.has(hp)) {
+        skippedDup += 1;
+        continue;
+      }
+      if (hp) seen.add(hp);
+      idx += 1;
+      const finalLabel = label || (prefix ? `${prefix} #${idx}` : "");
+      out.push(finalLabel ? `${finalLabel} | ${formatted}` : formatted);
+      origLines.push(trimmed);
+    }
+    return {lines: out, origLines, skippedDup};
+  }
+  async function loadBulkProxyFile(file) {
+    if (!file) return;
+    const text = (await file.text()).trim();
+    if (!text) return toast("File không có dữ liệu proxy");
+    $("#px-text").value = text;
+    if (!$("#px-bulk-prefix").value.trim()) {
+      const cleaned = file.name.replace(/\.[^.]+$/, "").replace(/\s*\d+\s*proxies?$/i, "").trim();
+      if (cleaned) $("#px-bulk-prefix").value = cleaned.slice(0, 40);
+    }
+    const lineCount = text.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#")).length;
+    $("#px-file-label").textContent = `Đã nạp: ${file.name} (${lineCount} dòng)`;
+    toast(`Đã nạp ${lineCount} dòng từ ${file.name}`);
+  }
+  $("#px-file-pick").addEventListener("click", (e) => {
+    e.stopPropagation();
+    $("#px-file-input").click();
+  });
+  $("#px-file-drop").addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    $("#px-file-input").click();
+  });
+  $("#px-file-drop").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("#px-file-input").click(); }
+  });
+  $("#px-file-drop").addEventListener("dragover", (e) => {
+    e.preventDefault();
+    $("#px-file-drop").classList.add("dragover");
+  });
+  $("#px-file-drop").addEventListener("dragleave", () => $("#px-file-drop").classList.remove("dragover"));
+  $("#px-file-drop").addEventListener("drop", (e) => {
+    e.preventDefault();
+    $("#px-file-drop").classList.remove("dragover");
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) guarded(() => loadBulkProxyFile(file));
+  });
+  $("#px-file-input").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) guarded(() => loadBulkProxyFile(file));
+    e.target.value = "";
+  });
   $("#px-add").addEventListener("submit", (e) => {
     e.preventDefault();
-    const text = $("#px-text").value.trim();
-    if (!text) return;
+    const rawText = $("#px-text").value.trim();
+    if (!rawText) return;
     const btn = e.currentTarget.querySelector("[type=submit]");
+    const origBtnText = btn.textContent;
     const result = $("#px-result");
+    const defaultScheme = $("#px-bulk-scheme").value || "http";
+    const prefix = $("#px-bulk-prefix").value.trim();
+    const autoTest = $("#px-bulk-test").checked;
+    const autoAssign = $("#px-bulk-assign").checked;
+    const replaceOld = $("#px-bulk-replace").checked;
+    const oldProxyIds = state.proxies.map((p) => p.id);
+    const {lines, origLines, skippedDup} = normalizeBulkProxyLines(
+      rawText, defaultScheme, prefix, replaceOld ? [] : state.proxies
+    );
+    if (!lines.length) {
+      result.textContent = skippedDup ? `Tất cả ${skippedDup} proxy đã tồn tại trong kho.` : "Không có dòng proxy hợp lệ.";
+      result.style.color = "var(--warn)";
+      result.hidden = false;
+      return;
+    }
     btn.disabled = true;
+    btn.textContent = `Đang thêm ${lines.length} proxy…`;
     guarded(async () => {
       try {
-        const res = await api("/admin/proxies", {method: "POST", body: {text}});
+        const res = await api("/admin/proxies", {method: "POST", body: {text: lines.join("\n")}});
         const bad = res.errors || [];
-        result.textContent = `Đã thêm ${res.data.length} proxy`
-          + (bad.length ? `. Lỗi: ${bad.map((x) => `dòng ${x.line} (${x.error})`).join("; ")}` : "");
-        result.style.color = bad.length ? "var(--warn)" : "var(--ok)";
+        const added = res.data || [];
+        let aliveIds = added.map((p) => p.id);
+        let deadCount = 0;
+        if (autoTest && added.length) {
+          aliveIds = [];
+          for (const [i, p] of added.entries()) {
+            if (i > 0) await new Promise((r) => setTimeout(r, String(p.url || "").startsWith("socks5://") ? 1200 : 250));
+            btn.textContent = `Đang test ${i + 1}/${added.length}…`;
+            const t = await testProxy(p.id).catch(() => ({ok: false}));
+            if (t && t.ok) {
+              aliveIds.push(p.id);
+            } else {
+              deadCount += 1;
+              await api(`/admin/proxies/${encodeURIComponent(p.id)}`, {method: "DELETE"}).catch(() => null);
+            }
+          }
+        }
+        let replacedCount = 0;
+        if (replaceOld && aliveIds.length && oldProxyIds.length) {
+          btn.textContent = "Đang dọn proxy cũ…";
+          const accRes = await api("/admin/accounts");
+          const oldSet = new Set(oldProxyIds);
+          for (const a of (accRes.data || [])) {
+            if (oldSet.has(a.proxy_id)) {
+              await api(`/admin/accounts/${encodeURIComponent(a.id)}`, {method: "PATCH", body: {proxy_id: aliveIds[0]}});
+            }
+          }
+          for (const oldId of oldProxyIds) {
+            await api(`/admin/proxies/${encodeURIComponent(oldId)}`, {method: "DELETE"}).catch(() => null);
+            replacedCount += 1;
+          }
+        }
+        let assignSummary = "";
+        if (autoAssign && aliveIds.length) {
+          btn.textContent = "Đang chia proxy…";
+          const aRes = await api("/admin/proxies/auto-assign", {method: "POST", body: {only_unassigned: false}});
+          assignSummary = ` · Đã chia đều ${aRes.total_accounts} nick vào ${aRes.proxies_used} proxy`;
+        }
+        const parts = [`Đã thêm ${aliveIds.length}/${lines.length} proxy sống`];
+        if (deadCount) parts.push(`lọc ${deadCount} proxy lỗi`);
+        if (skippedDup) parts.push(`bỏ qua ${skippedDup} trùng`);
+        if (replacedCount) parts.push(`đã xóa ${replacedCount} proxy cũ`);
+        if (bad.length) parts.push(`lỗi cú pháp: ${bad.map((x) => `dòng ${x.line} (${x.error})`).join("; ")}`);
+        result.textContent = parts.join(", ") + assignSummary;
+        result.style.color = (bad.length || deadCount) ? "var(--warn)" : "var(--ok)";
         result.hidden = false;
-        // Keep only the lines that failed, so they can be corrected.
-        const lines = $("#px-text").value.trim().split("\n");
-        $("#px-text").value = bad.map((x) => lines[x.line - 1]).join("\n");
+        $("#px-text").value = bad.map((x) => origLines[x.line - 1]).filter(Boolean).join("\n");
+        toast(parts[0] + assignSummary);
         await loadProxiesPage();
-      } finally { btn.disabled = false; }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origBtnText;
+      }
     });
   });
   $("#px-nord").addEventListener("submit", (e) => {

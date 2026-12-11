@@ -73,6 +73,7 @@ CHAT_STATE = f"""(() => {{
   const lastHtml = bubbles.length ? (bubbles[bubbles.length - 1].innerHTML || '') : '';
   const atts = [...document.querySelectorAll({q(ATTACHMENT)})].map(a => {{
     const v = a.querySelector('video'), i = a.querySelector('img');
+    const wrap = a.querySelector('[data-hatch-video-wrapper]');
     const m = v || i;
     return {{
       tid: a.getAttribute('data-testid') || '',
@@ -80,6 +81,7 @@ CHAT_STATE = f"""(() => {{
       src: m ? (m.currentSrc || m.src || '') : '',
       w: m ? (m.videoWidth || m.naturalWidth || 0) : 0,
       h: m ? (m.videoHeight || m.naturalHeight || 0) : 0,
+      lazyVideo: !v && !!wrap,
     }};
   }});
   const tail = document.body ? document.body.innerText.slice(-600) : '';
@@ -87,6 +89,75 @@ CHAT_STATE = f"""(() => {{
             generating: !!document.querySelector({q(STOP_BUTTON)}),
             approval: !!document.querySelector({q(APPROVAL_CARD)}),
             attachments: atts, tail }};
+}})()"""
+
+
+def open_video_card(index: int) -> str:
+    """Click a lazy-loaded video attachment card to mount its lightbox <video>."""
+    return f"""(() => {{
+  const a = document.querySelectorAll({q(ATTACHMENT)})[{int(index)}];
+  const btn = a && (a.querySelector('[data-hatch-video-wrapper]') || a.querySelector('[role=button]') || a);
+  if (!btn) return false;
+  btn.click();
+  return true;
+}})()"""
+
+
+DIALOG_VIDEO = """(() => {
+  for (const d of document.querySelectorAll('[role=dialog],[aria-modal=true]')) {
+    const vids = [...d.querySelectorAll('video')];
+    const ready = vids.find(v => (v.currentSrc || v.src) && (v.videoWidth > 0 || v.readyState >= 1));
+    const v = ready || vids.find(x => !!(x.currentSrc || x.src));
+    if (v) {
+      return {
+        src: v.currentSrc || v.src || '',
+        w: v.videoWidth || 0,
+        h: v.videoHeight || 0,
+        ready: v.readyState || 0,
+      };
+    }
+  }
+  return null;
+})()"""
+
+
+CLOSE_DIALOG = """(() => {
+  const btn = document.querySelector(
+    '[role=dialog] button[aria-label="Close" i], [aria-modal=true] button[aria-label="Close" i]'
+  );
+  if (!btn) return false;
+  btn.click();
+  return true;
+})()"""
+
+
+DISMISS_FULL_NAME_MODAL = """(() => {
+  const text = (document.body ? document.body.innerText : '') || '';
+  if (!text.includes('Add your full name') && !text.includes('first and last name')) return false;
+  const visible = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  const dlg = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].find(visible);
+  const scope = dlg || document;
+  const inputs = [...scope.querySelectorAll('input')].filter(visible);
+  if (inputs.length < 2) return false;
+  const first = inputs.find(i => /first/i.test((i.placeholder || '') + ' ' + (i.name || '') + ' ' + (i.getAttribute('aria-label') || ''))) || inputs[0];
+  const last = inputs.find(i => i !== first && /last/i.test((i.placeholder || '') + ' ' + (i.name || '') + ' ' + (i.getAttribute('aria-label') || ''))) || inputs[1];
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  for (const [el, val] of [[first, 'Minh'], [last, 'Nguyen']]) {
+    setter.call(el, val);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const btn = [...scope.querySelectorAll('button,[role=button]')]
+    .find(b => visible(b) && /^continue$/i.test((b.innerText || '').trim()));
+  if (!btn || btn.disabled) return false;
+  btn.click();
+  return true;
+})()"""
+
+
+DIAGNOSE_ATTACHMENTS = f"""(() => {{
+  const nodes = [...document.querySelectorAll({q(ATTACHMENT)})].slice(-2);
+  return nodes.map(n => (n.outerHTML || '').slice(0, 600)).join('\\n---\\n');
 }})()"""
 
 

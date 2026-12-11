@@ -292,7 +292,6 @@ async def _socks5_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWr
         writer.write(bytes((1, len(user))) + user + bytes((len(secret),)) + secret)
         await writer.drain()
         if (await reader.readexactly(2))[1] != 0:
-            note_proxy_auth_failure(proxy)
             message = "proxy rejected the username or password (SOCKS5)"
             raise TunnelError(message)
     name = host.encode("idna")
@@ -314,7 +313,6 @@ async def _socks5_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWr
         message = "invalid SOCKS5 reply"
         raise TunnelError(message)
     await reader.readexactly(size + 2)
-    note_proxy_auth_success(proxy)
 
 
 async def open_tunnel(
@@ -338,10 +336,6 @@ async def open_tunnel(
             raise
         return reader, writer
 
-    if (rem := check_proxy_auth_circuit(proxy)) > 0:
-        message = f"SOCKS5 proxy cooling down after auth rate-limit ({int(rem) + 1}s left)"
-        raise TunnelError(message)
-    await pace_proxy_handshake(proxy)
     try:
         return await asyncio.wait_for(connect(), timeout)
     except TunnelError:

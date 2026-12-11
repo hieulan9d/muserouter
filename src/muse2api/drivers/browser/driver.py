@@ -697,7 +697,12 @@ class BrowserDriver(MuseDriver):
         self._forget(tab)
         if await self._soft_new_thread(tab):
             return
-        await tab.session.send("Page.navigate", {"url": muse.NEW_THREAD_URL})
+        try:
+            await tab.session.send("Page.navigate", {"url": muse.NEW_THREAD_URL})
+        except TimeoutError:
+            await self._blame_proxy(tab)
+            message = "muse.ai navigation timed out"
+            raise UpstreamTimeout(message) from None
         deadline = time.monotonic() + self.settings.page_ready_timeout
         state: dict[str, Any] = {}
         while time.monotonic() < deadline:
@@ -709,7 +714,9 @@ class BrowserDriver(MuseDriver):
                 # navigation back to the previous thread, whose composer would
                 # silently take this request's prompt.
                 if state.get("ready") and state.get("path") == "/thread/new":
+                    await self._dismiss_modals(tab)
                     return
+                await self._dismiss_modals(tab)
         await self._blame_proxy(tab)
         head = (state.get("head") or "").lower()
         if any(h in head for h in dom.LOGIN_HINTS):
@@ -1300,6 +1307,45 @@ class BrowserDriver(MuseDriver):
                 return True
         return False
 
+    async def _dismiss_modals(self, tab: Tab) -> bool:
+        with contextlib.suppress(CDPError, TimeoutError):
+            if await tab.session.evaluate(dom.DISMISS_FULL_NAME_MODAL, timeout=5.0):
+                log.info("dismissed 'Add your full name' modal for %s", tab.account_id)
+                return True
+        return False
+
+    async def _close_dialog(self, tab: Tab) -> None:
+        with contextlib.suppress(CDPError, TimeoutError):
+            closed = await tab.session.evaluate(dom.CLOSE_DIALOG, timeout=5.0)
+            if not closed:
+                await tab.session.send("Input.dispatchKeyEvent", {
+                    "type": "keyDown", "key": "Escape", "code": "Escape",
+                })
+                await tab.session.send("Input.dispatchKeyEvent", {
+                    "type": "keyUp", "key": "Escape", "code": "Escape",
+                })
+
+    async def _open_lazy_video(self, tab: Tab, att_index: int) -> dict[str, Any] | None:
+        """Click a lazy-loaded video card and extract the <video> blob from its lightbox."""
+        opened = await tab.session.evaluate(dom.open_video_card(att_index), timeout=5.0)
+        if not opened:
+            return None
+        deadline = time.monotonic() + 12.0
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.4)
+            with contextlib.suppress(CDPError, TimeoutError):
+                vid = await tab.session.evaluate(dom.DIALOG_VIDEO, timeout=5.0)
+                if isinstance(vid, dict) and vid.get("src"):
+                    return {
+                        "kind": "video",
+                        "src": vid["src"],
+                        "w": vid.get("w", 0),
+                        "h": vid.get("h", 0),
+                        "_from_dialog": True,
+                    }
+        await self._close_dialog(tab)
+        return None
+
     async def _step_media(self, tab: Tab, st: dict[str, Any], kind: str,
                           ctx: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
         """Advance one media-wait iteration; returns (action, payload)."""
@@ -1307,12 +1353,43 @@ class BrowserDriver(MuseDriver):
         fresh = self._fresh_attachment(new_atts, kind)
         if fresh is not None:
             return "fresh", fresh
+        if kind == "video":
+            lazy_tried: dict[int, float] = ctx["lazy_tried_at"]
+            for offset, a in enumerate(new_atts):
+                if not isinstance(a, dict):
+                    continue
+                is_lazy = bool(a.get("lazyVideo")) or (
+                    "video" in (a.get("tid") or "") and a.get("kind") == "image" and bool(a.get("src"))
+                )
+                if not is_lazy:
+                    continue
+                att_idx = ctx["base_atts"] + offset
+                now = time.monotonic()
+                if now - lazy_tried.get(att_idx, 0.0) >= 5.0:
+                    lazy_tried[att_idx] = now
+                    vid = await self._open_lazy_video(tab, att_idx)
+                    if vid is not None:
+                        return "fresh", vid
         ctx["busy"] = bool(st.get("generating")) or self._has_pending_attachment(new_atts, kind)
         # An attachment node for this kind is on the page but its (blob) src
         # has not loaded yet -> media is still finalising, keep waiting.
         if self._has_pending_attachment(new_atts, kind):
             ctx["text_done_at"] = None
+            if st.get("generating"):
+                ctx["pending_since"] = None
+            else:
+                now = time.monotonic()
+                if ctx.get("pending_since") is None:
+                    ctx["pending_since"] = now
+                elif now - ctx["pending_since"] >= 120.0:
+                    diag = ""
+                    with contextlib.suppress(CDPError, TimeoutError):
+                        diag = str(await tab.session.evaluate(dom.DIAGNOSE_ATTACHMENTS, timeout=5.0) or "")
+                    log.warning("%s attachment stayed pending >120s after generation finished; html=%.800s", kind, diag)
+                    message = f"{kind} attachment did not expose a downloadable media stream"
+                    raise UpstreamTimeout(message)
             return "continue", None
+        ctx["pending_since"] = None
         return await self._settle_text_only(tab, st, kind, ctx)
 
     def _wait_expired(self, elapsed: float, timeout: float, ctx: dict[str, Any]) -> bool:
@@ -1330,6 +1407,8 @@ class BrowserDriver(MuseDriver):
             "asked": False,
             "text_done_at": None,
             "busy": False,
+            "lazy_tried_at": {},
+            "pending_since": None,
         }
         started = time.monotonic()
         while True:
@@ -1340,6 +1419,8 @@ class BrowserDriver(MuseDriver):
                 raise asyncio.CancelledError
             await asyncio.sleep(0.6)
             st = await self._state(tab)
+            if not st.get("generating") and "Add your full name" in (st.get("tail") or ""):
+                await self._dismiss_modals(tab)
             if st.get("approval"):
                 await self._deny_approvals(tab)
                 ctx["denied"], ctx["text_done_at"] = True, None
@@ -1382,8 +1463,12 @@ class BrowserDriver(MuseDriver):
         return cands[0] if cands and score(cands[0]) > 0 else None
 
     async def _download(self, tab: Tab, att: dict[str, Any], kind: str) -> MediaResult:
-        res: dict[str, Any] = await tab.session.evaluate(dom.fetch_as_base64(att["src"]),
-                                                         await_promise=True, timeout=300)
+        try:
+            res: dict[str, Any] = await tab.session.evaluate(dom.fetch_as_base64(att["src"]),
+                                                             await_promise=True, timeout=300)
+        finally:
+            if att.get("_from_dialog"):
+                await self._close_dialog(tab)
         if not (res or {}).get("ok"):
             message = f"failed to download generated {kind}: {(res or {}).get('err')}"
             raise UpstreamError(message)
