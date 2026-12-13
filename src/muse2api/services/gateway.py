@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import types
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import wraps
 from typing import Any, TypeVar, cast
 
 from ..accounts.model import Account
 from ..accounts.pool import AccountPool, Lease
 from ..drivers.base import ChatRequest, ImageRequest, MediaResult, MuseDriver, VideoRequest
-from ..errors import UpstreamError
+from ..errors import UpstreamError, UpstreamRefused, UpstreamTimeout
 from .events import EventBus, current_job_id
 from .request_log import note_account
+from .resources import ResourceController
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -77,11 +79,13 @@ class Gateway:
         *,
         max_failover: int = 2,
         events: EventBus | None = None,
+        resources: ResourceController | None = None,
     ) -> None:
         self.pool = pool
         self.driver = driver
         self.max_failover = max_failover
         self.events = events
+        self.resources = resources
 
     def _note_leased(self, account: Account) -> None:
         note_account(account.id)
@@ -114,7 +118,8 @@ class Gateway:
     async def chat_stream(self, req: ChatRequest) -> AsyncIterator[str]:
         tried: list[str] = []
         for attempt in range(self.max_failover + 1):
-            async with self._lease(tried, req.conversation_hint) as lease:
+            slot = self.resources.slot("chat") if self.resources else nullcontext()
+            async with slot, self._lease(tried, req.conversation_hint) as lease:
                 emitted = False
                 try:
                     async for delta in self.driver.chat_stream(lease.account, req):
@@ -132,8 +137,9 @@ class Gateway:
 
     async def chat_complete(self, req: ChatRequest) -> str:
         """Non-streaming chat: the driver's final reply text, with failover."""
-        return await self._run(lambda acc: self.driver.chat_complete(acc, req),
-                               hint=req.conversation_hint)
+        async with self.resources.slot("chat") if self.resources else nullcontext():
+            return await self._run(lambda acc: self.driver.chat_complete(acc, req),
+                                   hint=req.conversation_hint)
 
     async def _run(self, fn: Callable[[Account], Awaitable[T]], hint: str | None = None,
                    kind: str | None = None) -> T:
@@ -152,7 +158,54 @@ class Gateway:
         raise AssertionError(message)
 
     async def generate_image(self, req: ImageRequest) -> list[MediaResult]:
-        return await self._run(lambda acc: self.driver.generate_image(acc, req))
+        # Only replay a request known not to have reached the image generator.
+        limit = min(2, max(0, self.max_failover))
+        tried: list[str] = []
+        for attempt in range(limit + 1):
+            if req.cancel and req.cancel.is_set():
+                raise asyncio.CancelledError
+            try:
+                async with self._lease(tried, None) as lease:
+                    try:
+                        result = await self.driver.generate_image(lease.account, req)
+                    except UpstreamError as exc:
+                        lease.fail(exc)
+                        if exc.code in {"upstream_auth_failed", "upstream_proxy_failed", "upstream_quota_exhausted"}:
+                            tried.append(lease.account.id)
+                        raise
+                if not result or any(not item.data for item in result):
+                    raise UpstreamRefused("Muse AI không trả về tệp ảnh.", code="image_not_generated")
+                return result
+            except UpstreamRefused:
+                raise
+            except (UpstreamError, ConnectionError, TimeoutError) as exc:
+                if isinstance(exc, UpstreamError) and exc.code == "media_preflight_connection":
+                    if not exc.retryable or attempt >= limit:
+                        raise
+                    log.warning("Lỗi kết nối trước khi gửi ảnh, thử lại %d/%d", attempt + 1, limit)
+                    await asyncio.sleep(0.5 * 2**attempt)
+                    continue
+                if isinstance(exc, (UpstreamTimeout, TimeoutError)):
+                    raise UpstreamTimeout("Hết thời gian chờ ảnh. Kiểm tra lịch sử trước khi gửi lại.") from exc
+                if isinstance(exc, UpstreamError) and exc.code in {
+                    "upstream_auth_failed", "upstream_proxy_failed", "upstream_quota_exhausted",
+                }:
+                    if attempt < limit and self._should_retry(exc, attempt, tried):
+                        continue
+                    message = {
+                        "upstream_auth_failed": "Muse AI không xác thực được tài khoản.",
+                        "upstream_proxy_failed": "Không kết nối được với Muse AI qua proxy.",
+                        "upstream_quota_exhausted": "Tài khoản Muse AI đã hết hạn mức.",
+                    }[exc.code]
+                    raise type(exc)(message, code=exc.code) from exc
+                if isinstance(exc, UpstreamError) and exc.code != "upstream_error":
+                    raise
+                if isinstance(exc, ConnectionError):
+                    raise UpstreamError("Mất kết nối khi tạo ảnh. Kiểm tra lịch sử trước khi gửi lại.",
+                                        code="image_connection_failed") from exc
+                raise UpstreamError("Tạo hoặc nhận ảnh thất bại. Kiểm tra lịch sử trước khi gửi lại.",
+                                    code="image_generation_failed") from exc
+        raise AssertionError("unreachable")
 
     async def generate_video(self, req: VideoRequest) -> MediaResult:
         return await self._run(lambda acc: self.driver.generate_video(acc, req), kind="video")

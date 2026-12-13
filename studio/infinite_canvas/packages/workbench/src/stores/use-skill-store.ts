@@ -36,14 +36,16 @@ const MODE_INSTRUCTIONS: Record<SkillAutoMode, string> = {
     step: [
         "[CHẾ ĐỘ THỰC THI: DUYỆT TỪNG CHẶNG]",
         "- Thực hiện quy trình theo từng chặng rõ ràng.",
-        "- Dừng lại trình bày ngắn gọn kết quả và hỏi người dùng xác nhận ở các mốc quan trọng (kịch bản & phân cảnh, tạo hình nhân vật/bối cảnh, xem trước phân cảnh và trước khi dựng ghép phim cuối bằng movie_render).",
+        "- Dừng lại trình bày ngắn gọn kết quả và hỏi người dùng xác nhận ở các mốc quan trọng (kịch bản & phân cảnh, tạo hình nhân vật/bối cảnh, xem trước phân cảnh và trước khi dựng ghép phim cuối bằng hf_compose / movie_render).",
         "- Chỉ chuyển sang chặng kế tiếp sau khi người dùng đồng ý hoặc điều chỉnh.",
+        "- Khi người dùng đã yêu cầu tạo ảnh/video/phim cho chặng hiện tại, PHẢI gọi công cụ tạo thực tế ngay (trên Bảng vẽ: canvas_create_generation_flow với autoRun=true; trên Sáng tạo: generate_image / generate_video), không chỉ hứa suông bằng chữ.",
     ].join("\n"),
     auto: [
         "[CHẾ ĐỘ THỰC THI: TỰ ĐỘNG 100%]",
-        "- Không dừng lại hỏi người dùng giữa các chặng.",
-        "- Sau khi nhận ý tưởng, hãy chủ động lập kế hoạch và tự động thực thi liên hoàn toàn bộ quy trình theo Skill (khóa nhân vật/bối cảnh -> tạo ảnh phân cảnh -> tạo video từng cảnh -> tra cứu kho âm thanh qua sfx_list -> dựng ghép bản phim hoàn chỉnh bằng movie_render) cho tới khi bàn giao sản phẩm cuối cùng.",
-        "- Nếu công cụ yêu cầu xác nhận trên giao diện (như thẻ tạo ảnh/video), hãy tạo thẻ tiếp theo ngay khi lượt trước hoàn tất và tiếp tục không ngắt quãng.",
+        "- QUY TẮC THỰC THI BẮT BUỘC: Khi người dùng yêu cầu tạo ảnh, tạo video hoặc làm phim, TUYỆT ĐỐI KHÔNG chỉ viết câu hứa hẹn như 'Tôi sẽ làm...' rồi dừng lại và KHÔNG tự tạo ảnh/video trực tiếp trong khung chat! Bạn PHẢI xuất khối JSON gọi công cụ (```json {\"tool_calls\": [...]} ```) NGAY TRONG LƯỢT NÀY.",
+        "- Trên Bảng vẽ: gọi NGAY canvas_create_generation_flow({ mode: \"image\"|\"video\", autoRun: true, title, prompt, model: \"muse-image\"|\"muse-video\", size: \"9:16\"|\"16:9\"|\"1:1\", seconds: \"5\"|\"8\"|\"10\", referenceNodeIds: [...] }) để tạo các node ảnh nhân vật/phân cảnh thực tế -> gọi generation_get_status({ scope: \"canvas\", nodeIds: [...] }) (công cụ này sẽ TỰ ĐỘNG CHỜ tới khi tất cả các node hoàn tất xong mới trả về!) -> ngay khi ảnh hoàn tất, GỌI NGAY các node video (mode: \"video\", autoRun: true, seconds <= 10, referenceNodeIds: [id ảnh]) -> gọi generation_get_status chờ video hoàn tất -> gọi sfx_list -> gọi hf_compose (hoặc movie_render) -> gọi video_qc_inspect để kiểm duyệt bản phim hoàn chỉnh.",
+        "- Trên Sáng tạo: gọi NGAY update_plan rồi gọi generate_image / generate_video để tạo thẻ thực thi, không dừng hỏi lại giữa chặng.",
+        "- KHÔNG dừng hỏi xác nhận giữa các chặng; chủ động chạy liên hoàn cho tới khi bàn giao bản phim hoàn chỉnh.",
     ].join("\n"),
 };
 

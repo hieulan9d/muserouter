@@ -44,6 +44,26 @@
       "description": "Tiếng gió thổi tự nhiên nhẹ nhàng (~6.0s)",
       "category": "ambience",
       "suggestedUse": "Nền không gian ngoài trời, đồi núi, sân thượng hoặc cảnh thiên nhiên rộng"
+    },
+    "Clock - Kim Dong Ho Tich Tac (clock_tick_tock).mp3": {
+      "description": "Tiếng kim đồng hồ tích tắc đều đặn tạo áp lực thời gian",
+      "category": "tension",
+      "suggestedUse": "Đặt trong khoảng lặng căng thẳng, cảnh chờ đợi phán quyết hoặc đếm ngược trước khi sự thật lộ diện"
+    },
+    "Foley - Truot Giay Tai Lieu (paper_slide).mp3": {
+      "description": "Tiếng foley trượt giấy tài liệu / hồ sơ trên mặt bàn chân thực",
+      "category": "foley",
+      "suggestedUse": "Đúng khoảnh khắc nhân vật đặt hoặc trượt tập hồ sơ, giấy xét nghiệm, bằng chứng lên bàn"
+    },
+    "Impact - Sub Boom Dien Anh (sub_impact_cinema).mp3": {
+      "description": "Tiếng Sub Boom điện ảnh trầm sâu, lực đánh mạnh chuẩn phòng chiếu",
+      "category": "impact",
+      "suggestedUse": "Nhấn mạnh cú sốc, câu thoại đinh, cảnh quay cận sững sờ hoặc chuyển sang Lifted Bridge #1E1D26"
+    },
+    "Riser - Day Cao Trao Dien Anh (riser_cinematic).mp3": {
+      "description": "Tiếng Riser đẩy cao trào điện ảnh mượt mà, tăng áp lực trước cú cắt",
+      "category": "tension",
+      "suggestedUse": "Đặt 1.5–2.5s ngay trước khoảnh khắc mở cửa bước vào, tung vật chứng hoặc cú cắt sang cao trào"
     }
   },
   "bgm": {
@@ -66,6 +86,21 @@
       "description": "Nhạc nền bí ẩn, hồi hộp, không gian trầm tối (~20s loopable)",
       "category": "suspense",
       "suggestedUse": "Phim trinh thám, khoa học viễn tưởng, cốt truyện kịch tính, plot twist"
+    },
+    "dram_quiet_tension.mp3": {
+      "description": "Nhạc nền drama căng thẳng trầm lắng, áp lực ngầm trong gia đình/phòng kín",
+      "category": "drama-tension",
+      "suggestedUse": "Cảnh đối thoại ngầm, nghi ngờ, tra hỏi, chuẩn bị bùng nổ mâu thuẫn trong phim drama 9:16"
+    },
+    "dram_thrill.mp3": {
+      "description": "Nhạc nền kịch tính giật gân dồn dập chuẩn điện ảnh drama V51",
+      "category": "drama-thriller",
+      "suggestedUse": "Cảnh cao trào, lật mặt, tung bằng chứng, Climax Hook hoặc cliffhanger cuối tập"
+    },
+    "piano_warm_family.mp3": {
+      "description": "Nhạc nền piano ấm áp, sâu lắng cảm xúc gia đình",
+      "category": "drama-emotional",
+      "suggestedUse": "Cảnh mở đầu ấm cúng, hồi ức gia đình, hòa giải hoặc kết lắng giàu cảm xúc"
     }
   }
 }

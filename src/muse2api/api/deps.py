@@ -14,6 +14,12 @@ def get_services(request: Request) -> Services:
     return request.app.state.services
 
 
+def submission_key(request: Request) -> str | None:
+    """Scope retry tokens to the authenticated client. TaskManager hashes the value."""
+    token = request.headers.get("idempotency-key", "").strip()
+    return f"{request.state.key_id}:{token}" if token else None
+
+
 def _bearer(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):

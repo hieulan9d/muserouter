@@ -1,0 +1,163 @@
+"""One event-loop-local admission queue shared by all generation requests."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Literal
+
+import psutil
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..errors import Muse2APIError
+
+log = logging.getLogger(__name__)
+_PRESETS = {"ultra": (1, 15), "eco": (2, 30), "balanced": (4, 60), "high": (8, 180)}
+_SAMPLE_SECONDS = 2.0
+_MAX_PAUSE_SECONDS = 30.0
+_QUEUE_SIZE = 128
+
+
+class QueueFull(Muse2APIError):
+    status_code = 503
+    code = "queue_full"
+
+
+class _Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    mode: Literal["auto", "ultra", "eco", "balanced", "high", "custom"] = "auto"
+    max_concurrent: int = Field(default=4, ge=1, le=32)
+    idle_seconds: int = Field(default=60, ge=0, le=3600)
+    ram_mb: int = Field(default=0, ge=0, le=1048576)
+
+
+def _resolve(settings: _Settings) -> _Settings:
+    mode = settings.mode
+    if mode == "custom":
+        return settings
+    if mode == "auto":
+        gb = psutil.virtual_memory().total / (1024 ** 3)
+        mode = "ultra" if gb <= 4.5 else "eco" if gb <= 8.5 else "balanced" if gb <= 16.5 else "high"
+    settings.max_concurrent, settings.idle_seconds = _PRESETS[mode]
+    return settings
+
+
+def _rss(process: psutil.Process) -> int:
+    try:
+        return process.memory_info().rss
+    except (psutil.Error, OSError):
+        return 0  # child exited during collection, or not readable
+
+
+class ResourceController:
+    def __init__(self, data_dir: Path) -> None:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        self._file = data_dir / "resources.json"
+        self._active = 0
+        self._waiting: deque[asyncio.Event] = deque()
+        self._sample_at = 0.0
+        self._cached: dict[str, float] = {}
+        try:
+            settings = _Settings.model_validate_json(self._file.read_bytes())
+        except FileNotFoundError:
+            settings = _Settings()
+        except (ValueError, OSError):
+            log.warning("Cannot read resource preferences, using automatic mode")
+            settings = _Settings()
+        self._settings = _resolve(settings)
+
+    def configure(self, changes: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(changes, dict):
+            raise ValueError("Expected a settings object")
+        settings = _resolve(_Settings.model_validate(self._settings.model_dump() | changes))
+        temp = self._file.with_suffix(".tmp")
+        temp.write_text(settings.model_dump_json(), encoding="utf-8")
+        temp.replace(self._file)
+        self._settings = settings
+        self._notify_head()
+        return self.snapshot()
+
+    @property
+    def effective_idle_seconds(self) -> int:
+        return self._settings.idle_seconds
+
+    def _metrics(self) -> dict[str, float]:
+        now = time.monotonic()
+        if not self._cached or now >= self._sample_at:
+            proc = psutil.Process()
+            try:
+                children = proc.children(recursive=True)
+            except (psutil.Error, OSError):
+                children = []
+            self._cached = {
+                "cpu_percent": psutil.cpu_percent(),
+                "ram_percent": psutil.virtual_memory().percent,
+                "disk_percent": psutil.disk_usage(str(self._file.parent)).percent,
+                "process_mb": round(_rss(proc) / 1048576, 1),
+                "children_mb": round(sum(map(_rss, children)) / 1048576, 1),
+            }
+            self._sample_at = now + _SAMPLE_SECONDS
+        return self._cached
+
+    def _capacity(self, metrics: dict[str, float]) -> tuple[int, str]:
+        cap = self._settings.max_concurrent
+        budget = self._settings.ram_mb
+        rss = metrics["process_mb"] + metrics["children_mb"]
+        if metrics["ram_percent"] >= 85 or (budget and rss >= budget):
+            return 0, "paused"
+        if metrics["ram_percent"] >= 75 or metrics["cpu_percent"] >= 90:
+            return max(1, cap // 2), "reduced"
+        return cap, "normal"
+
+    def snapshot(self) -> dict[str, Any]:
+        metrics = self._metrics()
+        limit, pressure = self._capacity(metrics)
+        return {
+            **metrics, "active": self._active, "waiting": len(self._waiting),
+            "limit": limit, "pressure": pressure, "settings": self._settings.model_dump(),
+        }
+
+    def _notify_head(self) -> None:
+        if self._waiting:
+            self._waiting[0].set()
+
+    @asynccontextmanager
+    async def slot(self, kind: str) -> AsyncIterator[None]:
+        if len(self._waiting) >= _QUEUE_SIZE:
+            raise QueueFull(f"Generation queue full, retry {kind} later")
+        ticket = asyncio.Event()
+        self._waiting.append(ticket)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _MAX_PAUSE_SECONDS
+        try:
+            # Only the head samples pressure. Others sleep until they reach the front.
+            while self._waiting[0] is not ticket:
+                await ticket.wait()
+            while True:
+                limit, pressure = self._capacity(self._metrics())
+                # A soft budget below the idle footprint must not deadlock the queue.
+                if self._active < limit or (not self._active and loop.time() >= deadline):
+                    break
+                ticket.clear()
+                if pressure == "normal":
+                    await ticket.wait()
+                else:
+                    timer = loop.call_later(_SAMPLE_SECONDS, ticket.set)
+                    try:
+                        await ticket.wait()
+                    finally:
+                        timer.cancel()
+            self._active += 1
+        finally:
+            self._waiting.remove(ticket)
+            self._notify_head()
+        try:
+            yield
+        finally:
+            self._active -= 1
+            self._notify_head()

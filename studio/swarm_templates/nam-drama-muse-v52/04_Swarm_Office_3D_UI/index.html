@@ -1,0 +1,2130 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Full Studio · Văn Phòng Phim Trường 3D Swarm V52</title>
+  <style>
+    :root {
+      --bg-deep: #110d0a;
+      --panel-bg: rgba(20, 16, 13, 0.84);
+      --panel-border: rgba(245, 179, 92, 0.24);
+      --amber: #f5b35c;
+      --amber-soft: #fcd9a8;
+      --cyan: #4de2d1;
+      --green: #38e58c;
+      --red: #ff5b69;
+      --text-main: #f6efe7;
+      --text-muted: #b8a898;
+      --glass-blur: blur(14px);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-deep);
+      color: var(--text-main);
+      font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+      user-select: none;
+    }
+
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+    }
+
+    /* Thanh trạng thái trên cùng */
+    .top-bar {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 14px;
+      backdrop-filter: var(--glass-blur);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+      pointer-events: auto;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-badge {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #f5b35c 0%, #d46a2e 100%);
+      color: #160f09;
+      font-weight: 800;
+      font-size: 13px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      box-shadow: 0 0 16px rgba(245, 179, 92, 0.45);
+    }
+
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .brand-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      color: var(--amber-soft);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 440px;
+    }
+
+    .status-metrics {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: var(--text-main);
+    }
+
+    .pill .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+
+    .pill.demo .dot {
+      background: var(--amber);
+      box-shadow: 0 0 8px var(--amber);
+    }
+
+    .pill.offline .dot {
+      background: var(--red);
+      box-shadow: 0 0 8px var(--red);
+    }
+
+    .action-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      cursor: pointer;
+      border: 1px solid rgba(245, 179, 92, 0.34);
+      background: rgba(245, 179, 92, 0.12);
+      color: var(--amber-soft);
+      padding: 7px 13px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      transition: all 0.18s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn:hover {
+      background: rgba(245, 179, 92, 0.25);
+      border-color: var(--amber);
+      transform: translateY(-1px);
+    }
+
+    .btn.active {
+      background: linear-gradient(135deg, #f5b35c, #df7a35);
+      color: #160e08;
+      border-color: transparent;
+      box-shadow: 0 0 18px rgba(245, 179, 92, 0.4);
+    }
+
+    .btn-cyan {
+      border-color: rgba(77, 226, 209, 0.35);
+      background: rgba(77, 226, 209, 0.1);
+      color: #a9f5ec;
+    }
+
+    .btn-cyan.active {
+      background: linear-gradient(135deg, #4de2d1, #27a89a);
+      color: #071917;
+    }
+
+    /* Nhóm nút góc camera dưới trái */
+    .camera-bar {
+      position: fixed;
+      bottom: 16px;
+      left: 14px;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 13px;
+      backdrop-filter: var(--glass-blur);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    }
+
+    .camera-bar .hint {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-left: 6px;
+      padding-left: 10px;
+      border-left: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    /* Banner mô phỏng V52 ở dưới giữa khi bật Demo */
+    .demo-banner {
+      position: fixed;
+      bottom: 72px;
+      left: 14px;
+      z-index: 19;
+      max-width: 520px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: rgba(26, 18, 12, 0.9);
+      border: 1px solid rgba(245, 179, 92, 0.48);
+      backdrop-filter: var(--glass-blur);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+      display: none;
+    }
+
+    .demo-banner.visible { display: block; }
+    .demo-step-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--amber);
+      margin-bottom: 3px;
+    }
+    .demo-step-desc {
+      font-size: 12px;
+      color: var(--text-main);
+      line-height: 1.4;
+    }
+
+    /* Thẻ thông tin nổi khi click avatar/bàn */
+    .inspector-card {
+      position: fixed;
+      top: 82px;
+      left: 14px;
+      width: 340px;
+      z-index: 22;
+      background: rgba(20, 15, 12, 0.92);
+      border: 1px solid rgba(245, 179, 92, 0.42);
+      border-radius: 14px;
+      padding: 14px 16px;
+      backdrop-filter: var(--glass-blur);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+      display: none;
+      user-select: text;
+    }
+
+    .inspector-card.visible { display: block; }
+
+    .inspector-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .inspector-name {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--amber-soft);
+    }
+
+    .inspector-role {
+      font-size: 12px;
+      color: var(--cyan);
+      margin-top: 2px;
+    }
+
+    .close-btn {
+      cursor: pointer;
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-main);
+      font-size: 16px;
+      line-height: 1;
+      display: grid;
+      place-items: center;
+    }
+
+    .close-btn:hover { background: rgba(255, 91, 105, 0.25); }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: 96px 1fr;
+      gap: 6px 10px;
+      font-size: 12px;
+      margin-bottom: 10px;
+    }
+
+    .kv-k { color: var(--text-muted); }
+    .kv-v {
+      color: var(--text-main);
+      font-weight: 600;
+      word-break: break-word;
+    }
+
+    .inspector-msg {
+      padding: 9px 10px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 12px;
+      line-height: 1.45;
+      color: #e9dfd5;
+      max-height: 125px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+
+    /* Bảng tin bên phải (có thể thu gọn) */
+    .right-panel {
+      position: fixed;
+      top: 78px;
+      right: 14px;
+      bottom: 16px;
+      width: 390px;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 14px;
+      backdrop-filter: var(--glass-blur);
+      box-shadow: 0 14px 38px rgba(0, 0, 0, 0.52);
+      transition: transform 0.26s ease, opacity 0.22s ease;
+      overflow: hidden;
+    }
+
+    .right-panel.collapsed {
+      transform: translateX(420px);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      border-bottom: 1px solid rgba(245, 179, 92, 0.16);
+      background: rgba(245, 179, 92, 0.06);
+    }
+
+    .panel-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--amber-soft);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ledger-strip {
+      padding: 8px 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(77, 226, 209, 0.06);
+      font-size: 11.5px;
+      color: #bdf4ed;
+      display: none;
+    }
+
+    .ledger-strip.visible { display: block; }
+
+    .roster-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 10px 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .roster-chip {
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 8px;
+      border-radius: 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: var(--text-main);
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .roster-chip:hover {
+      border-color: var(--amber);
+      background: rgba(245, 179, 92, 0.14);
+    }
+
+    .chip-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+    }
+
+    .board-feed {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      user-select: text;
+    }
+
+    .board-feed::-webkit-scrollbar,
+    .inspector-msg::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    .board-feed::-webkit-scrollbar-thumb,
+    .inspector-msg::-webkit-scrollbar-thumb {
+      background: rgba(245, 179, 92, 0.28);
+      border-radius: 999px;
+    }
+
+    .msg-card {
+      cursor: pointer;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .msg-card:hover {
+      border-color: rgba(245, 179, 92, 0.42);
+      background: rgba(245, 179, 92, 0.06);
+    }
+
+    .msg-card.is-done {
+      border-color: rgba(56, 229, 140, 0.42);
+      background: rgba(56, 229, 140, 0.05);
+    }
+
+    .msg-card.is-fail {
+      border-color: rgba(255, 91, 105, 0.5);
+      background: rgba(255, 91, 105, 0.07);
+    }
+
+    .msg-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 11.5px;
+    }
+
+    .msg-sender-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .seq-badge {
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text-muted);
+      font-weight: 700;
+      font-size: 11px;
+    }
+
+    .sender-badge {
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: rgba(245, 179, 92, 0.18);
+      color: var(--amber-soft);
+      font-weight: 700;
+    }
+
+    .tag-done {
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: rgba(56, 229, 140, 0.22);
+      color: #82f6b7;
+      font-weight: 700;
+      font-size: 10.5px;
+    }
+
+    .tag-fail {
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: rgba(255, 91, 105, 0.25);
+      color: #ff9da5;
+      font-weight: 700;
+      font-size: 10.5px;
+    }
+
+    .msg-time {
+      color: var(--text-muted);
+      font-size: 11px;
+      white-space: nowrap;
+    }
+
+    .msg-mentions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-bottom: 5px;
+    }
+
+    .mention-pill {
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(77, 226, 209, 0.15);
+      border: 1px solid rgba(77, 226, 209, 0.35);
+      color: #9bf3e9;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+
+    .msg-body {
+      font-size: 12px;
+      line-height: 1.45;
+      color: #e4dad0;
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+
+    .fallback-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      display: none;
+      place-items: center;
+      background: rgba(17, 13, 10, 0.94);
+      padding: 24px;
+      text-align: center;
+    }
+
+    .fallback-overlay.visible { display: grid; }
+
+    @media (max-width: 980px) {
+      .right-panel { width: 320px; }
+      .brand-sub { display: none; }
+      .camera-bar .hint { display: none; }
+    }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <!-- Thanh trạng thái trên cùng -->
+  <header class="top-bar">
+    <div class="brand-group">
+      <div class="brand-badge">V52</div>
+      <div class="brand-text">
+        <div class="brand-title" id="swarm-title">AI FULL STUDIO · V52 SWARM 3D</div>
+        <div class="brand-sub" id="swarm-goal">Đang kết nối dữ liệu Swarm thời gian thực...</div>
+      </div>
+    </div>
+
+    <div class="status-metrics">
+      <div class="pill" id="conn-pill">
+        <span class="dot"></span>
+        <span id="conn-label">Live · 1.2s</span>
+      </div>
+      <div class="pill" id="count-pill">0 thành viên</div>
+      <div class="pill" id="seq-pill">#0</div>
+    </div>
+
+    <div class="action-group">
+      <button class="btn" id="btn-demo-toggle" title="Chuyển giữa Swarm trực tiếp và mô phỏng quy trình phim V52">
+        🎬 Mô phỏng V52
+      </button>
+      <button class="btn btn-cyan active" id="btn-board-toggle">
+        💬 Bảng tin
+      </button>
+    </div>
+  </header>
+
+  <!-- Thẻ kiểm tra chi tiết trạm khi click 3D -->
+  <section class="inspector-card" id="inspector-card">
+    <div class="inspector-head">
+      <div>
+        <div class="inspector-name" id="insp-name">@agent</div>
+        <div class="inspector-role" id="insp-role">Vai trò</div>
+      </div>
+      <button class="close-btn" id="insp-close" title="Đóng">×</button>
+    </div>
+    <div class="kv-grid">
+      <div class="kv-k">Trạng thái:</div><div class="kv-v" id="insp-state">—</div>
+      <div class="kv-k">Model AI:</div><div class="kv-v" id="insp-model">—</div>
+      <div class="kv-k">Sở hữu:</div><div class="kv-v" id="insp-folder">—</div>
+      <div class="kv-k">Cập nhật:</div><div class="kv-v" id="insp-seq">—</div>
+    </div>
+    <div class="inspector-msg" id="insp-msg">Chưa có tin nhắn.</div>
+  </section>
+
+  <!-- Banner tiến độ khi bật chế độ Demo V52 -->
+  <div class="demo-banner" id="demo-banner">
+    <div class="demo-step-title" id="demo-step-title">Đang mô phỏng tập M02...</div>
+    <div class="demo-step-desc" id="demo-step-desc">Khởi tạo pipeline...</div>
+  </div>
+
+  <!-- Thanh điều khiển góc nhìn camera -->
+  <div class="camera-bar">
+    <button class="btn active" data-cam="overview">Toàn cảnh</button>
+    <button class="btn" data-cam="qc">Phòng QC</button>
+    <button class="btn" data-cam="top">Góc Trên</button>
+    <button class="btn btn-cyan" id="btn-autorotate">Tự xoay</button>
+    <span class="hint">Kéo chuột xoay · Cuộn thu phóng · Chuột phải trượt · Click nhân vật xem chi tiết</span>
+  </div>
+
+  <!-- Bảng tin Swarm bên phải -->
+  <aside class="right-panel" id="right-panel">
+    <div class="panel-header">
+      <div class="panel-title">📋 Bảng Tin Swarm Trực Tiếp</div>
+      <button class="close-btn" id="btn-panel-collapse" title="Thu gọn bảng tin">›</button>
+    </div>
+    <div class="ledger-strip" id="ledger-strip"></div>
+    <div class="roster-strip" id="roster-strip"></div>
+    <div class="board-feed" id="board-feed"></div>
+  </aside>
+
+  <!-- Thông báo dự phòng nếu không tải được CDN Three.js -->
+  <div class="fallback-overlay" id="fallback-overlay">
+    <div style="max-width:520px; background:#1c1510; border:1px solid rgba(245,179,92,0.4); border-radius:16px; padding:24px;">
+      <h2 style="margin-top:0; color:#f5b35c;">Không thể khởi tạo khung cảnh Three.js 3D</h2>
+      <p style="color:#d7c9bb; line-height:1.5;">
+        Vui lòng kiểm tra kết nối mạng tới <code>unpkg.com/three@0.160.0</code> hoặc đảm bảo trình duyệt hỗ trợ WebGL.
+      </p>
+      <p id="fallback-err" style="color:#ff8b96; font-size:12px;"></p>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // =========================================================================
+    // 1. CẤU HÌNH TRẠM LÀM VIỆC & ÁNH XẠ ROLE (SETUP SWARM + PRODUCTION SWARM)
+    // =========================================================================
+    const STATION_DEFS = {
+      coord: {
+        key: 'coord',
+        title: 'Trung Tâm Điều Phối',
+        vnRole: 'Điều Phối Viên (Coordinator)',
+        ownedFolder: 'Hàng đợi FIFO · SERIES_VARIETY_LEDGER.json',
+        pos: new THREE.Vector3(0, 0, 0.2),
+        rotY: 0,
+        color: 0xf5b35c,
+        style: 'coordinator',
+      },
+      story: {
+        key: 'story',
+        title: 'Biên Kịch & Kiến Trúc',
+        vnRole: 'Biên Kịch / Kiến Trúc Sư',
+        ownedFolder: '01_blueprint/ (hoặc 00..02_role_director/)',
+        pos: new THREE.Vector3(-5.6, 0, 2.5),
+        rotY: Math.PI * 0.28,
+        color: 0x5ec2ff,
+        style: 'story',
+      },
+      cinema: {
+        key: 'cinema',
+        title: 'Đạo Diễn & Dựng Cảnh 3D',
+        vnRole: 'Đạo Diễn Hình Ảnh / Office UI',
+        ownedFolder: '02_keyframes/ · 04_Swarm_Office_3D_UI/',
+        pos: new THREE.Vector3(-5.8, 0, -2.9),
+        rotY: Math.PI * 0.62,
+        color: 0xff8f5e,
+        style: 'director',
+      },
+      prod: {
+        key: 'prod',
+        title: 'Sản Xuất & Hậu Kỳ -14 LUFS',
+        vnRole: 'Nhà Sản Xuất & Hòa Âm V52',
+        ownedFolder: '03_production/ (hoặc 03..05_role_ops/)',
+        pos: new THREE.Vector3(5.6, 0, 2.5),
+        rotY: -Math.PI * 0.28,
+        color: 0xc87dff,
+        style: 'producer',
+      },
+      qc: {
+        key: 'qc',
+        title: 'Phòng QC · Gate 1 & Gate 2',
+        vnRole: 'Kiểm Định Viên Độc Lập (100đ)',
+        ownedFolder: '04_qc_reports/ (100% Read-Only tài nguyên)',
+        pos: new THREE.Vector3(5.6, 0, -3.5),
+        rotY: -Math.PI * 0.65,
+        color: 0x38e58c,
+        style: 'qc',
+      },
+      ops: {
+        key: 'ops',
+        title: 'Vận Hành & Server Rack',
+        vnRole: 'Kỹ Sư Công Cụ & Bàn Giao 4 Chiều',
+        ownedFolder: '02_Cong_Cu_Va_Scripts/ · 05_delivery/',
+        pos: new THREE.Vector3(0.4, 0, -5.7),
+        rotY: 0,
+        color: 0x4de2d1,
+        style: 'ops',
+      },
+      watch: {
+        key: 'watch',
+        title: 'Đài Quan Sát Tiến Độ',
+        vnRole: 'Giám Sát Stall Monitor',
+        ownedFolder: 'Giám sát bảng tin Swarm (Read-Only)',
+        pos: new THREE.Vector3(-2.7, 0, -5.3),
+        rotY: Math.PI * 0.14,
+        color: 0xffd166,
+        style: 'monitor',
+      },
+      extra: {
+        key: 'extra',
+        title: 'Trạm Chuyên Trách Bổ Sung',
+        vnRole: 'Tác Vụ Mở Rộng',
+        ownedFolder: 'Workspace phân bổ động',
+        pos: new THREE.Vector3(2.9, 0, -5.4),
+        rotY: -Math.PI * 0.14,
+        color: 0x80ed99,
+        style: 'story',
+      },
+    };
+
+    // Thứ tự ưu tiên ánh xạ tên agent -> trạm 3D
+    const NAME_TO_STATION = {
+      coordinator: 'coord',
+      architect: 'story',
+      showrunner: 'story',
+      director: 'cinema',
+      'office-ui': 'cinema',
+      producer: 'prod',
+      'prod-qc': 'prod',
+      'qc-auditor': 'qc',
+      verifier: 'qc',
+      ops: 'ops',
+      'tools-assets': 'ops',
+      monitor: 'watch',
+    };
+
+    const EXTRA_ROLE_META = {
+      architect: { vnRole: 'Kiến Trúc Sư Role (00..02)', ownedFolder: '01_Skills_Theo_Vai_Tro/00..02/' },
+      'prod-qc': { vnRole: 'Chuyên Gia Sản Xuất & QC (03..05)', ownedFolder: '01_Skills_Theo_Vai_Tro/03..05/' },
+      'tools-assets': { vnRole: 'Kỹ Sư Công Cụ & Tài Nguyên', ownedFolder: '02_Cong_Cu_Va_Scripts/ & 03_Tai_Nguyen_Mau/' },
+      'office-ui': { vnRole: 'Kỹ Sư Giao Diện 3D Studio', ownedFolder: '04_Swarm_Office_3D_UI/' },
+      verifier: { vnRole: 'Kiểm Toán Viên Read-Only', ownedFolder: 'Kiểm toán toàn bộ gói (Read-Only)' },
+      monitor: { vnRole: 'Giám Sát Stall Swarm', ownedFolder: 'Giám sát luồng hội thoại' },
+      coordinator: { vnRole: 'Điều Phối Viên Trung Tâm', ownedFolder: 'Hàng đợi FIFO · Variety Ledger' },
+      showrunner: { vnRole: 'Biên Kịch 60/120 & 6 Hook', ownedFolder: 'output/<EP>/01_blueprint/' },
+      director: { vnRole: 'Đạo Diễn Hình Ảnh & Keyframe', ownedFolder: 'output/<EP>/02_keyframes/' },
+      producer: { vnRole: 'Sản Xuất Full Muse & Mix -14 LUFS', ownedFolder: 'output/<EP>/03_production/' },
+      'qc-auditor': { vnRole: 'Kiểm Định Gate 1 & Gate 2 (>=95đ)', ownedFolder: 'output/<EP>/04_qc_reports/' },
+      ops: { vnRole: 'Ký Chứng Chỉ & 4-Way SHA256 Sync', ownedFolder: 'output/<EP>/05_delivery/' },
+    };
+
+    // =========================================================================
+    // 2. KHỞI TẠO CẢNH THREE.JS & ÁNH SÁNG PHIM TRƯỜNG ẤM ÁP
+    // =========================================================================
+    const container = document.getElementById('canvas-container');
+    let renderer, scene, camera, controls;
+
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    } catch (err) {
+      document.getElementById('fallback-err').textContent = String(err);
+      document.getElementById('fallback-overlay').classList.add('visible');
+      throw err;
+    }
+
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.14;
+    container.appendChild(renderer.domElement);
+
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x110d0a);
+    scene.fog = new THREE.FogExp2(0x110d0a, 0.017);
+
+    camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.1, 140);
+    camera.position.set(11.8, 9.6, 13.8);
+
+    controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.065;
+    controls.target.set(0, 1.0, -0.6);
+    controls.minDistance = 4.2;
+    controls.maxDistance = 30;
+    controls.maxPolarAngle = Math.PI * 0.475;
+    controls.autoRotate = false;
+    controls.autoRotateSpeed = 0.65;
+
+    // Ánh sáng studio ấm áp + tương phản điện ảnh
+    const hemiLight = new THREE.HemisphereLight(0xffdfb8, 0x22160e, 0.85);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xffcf96, 1.85);
+    keyLight.position.set(9, 14, 10);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.near = 1;
+    keyLight.shadow.camera.far = 36;
+    keyLight.shadow.camera.left = -12;
+    keyLight.shadow.camera.right = 12;
+    keyLight.shadow.camera.top = 12;
+    keyLight.shadow.camera.bottom = -12;
+    keyLight.shadow.bias = -0.0005;
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x4de2d1, 0.55);
+    rimLight.position.set(-11, 8, -10);
+    scene.add(rimLight);
+
+    const centerGlowLight = new THREE.PointLight(0xf5b35c, 1.6, 11, 1.7);
+    centerGlowLight.position.set(0, 2.4, 0.2);
+    scene.add(centerGlowLight);
+
+    // =========================================================================
+    // 3. HÀM TẠO TEXTURE PROCEDURAL (GỖ ÓC CHÓ, MÀN HÌNH, BIỂN NEON, NHÃN TÊN)
+    // =========================================================================
+    function makeWalnutFloorTexture() {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#2a1b12';
+      ctx.fillRect(0, 0, 512, 512);
+
+      const plankH = 64;
+      for (let y = 0; y < 512; y += plankH) {
+        const shade = (Math.sin(y * 0.17) * 8) | 0;
+        ctx.fillStyle = `rgb(${44 + shade}, ${28 + Math.floor(shade * 0.6)}, ${18 + Math.floor(shade * 0.4)})`;
+        ctx.fillRect(0, y, 512, plankH - 2);
+        // Vân gỗ nhẹ
+        ctx.strokeStyle = 'rgba(18, 10, 6, 0.35)';
+        ctx.lineWidth = 1.2;
+        for (let g = 0; g < 6; g++) {
+          ctx.beginPath();
+          const gy = y + 8 + g * 9;
+          ctx.moveTo(0, gy);
+          ctx.bezierCurveTo(170, gy + ((g % 2) ? 3 : -3), 340, gy + ((g % 2) ? -3 : 3), 512, gy);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#150d08';
+        ctx.fillRect(0, y + plankH - 2, 512, 2);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(6, 6);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function makeNeonSignTexture(mainText, subText) {
+      const c = document.createElement('canvas');
+      c.width = 1024;
+      c.height = 256;
+      const ctx = c.getContext('2d');
+
+      ctx.fillStyle = '#130e0b';
+      ctx.fillRect(0, 0, 1024, 256);
+
+      ctx.strokeStyle = 'rgba(245, 179, 92, 0.55)';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(14, 14, 996, 228);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      ctx.shadowColor = '#f5b35c';
+      ctx.shadowBlur = 24;
+      ctx.fillStyle = '#ffe3b3';
+      ctx.font = 'bold 58px "Segoe UI", sans-serif';
+      ctx.fillText(mainText, 512, 104);
+
+      ctx.shadowColor = '#4de2d1';
+      ctx.shadowBlur = 16;
+      ctx.fillStyle = '#7bf5e8';
+      ctx.font = '600 28px "Segoe UI", sans-serif';
+      ctx.fillText(subText, 512, 176);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function makeMonitorTexture(accentHex, label) {
+      const c = document.createElement('canvas');
+      c.width = 384;
+      c.height = 224;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#0c1218';
+      ctx.fillRect(0, 0, 384, 224);
+
+      // Thanh tiêu đề
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      ctx.fillRect(0, 0, 384, 28);
+      ctx.fillStyle = accentHex;
+      ctx.font = 'bold 13px "Segoe UI", sans-serif';
+      ctx.fillText(label, 12, 19);
+
+      // Sóng âm / dòng code / timeline giả lập
+      for (let i = 0; i < 6; i++) {
+        ctx.fillStyle = i % 2 === 0 ? accentHex : 'rgba(255,255,255,0.22)';
+        const w = 80 + ((i * 53) % 240);
+        ctx.fillRect(16, 44 + i * 20, w, 9);
+      }
+
+      // Khung waveform dưới
+      ctx.strokeStyle = accentHex;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let x = 16; x < 368; x += 8) {
+        const y = 186 + Math.sin(x * 0.11) * 14 * Math.cos(x * 0.03);
+        if (x === 16) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function makeLabelTexture(nameText, subText, badgeColor) {
+      const c = document.createElement('canvas');
+      c.width = 420;
+      c.height = 112;
+      const ctx = c.getContext('2d');
+
+      ctx.clearRect(0, 0, 420, 112);
+      ctx.fillStyle = 'rgba(18, 13, 10, 0.86)';
+      ctx.strokeStyle = badgeColor;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.roundRect(8, 8, 404, 96, 20);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = badgeColor;
+      ctx.beginPath();
+      ctx.arc(38, 42, 9, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fff5e9';
+      ctx.font = 'bold 28px "Segoe UI", sans-serif';
+      ctx.fillText(nameText, 58, 50);
+
+      ctx.fillStyle = '#ccbca9';
+      ctx.font = '600 20px "Segoe UI", sans-serif';
+      ctx.fillText(subText, 30, 84);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    // =========================================================================
+    // 4. DỰNG KIẾN TRÚC PHIM TRƯỜNG 3D (SÀN GỖ, TƯỜNG, PHÒNG QC KÍNH, ĐẠO CỤ)
+    // =========================================================================
+    const walnutTex = makeWalnutFloorTexture();
+    const floorGeo = new THREE.PlaneGeometry(24, 20);
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: walnutTex,
+      roughness: 0.62,
+      metalness: 0.08,
+    });
+    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.receiveShadow = true;
+    scene.add(floorMesh);
+
+    const gridHelper = new THREE.GridHelper(24, 24, 0xf5b35c, 0x3b2a1e);
+    gridHelper.position.y = 0.01;
+    gridHelper.material.opacity = 0.22;
+    gridHelper.material.transparent = true;
+    scene.add(gridHelper);
+
+    // Tường sau & tường bên
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x1a130f, roughness: 0.86 });
+    const slatMat = new THREE.MeshStandardMaterial({ color: 0x382316, roughness: 0.7 });
+
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(24, 6.2, 0.3), wallMat);
+    backWall.position.set(0, 3.1, -9.2);
+    backWall.receiveShadow = true;
+    scene.add(backWall);
+
+    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.3, 6.2, 18.5), wallMat);
+    leftWall.position.set(-11.8, 3.1, 0);
+    leftWall.receiveShadow = true;
+    scene.add(leftWall);
+
+    // Thanh gỗ tiêu âm trên tường sau
+    for (let x = -10.5; x <= 10.5; x += 0.7) {
+      if (Math.abs(x) < 4.3) continue; // Chừa chỗ treo biển Neon
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.14, 5.4, 0.08), slatMat);
+      slat.position.set(x, 2.8, -9.02);
+      slat.castShadow = true;
+      scene.add(slat);
+    }
+
+    // Biển Neon phát sáng: AI FULL STUDIO · V52 SWARM
+    const signTex = makeNeonSignTexture('AI FULL STUDIO · V52 SWARM', 'PHIM TRƯỜNG ĐA TÁC TỬ · ROLE-ISOLATED PIPELINE');
+    const signMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(7.8, 1.95),
+      new THREE.MeshBasicMaterial({ map: signTex })
+    );
+    signMesh.position.set(0, 4.15, -8.98);
+    scene.add(signMesh);
+
+    const signLight = new THREE.PointLight(0xf5b35c, 1.3, 8);
+    signLight.position.set(0, 4.1, -8.2);
+    scene.add(signLight);
+
+    // -------------------------------------------------------------------------
+    // PHÒNG QC KÍNH TRONG SUỐT (Góc phải sau: quanh x=5.6, z=-3.5)
+    // -------------------------------------------------------------------------
+    const qcBoothGroup = new THREE.Group();
+    qcBoothGroup.position.set(5.6, 0, -3.5);
+    scene.add(qcBoothGroup);
+
+    const qcPlatform = new THREE.Mesh(
+      new THREE.BoxGeometry(4.6, 0.12, 4.4),
+      new THREE.MeshStandardMaterial({ color: 0x22292d, roughness: 0.45, metalness: 0.3 })
+    );
+    qcPlatform.position.y = 0.06;
+    qcPlatform.receiveShadow = true;
+    qcBoothGroup.add(qcPlatform);
+
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x9debe2,
+      transparent: true,
+      opacity: 0.18,
+      roughness: 0.12,
+      metalness: 0.05,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x2b3137, metalness: 0.7, roughness: 0.3 });
+
+    // 4 cột góc phòng QC
+    for (const [cx, cz] of [[-2.25, -2.15], [2.25, -2.15], [-2.25, 2.15], [2.25, 2.15]]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 3.1, 0.1), frameMat);
+      post.position.set(cx, 1.55, cz);
+      post.castShadow = true;
+      qcBoothGroup.add(post);
+    }
+
+    // 3 mặt kính + mặt trước chừa lối vào
+    const qcGlassBack = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 2.9), glassMat);
+    qcGlassBack.position.set(0, 1.55, -2.15);
+    qcBoothGroup.add(qcGlassBack);
+
+    const qcGlassRight = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 2.9), glassMat);
+    qcGlassRight.rotation.y = Math.PI / 2;
+    qcGlassRight.position.set(2.25, 1.55, 0);
+    qcBoothGroup.add(qcGlassRight);
+
+    const qcGlassLeft = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 2.9), glassMat);
+    qcGlassLeft.rotation.y = Math.PI / 2;
+    qcGlassLeft.position.set(-2.25, 1.55, 0);
+    qcBoothGroup.add(qcGlassLeft);
+
+    const qcRoofFrame = new THREE.Mesh(new THREE.BoxGeometry(4.65, 0.12, 4.45), frameMat);
+    qcRoofFrame.position.set(0, 3.12, 0);
+    qcBoothGroup.add(qcRoofFrame);
+
+    // Biển hiệu Phòng QC + Đèn hiệu trạng thái Đỏ/Xanh
+    const qcSignTex = makeNeonSignTexture('PHÒNG QC', 'GATE 1 · GATE 2 (>= 95/100 PASS)');
+    const qcSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.6, 0.65),
+      new THREE.MeshBasicMaterial({ map: qcSignTex })
+    );
+    qcSign.position.set(0, 2.78, 2.18);
+    qcBoothGroup.add(qcSign);
+
+    const qcBeaconMat = new THREE.MeshStandardMaterial({
+      color: 0x38e58c,
+      emissive: 0x38e58c,
+      emissiveIntensity: 1.6,
+      roughness: 0.2,
+    });
+    const qcBeacon = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.28, 16), qcBeaconMat);
+    qcBeacon.position.set(0, 3.32, 1.7);
+    qcBoothGroup.add(qcBeacon);
+
+    const qcBeaconLight = new THREE.PointLight(0x38e58c, 1.2, 6);
+    qcBeaconLight.position.set(0, 3.5, 1.7);
+    qcBoothGroup.add(qcBeaconLight);
+
+    // -------------------------------------------------------------------------
+    // ĐẠO CỤ PHIM TRƯỜNG: CÂY XANH, MÁY QUAY ĐIỆN ẢNH, SERVER RACK
+    // -------------------------------------------------------------------------
+    function createPottedPlant(x, z, scale = 1) {
+      const g = new THREE.Group();
+      g.position.set(x, 0, z);
+      g.scale.setScalar(scale);
+
+      const pot = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.32, 0.22, 0.52, 14),
+        new THREE.MeshStandardMaterial({ color: 0x9c5737, roughness: 0.72 })
+      );
+      pot.position.y = 0.26;
+      pot.castShadow = true;
+      g.add(pot);
+
+      const soil = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.29, 0.29, 0.05, 14),
+        new THREE.MeshStandardMaterial({ color: 0x2a1d15, roughness: 0.95 })
+      );
+      soil.position.y = 0.5;
+      g.add(soil);
+
+      const leafMat = new THREE.MeshStandardMaterial({ color: 0x2d6a4f, roughness: 0.58 });
+      for (let i = 0; i < 7; i++) {
+        const ang = (i / 7) * Math.PI * 2;
+        const stem = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.75, 6), leafMat);
+        stem.position.set(Math.cos(ang) * 0.22, 0.85 + (i % 2) * 0.14, Math.sin(ang) * 0.22);
+        stem.rotation.z = -Math.cos(ang) * 0.45;
+        stem.rotation.x = Math.sin(ang) * 0.45;
+        stem.castShadow = true;
+        g.add(stem);
+      }
+      scene.add(g);
+    }
+
+    createPottedPlant(-9.8, -7.4, 1.15);
+    createPottedPlant(9.8, -7.4, 1.15);
+    createPottedPlant(-9.8, 5.4, 1.0);
+    createPottedPlant(9.8, 5.4, 1.0);
+
+    // Máy quay điện ảnh tại trạm Đạo diễn (-4.2, 0, -1.6)
+    function createCinemaCamera(x, z, rotY) {
+      const camGrp = new THREE.Group();
+      camGrp.position.set(x, 0, z);
+      camGrp.rotation.y = rotY;
+
+      const metalMat = new THREE.MeshStandardMaterial({ color: 0x1a1c20, metalness: 0.65, roughness: 0.35 });
+      const brassMat = new THREE.MeshStandardMaterial({ color: 0xd99b43, metalness: 0.8, roughness: 0.25 });
+
+      // 3 chân tripod
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.02, 1.35, 8), metalMat);
+        leg.position.set(Math.cos(a) * 0.24, 0.62, Math.sin(a) * 0.24);
+        leg.rotation.z = Math.cos(a) * 0.26;
+        leg.rotation.x = -Math.sin(a) * 0.26;
+        leg.castShadow = true;
+        camGrp.add(leg);
+      }
+
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 0.48), metalMat);
+      body.position.set(0, 1.35, 0);
+      body.castShadow = true;
+      camGrp.add(body);
+
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.09, 0.26, 16), brassMat);
+      lens.rotation.x = Math.PI / 2;
+      lens.position.set(0, 1.35, 0.34);
+      camGrp.add(lens);
+
+      const tally = new THREE.Mesh(
+        new THREE.SphereGeometry(0.04, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0xff3b4e })
+      );
+      tally.position.set(0.12, 1.52, 0.16);
+      camGrp.add(tally);
+
+      scene.add(camGrp);
+      return tally;
+    }
+    const cameraTally = createCinemaCamera(-4.2, -1.7, Math.PI * 0.25);
+
+    // Server Rack tại trạm Ops / Tools (2.5, 0, -6.5)
+    const rackLedMats = [];
+    function createServerRack(x, z) {
+      const grp = new THREE.Group();
+      grp.position.set(x, 0, z);
+
+      const cab = new THREE.Mesh(
+        new THREE.BoxGeometry(0.95, 2.2, 0.72),
+        new THREE.MeshStandardMaterial({ color: 0x171b20, metalness: 0.6, roughness: 0.4 })
+      );
+      cab.position.y = 1.1;
+      cab.castShadow = true;
+      grp.add(cab);
+
+      for (let i = 0; i < 6; i++) {
+        const ledMat = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0x38e58c : 0x4de2d1 });
+        rackLedMats.push(ledMat);
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.045, 0.02), ledMat);
+        bar.position.set(0, 0.42 + i * 0.28, 0.37);
+        grp.add(bar);
+      }
+      scene.add(grp);
+    }
+    createServerRack(2.15, -6.45);
+
+    // =========================================================================
+    // 5. TẠO TRẠM BÀN LÀM VIỆC + AVATAR CÓ KHỚP CỬ ĐỘNG + HỆ THỐNG HOLOGRAM
+    // =========================================================================
+    const interactiveMeshes = [];
+    const stationInstances = {}; // stationKey -> object
+    let holoRingOuter, holoRingInner, holoCore;
+
+    function buildWorkstation(def) {
+      const root = new THREE.Group();
+      root.position.copy(def.pos);
+      root.rotation.y = def.rotY;
+      scene.add(root);
+
+      const deskMat = new THREE.MeshStandardMaterial({ color: 0x422a1b, roughness: 0.5, metalness: 0.1 });
+      const legMat = new THREE.MeshStandardMaterial({ color: 0x1d1e22, metalness: 0.7, roughness: 0.35 });
+      const accentHex = '#' + def.color.toString(16).padStart(6, '0');
+
+      if (def.style === 'coordinator') {
+        // Bàn điều phối Holographic trung tâm hình tròn
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.55, 0.78, 24), deskMat);
+        base.position.y = 0.39;
+        base.castShadow = true;
+        base.receiveShadow = true;
+        root.add(base);
+
+        const rim = new THREE.Mesh(
+          new THREE.TorusGeometry(1.46, 0.045, 12, 48),
+          new THREE.MeshStandardMaterial({ color: 0xf5b35c, emissive: 0xf5b35c, emissiveIntensity: 0.65 })
+        );
+        rim.rotation.x = Math.PI / 2;
+        rim.position.y = 0.78;
+        root.add(rim);
+
+        // Hologram xoay phía trên bàn Coordinator
+        holoRingOuter = new THREE.Mesh(
+          new THREE.TorusGeometry(0.68, 0.02, 10, 40),
+          new THREE.MeshBasicMaterial({ color: 0x4de2d1, transparent: true, opacity: 0.85 })
+        );
+        holoRingOuter.position.y = 1.48;
+        root.add(holoRingOuter);
+
+        holoRingInner = new THREE.Mesh(
+          new THREE.TorusGeometry(0.45, 0.018, 10, 32),
+          new THREE.MeshBasicMaterial({ color: 0xf5b35c, transparent: true, opacity: 0.9 })
+        );
+        holoRingInner.position.y = 1.48;
+        root.add(holoRingInner);
+
+        holoCore = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.22, 0),
+          new THREE.MeshStandardMaterial({
+            color: 0xffe0a3,
+            emissive: 0xf5b35c,
+            emissiveIntensity: 1.4,
+            wireframe: true,
+          })
+        );
+        holoCore.position.y = 1.48;
+        root.add(holoCore);
+      } else {
+        // Mặt bàn gỗ óc chó chuẩn + chân kim loại
+        const top = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.08, 1.08), deskMat);
+        top.position.y = 0.76;
+        top.castShadow = true;
+        top.receiveShadow = true;
+        root.add(top);
+
+        for (const [lx, lz] of [[-1.05, -0.44], [1.05, -0.44], [-1.05, 0.44], [1.05, 0.44]]) {
+          const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.74, 0.07), legMat);
+          leg.position.set(lx, 0.37, lz);
+          leg.castShadow = true;
+          root.add(leg);
+        }
+
+        // Hai màn hình phát sáng (Dual Monitors)
+        const monTex = makeMonitorTexture(accentHex, def.title.toUpperCase());
+        const monMat = new THREE.MeshBasicMaterial({ map: monTex });
+        for (const side of [-1, 1]) {
+          const monGrp = new THREE.Group();
+          monGrp.position.set(side * 0.46, 1.14, -0.26);
+          monGrp.rotation.y = -side * 0.22;
+
+          const frame = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.48, 0.04), legMat);
+          frame.castShadow = true;
+          monGrp.add(frame);
+
+          const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.42), monMat);
+          screen.position.z = 0.022;
+          monGrp.add(screen);
+
+          const stand = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.06), legMat);
+          stand.position.y = -0.28;
+          monGrp.add(stand);
+
+          root.add(monGrp);
+        }
+
+        // Đèn bàn ánh sáng vàng ấm
+        const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.04, 12), legMat);
+        lampBase.position.set(-0.95, 0.82, -0.25);
+        root.add(lampBase);
+        const lampArm = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.42, 8), legMat);
+        lampArm.position.set(-0.95, 1.02, -0.25);
+        root.add(lampArm);
+        const lampShade = new THREE.Mesh(
+          new THREE.ConeGeometry(0.14, 0.16, 14),
+          new THREE.MeshStandardMaterial({ color: 0xd99b43, emissive: 0xf5b35c, emissiveIntensity: 0.45 })
+        );
+        lampShade.position.set(-0.9, 1.22, -0.2);
+        lampShade.rotation.z = -0.3;
+        root.add(lampShade);
+      }
+
+      // Vòng trạng thái dưới sàn + Hào quang [done] + Đèn cảnh báo FAIL
+      const baseRingMat = new THREE.MeshBasicMaterial({
+        color: def.color,
+        transparent: true,
+        opacity: 0.32,
+        side: THREE.DoubleSide,
+      });
+      const baseRing = new THREE.Mesh(new THREE.RingGeometry(1.15, 1.32, 36), baseRingMat);
+      baseRing.rotation.x = -Math.PI / 2;
+      baseRing.position.y = 0.02;
+      root.add(baseRing);
+
+      // Avatar có khớp động (ngồi trước bàn)
+      const avatarGrp = new THREE.Group();
+      const seatZ = def.style === 'coordinator' ? 1.75 : 0.72;
+      avatarGrp.position.set(0, 0, seatZ);
+      avatarGrp.rotation.y = Math.PI; // Quay mặt vào bàn
+      root.add(avatarGrp);
+
+      // Ghế văn phòng tối giản
+      const chairSeat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.07, 0.48), legMat);
+      chairSeat.position.y = 0.45;
+      avatarGrp.add(chairSeat);
+      const chairBack = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.56, 0.07), legMat);
+      chairBack.position.set(0, 0.76, -0.22);
+      avatarGrp.add(chairBack);
+
+      // Thân avatar
+      const bodyGrp = new THREE.Group();
+      bodyGrp.position.y = 0.48;
+      avatarGrp.add(bodyGrp);
+
+      const torsoMat = new THREE.MeshStandardMaterial({ color: def.color, roughness: 0.52, metalness: 0.12 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: 0xf0c9a5, roughness: 0.65 });
+
+      const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.52, 12), torsoMat);
+      torso.position.y = 0.28;
+      torso.castShadow = true;
+      bodyGrp.add(torso);
+
+      const headGrp = new THREE.Group();
+      headGrp.position.y = 0.68;
+      bodyGrp.add(headGrp);
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 16), skinMat);
+      head.castShadow = true;
+      headGrp.add(head);
+
+      const visor = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, 0.06, 0.1),
+        new THREE.MeshStandardMaterial({ color: 0x18222a, emissive: def.color, emissiveIntensity: 0.38 })
+      );
+      visor.position.set(0, 0.02, 0.13);
+      headGrp.add(visor);
+
+      // Tay trái & tay phải có khớp vai để gõ phím mượt
+      const leftArmPivot = new THREE.Group();
+      leftArmPivot.position.set(-0.23, 0.48, 0.04);
+      bodyGrp.add(leftArmPivot);
+      const leftArm = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.05, 0.36, 10), torsoMat);
+      leftArm.position.set(0, -0.14, 0.14);
+      leftArm.rotation.x = -Math.PI * 0.38;
+      leftArmPivot.add(leftArm);
+
+      const rightArmPivot = new THREE.Group();
+      rightArmPivot.position.set(0.23, 0.48, 0.04);
+      bodyGrp.add(rightArmPivot);
+      const rightArm = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.05, 0.36, 10), torsoMat);
+      rightArm.position.set(0, -0.14, 0.14);
+      rightArm.rotation.x = -Math.PI * 0.38;
+      rightArmPivot.add(rightArm);
+
+      // Hào quang xanh lá khi [done]
+      const doneHalo = new THREE.Mesh(
+        new THREE.TorusGeometry(0.28, 0.024, 10, 32),
+        new THREE.MeshBasicMaterial({ color: 0x38e58c, transparent: true, opacity: 0.92 })
+      );
+      doneHalo.rotation.x = Math.PI / 2;
+      doneHalo.position.set(0, 1.54, 0);
+      doneHalo.visible = false;
+      avatarGrp.add(doneHalo);
+
+      // Đèn cảnh báo đỏ/hổ phách khi FAIL / Stall
+      const failBeacon = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.14, 0),
+        new THREE.MeshBasicMaterial({ color: 0xff5b69 })
+      );
+      failBeacon.position.set(0, 1.72, 0);
+      failBeacon.visible = false;
+      avatarGrp.add(failBeacon);
+
+      // Bảng tên nổi (Sprite) phía trên trạm
+      const spriteMat = new THREE.SpriteMaterial({
+        map: makeLabelTexture(def.title, 'Chờ dữ liệu...', accentHex),
+        transparent: true,
+        depthTest: false,
+      });
+      const labelSprite = new THREE.Sprite(spriteMat);
+      labelSprite.position.set(0, 2.35, 0);
+      labelSprite.scale.set(2.25, 0.6, 1);
+      root.add(labelSprite);
+
+      // Hitbox vô hình giúp click Raycaster nhạy & chính xác
+      const hitbox = new THREE.Mesh(
+        new THREE.BoxGeometry(2.6, 2.4, 2.1),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      hitbox.position.set(0, 1.2, 0.25);
+      hitbox.userData.stationKey = def.key;
+      root.add(hitbox);
+      interactiveMeshes.push(hitbox);
+
+      stationInstances[def.key] = {
+        def,
+        root,
+        avatarGrp,
+        bodyGrp,
+        headGrp,
+        leftArmPivot,
+        rightArmPivot,
+        baseRingMat,
+        doneHalo,
+        failBeacon,
+        labelSprite,
+        memberName: null,
+        memberData: null,
+        lastLabelSig: '',
+      };
+    }
+
+    Object.values(STATION_DEFS).forEach(buildWorkstation);
+
+    // =========================================================================
+    // 6. QUẢ CẦU DỮ LIỆU BAY THEO QUỸ ĐẠO BÉZIER CONG GIỮA CÁC BÀN
+    // =========================================================================
+    const activeOrbs = [];
+    const orbGeo = new THREE.SphereGeometry(0.13, 14, 14);
+
+    function spawnDataOrb(fromKey, toKey, colorHex = 0x4de2d1) {
+      const fromSt = stationInstances[fromKey];
+      const toSt = stationInstances[toKey];
+      if (!fromSt || !toSt || fromKey === toKey) return;
+
+      const p0 = fromSt.def.pos.clone().add(new THREE.Vector3(0, 1.35, 0));
+      const p2 = toSt.def.pos.clone().add(new THREE.Vector3(0, 1.35, 0));
+      const mid = p0.clone().add(p2).multiplyScalar(0.5);
+      mid.y += 2.1 + p0.distanceTo(p2) * 0.18;
+
+      const curve = new THREE.QuadraticBezierCurve3(p0, mid, p2);
+
+      // Vệt cung cong nhẹ mờ dần
+      const pts = curve.getPoints(28);
+      const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+      const lineMat = new THREE.LineBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.45,
+      });
+      const arcLine = new THREE.Line(lineGeo, lineMat);
+      scene.add(arcLine);
+
+      const orbMat = new THREE.MeshBasicMaterial({ color: colorHex });
+      const orbMesh = new THREE.Mesh(orbGeo, orbMat);
+      scene.add(orbMesh);
+
+      activeOrbs.push({
+        curve,
+        orbMesh,
+        arcLine,
+        lineMat,
+        progress: 0,
+        speed: 0.72,
+      });
+    }
+
+    function updateDataOrbs(dt) {
+      for (let i = activeOrbs.length - 1; i >= 0; i--) {
+        const o = activeOrbs[i];
+        o.progress += dt * o.speed;
+        if (o.progress >= 1) {
+          scene.remove(o.orbMesh);
+          scene.remove(o.arcLine);
+          o.arcLine.geometry.dispose();
+          o.lineMat.dispose();
+          o.orbMesh.material.dispose();
+          activeOrbs.splice(i, 1);
+          continue;
+        }
+        const pos = o.curve.getPoint(o.progress);
+        o.orbMesh.position.copy(pos);
+        o.lineMat.opacity = Math.max(0, 0.5 * (1 - o.progress));
+      }
+    }
+
+    // =========================================================================
+    // 7. ĐIỀU KHIỂN CAMERA MƯỢT + RAYCASTER CHỌN TRẠM
+    // =========================================================================
+    const CAMERA_PRESETS = {
+      overview: { pos: new THREE.Vector3(11.8, 9.6, 13.8), target: new THREE.Vector3(0, 1.0, -0.6) },
+      qc: { pos: new THREE.Vector3(2.2, 3.3, 1.6), target: new THREE.Vector3(5.6, 1.2, -3.5) },
+      top: { pos: new THREE.Vector3(0.01, 18.8, 2.2), target: new THREE.Vector3(0, 0, -1.2) },
+    };
+
+    let camTransition = null;
+
+    function flyCameraTo(pos, target) {
+      camTransition = {
+        startPos: camera.position.clone(),
+        startTarget: controls.target.clone(),
+        endPos: pos.clone(),
+        endTarget: target.clone(),
+        t: 0,
+      };
+    }
+
+    document.querySelectorAll('[data-cam]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-cam]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        const preset = CAMERA_PRESETS[btn.dataset.cam];
+        if (preset) flyCameraTo(preset.pos, preset.target);
+      });
+    });
+
+    const btnAutoRotate = document.getElementById('btn-autorotate');
+    btnAutoRotate.addEventListener('click', () => {
+      controls.autoRotate = !controls.autoRotate;
+      btnAutoRotate.classList.toggle('active', controls.autoRotate);
+    });
+
+    // Inspector card DOM
+    const inspectorCard = document.getElementById('inspector-card');
+    let selectedStationKey = null;
+
+    function openInspectorForStation(stationKey) {
+      const st = stationInstances[stationKey];
+      if (!st) return;
+      selectedStationKey = stationKey;
+
+      // Focus camera mượt vào trạm được chọn
+      const dir = st.def.pos.clone().normalize();
+      if (dir.lengthSq() < 0.01) dir.set(0.4, 0, 1).normalize();
+      const camPos = st.def.pos.clone().add(new THREE.Vector3(dir.x * 3.8 + 1.8, 3.2, dir.z * 3.8 + 3.4));
+      const lookAt = st.def.pos.clone().add(new THREE.Vector3(0, 1.15, 0));
+      flyCameraTo(camPos, lookAt);
+
+      refreshInspectorCard();
+      inspectorCard.classList.add('visible');
+    }
+
+    function translateState(m) {
+      if (!m) return 'Trạm dự phòng';
+      if (m.has_fail) return '⚠ Cảnh báo FAIL / Cần kiểm tra';
+      if (m.has_done) return '✅ Hoàn tất ([done])';
+      if (m.state === 'working') return '⚡ Đang xử lý';
+      if (m.state === 'waiting') return '⏳ Đang chờ lệnh';
+      if (m.state === 'killed') return '⛔ Đã đóng';
+      if (m.state === 'stopped') return '⏸ Tạm dừng';
+      return m.state || '—';
+    }
+
+    function refreshInspectorCard() {
+      if (!selectedStationKey) return;
+      const st = stationInstances[selectedStationKey];
+      if (!st) return;
+      const m = st.memberData;
+      const name = st.memberName || st.def.key;
+      const extraMeta = EXTRA_ROLE_META[name] || {};
+
+      document.getElementById('insp-name').textContent = '@' + name;
+      document.getElementById('insp-role').textContent = extraMeta.vnRole || st.def.vnRole;
+      document.getElementById('insp-state').textContent = translateState(m);
+      document.getElementById('insp-model').textContent = (m && m.model) ? m.model : '—';
+      document.getElementById('insp-folder').textContent = extraMeta.ownedFolder || st.def.ownedFolder;
+      document.getElementById('insp-seq').textContent = (m && m.latest_seq) ? `#${m.latest_seq} · ${m.latest_time || ''}` : 'Chưa phát biểu';
+      document.getElementById('insp-msg').textContent = (m && m.latest_text) ? m.latest_text : 'Chưa có bài đăng trên bảng tin.';
+    }
+
+    document.getElementById('insp-close').addEventListener('click', () => {
+      selectedStationKey = null;
+      inspectorCard.classList.remove('visible');
+    });
+
+    // Raycaster click trên canvas
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let pointerDownPos = { x: 0, y: 0 };
+
+    renderer.domElement.addEventListener('pointerdown', (e) => {
+      pointerDownPos = { x: e.clientX, y: e.clientY };
+    });
+
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      const dx = e.clientX - pointerDownPos.x;
+      const dy = e.clientY - pointerDownPos.y;
+      if (dx * dx + dy * dy > 36) return; // Bỏ qua nếu đang kéo xoay camera
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(interactiveMeshes, false);
+      if (hits.length > 0) {
+        const key = hits[0].object.userData.stationKey;
+        if (key) openInspectorForStation(key);
+      }
+    });
+
+    renderer.domElement.addEventListener('pointermove', (e) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(interactiveMeshes, false);
+      renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
+    });
+
+    // =========================================================================
+    // 8. ĐỒNG BỘ DỮ LIỆU SWARM LIVE + CHẾ ĐỘ MÔ PHỎNG V52 (EPISODE M02)
+    // =========================================================================
+    let isDemoMode = false;
+    let lastLiveState = null;
+    let lastSeenSeq = 0;
+    let agentToStationMap = {};
+
+    const DEMO_STEPS = [
+      {
+        from: 'showrunner',
+        to: 'director',
+        title: 'Bước 1/6 · Showrunner → Director (Tập M02)',
+        desc: 'Xuất episode_blueprint.json (75s · Hook: HITCHCOCK_SECRET · Kiểm tra Variety Ledger đạt chuẩn chống lặp 2 tập).',
+        working: ['showrunner'],
+        done: ['coordinator'],
+        qcState: 'idle',
+      },
+      {
+        from: 'director',
+        to: 'qc-auditor',
+        title: 'Bước 2/6 · Director → QC Gate 1',
+        desc: 'Hoàn tất 20 cổng tiền kỳ + 3 ref nhân vật, bắn keyframes Check_KFs.jpg và nộp Phòng QC chấm điểm Gate 1.',
+        working: ['director', 'qc-auditor'],
+        done: ['showrunner'],
+        qcState: 'checking',
+      },
+      {
+        from: 'qc-auditor',
+        to: 'producer',
+        title: 'Bước 3/6 · Gate 1 PASS (97/100) → Producer',
+        desc: 'Phòng QC xác nhận Cast 1:1 Lock & Seat Lock chuẩn 97/100 PASS! Mở khóa Producer chạy Full Muse (max 5 luồng).',
+        working: ['producer'],
+        done: ['showrunner', 'director', 'qc-auditor'],
+        qcState: 'pass',
+      },
+      {
+        from: 'producer',
+        to: 'qc-auditor',
+        title: 'Bước 4/6 · Producer → QC Gate 2',
+        desc: 'Khóa thoại STRICT SILENCE, faster-whisper anti-repeat, dựng màu Kodak 2383 + Mix 4-bus -14.0 LUFS + CTA X=540.',
+        working: ['qc-auditor'],
+        done: ['showrunner', 'director', 'producer'],
+        qcState: 'checking',
+      },
+      {
+        from: 'qc-auditor',
+        to: 'ops',
+        title: 'Bước 5/6 · Gate 2 PASS (96/100) → Ops',
+        desc: 'Phòng QC chấm Final Video 96/100 (0 Hard Fail)! Bàn giao Ops ký .qc_pass.json & đồng bộ 4 nơi SHA256.',
+        working: ['ops'],
+        done: ['showrunner', 'director', 'producer', 'qc-auditor'],
+        qcState: 'pass',
+      },
+      {
+        from: 'ops',
+        to: 'coordinator',
+        title: 'Bước 6/6 · Ops → Coordinator (Mở khóa tập kế tiếp)',
+        desc: 'Đã cập nhật SERIES_VARIETY_LEDGER.json + preview 540x960. Tập M02 hoàn tất — giải phóng Single-Slot cho tập M03!',
+        working: ['coordinator'],
+        done: ['showrunner', 'director', 'producer', 'qc-auditor', 'ops'],
+        qcState: 'pass',
+      },
+    ];
+
+    let demoStepIndex = 0;
+    let demoElapsed = 0;
+    let demoMessages = [];
+
+    function buildDemoState(stepIdx) {
+      const step = DEMO_STEPS[stepIdx];
+      const names = ['coordinator', 'showrunner', 'director', 'producer', 'qc-auditor', 'ops'];
+      const members = {};
+      for (const n of names) {
+        const isWorking = step.working.includes(n);
+        const isDone = step.done.includes(n);
+        members[n] = {
+          name: n,
+          role: n === 'coordinator' ? 'coordinator' : 'worker',
+          state: isWorking ? 'working' : 'waiting',
+          model: 'gemini-4-hydrogen-high',
+          has_done: isDone,
+          has_fail: false,
+          latest_seq: 100 + stepIdx,
+          latest_time: 'Mô phỏng V52',
+          latest_text: n === step.from ? step.desc : (isDone ? '[done] Hoàn thành công đoạn M02.' : 'Đang trực trạm...'),
+        };
+      }
+      return {
+        title: 'MÔ PHỎNG V52 · TẬP M02 (PIPELINE PHIM TRƯỜNG)',
+        goal: {
+          title: 'Mô phỏng Tập M02',
+          line: 'Showrunner → Director → Gate 1 → Producer → Gate 2 → Ops → Next Episode',
+        },
+        members,
+        messages: demoMessages,
+        head_seq: demoMessages.length ? demoMessages[demoMessages.length - 1].seq : 0,
+        ledger: {
+          episode_count: 2,
+          recent_episodes: [
+            { episode_id: 'M01', hook_mode: 'IN_MEDIA_RES', score: 96 },
+            { episode_id: 'M02', hook_mode: 'HITCHCOCK_SECRET', score: 97 },
+          ],
+        },
+        _qcState: step.qcState,
+      };
+    }
+
+    function pushDemoStep(stepIdx) {
+      const step = DEMO_STEPS[stepIdx];
+      const fromKey = NAME_TO_STATION[step.from] || 'coord';
+      const toKey = NAME_TO_STATION[step.to] || 'coord';
+      const orbColor = step.qcState === 'pass' ? 0x38e58c : 0xf5b35c;
+      spawnDataOrb(fromKey, toKey, orbColor);
+
+      const seq = (demoMessages.length ? demoMessages[demoMessages.length - 1].seq : 0) + 1;
+      demoMessages.push({
+        seq,
+        agent: step.from,
+        text: `@${step.to} ${step.qcState === 'pass' ? '[done] ' : ''}${step.desc}`,
+        time: new Date().toLocaleTimeString('vi-VN', { hour12: false }),
+        mentions: [step.to],
+        is_done: step.qcState === 'pass',
+        is_fail: false,
+      });
+      if (demoMessages.length > 24) demoMessages.shift();
+
+      document.getElementById('demo-step-title').textContent = step.title;
+      document.getElementById('demo-step-desc').textContent = step.desc;
+      applyStateToSceneAndHud(buildDemoState(stepIdx), false);
+    }
+
+    // Áp dụng state (Live hoặc Demo) lên 3D & HUD
+    function applyStateToSceneAndHud(state, checkNewOrbs = true) {
+      if (!state) return;
+
+      const membersObj = state.members || {};
+      const memberEntries = Object.values(membersObj);
+
+      // Map tên thành viên -> stationKey không trùng lặp
+      const usedStations = new Set();
+      agentToStationMap = {};
+      const allKeys = Object.keys(stationInstances);
+
+      for (const m of memberEntries) {
+        const preferred = NAME_TO_STATION[m.name];
+        let assigned = null;
+        if (preferred && !usedStations.has(preferred)) {
+          assigned = preferred;
+        } else {
+          assigned = allKeys.find((k) => !usedStations.has(k)) || preferred || 'extra';
+        }
+        usedStations.add(assigned);
+        agentToStationMap[m.name] = assigned;
+      }
+
+      // Reset các trạm không có thành viên trong chế độ hiện tại
+      for (const key of allKeys) {
+        const st = stationInstances[key];
+        const matchedMember = memberEntries.find((m) => agentToStationMap[m.name] === key);
+        if (!matchedMember) {
+          st.memberName = null;
+          st.memberData = null;
+          st.avatarGrp.visible = false;
+          st.doneHalo.visible = false;
+          st.failBeacon.visible = false;
+          st.baseRingMat.opacity = 0.14;
+          const sig = `empty:${key}`;
+          if (st.lastLabelSig !== sig) {
+            st.lastLabelSig = sig;
+            st.labelSprite.material.map.dispose();
+            st.labelSprite.material.map = makeLabelTexture(st.def.title, 'Trạm sẵn sàng', '#7a6c5d');
+            st.labelSprite.material.needsUpdate = true;
+          }
+          continue;
+        }
+
+        st.memberName = matchedMember.name;
+        st.memberData = matchedMember;
+        st.avatarGrp.visible = !matchedMember.killed;
+        st.doneHalo.visible = Boolean(matchedMember.has_done && !matchedMember.has_fail);
+        st.failBeacon.visible = Boolean(matchedMember.has_fail || matchedMember.killed || matchedMember.state === 'stopped');
+
+        let statusText = 'Đang chờ';
+        let badgeColor = '#f5b35c';
+        if (matchedMember.has_fail) {
+          statusText = 'Cảnh báo FAIL';
+          badgeColor = '#ff5b69';
+        } else if (matchedMember.has_done) {
+          statusText = 'Hoàn tất [done]';
+          badgeColor = '#38e58c';
+        } else if (matchedMember.state === 'working') {
+          statusText = 'Đang xử lý...';
+          badgeColor = '#4de2d1';
+        }
+
+        const sig = `${matchedMember.name}:${statusText}`;
+        if (st.lastLabelSig !== sig) {
+          st.lastLabelSig = sig;
+          st.labelSprite.material.map.dispose();
+          st.labelSprite.material.map = makeLabelTexture('@' + matchedMember.name, statusText, badgeColor);
+          st.labelSprite.material.needsUpdate = true;
+        }
+      }
+
+      // Cập nhật màu đèn hiệu Phòng QC
+      const qcMember = membersObj['qc-auditor'] || membersObj['verifier'];
+      let qcHex = 0xf5b35c; // Vàng chờ / đang kiểm tra
+      if (state._qcState === 'pass' || (qcMember && qcMember.has_done && !qcMember.has_fail)) {
+        qcHex = 0x38e58c; // Xanh PASS
+      } else if ((qcMember && qcMember.has_fail) || (state.messages || []).some((m) => m.is_fail && m.seq === state.head_seq)) {
+        qcHex = 0xff5b69; // Đỏ FAIL
+      }
+      qcBeaconMat.color.setHex(qcHex);
+      qcBeaconMat.emissive.setHex(qcHex);
+      qcBeaconLight.color.setHex(qcHex);
+
+      // Tạo quả cầu dữ liệu bay khi có tin nhắn mới trên bảng tin Live
+      if (checkNewOrbs && Array.isArray(state.messages)) {
+        const fresh = state.messages.filter((m) => m.seq > lastSeenSeq);
+        if (lastSeenSeq > 0 && fresh.length > 0) {
+          for (const msg of fresh.slice(-4)) {
+            const fromKey = agentToStationMap[msg.agent] || 'coord';
+            const targets = msg.mentions && msg.mentions.length ? msg.mentions : ['coordinator'];
+            for (const t of targets) {
+              const toKey = agentToStationMap[t] || NAME_TO_STATION[t] || 'coord';
+              const orbCol = msg.is_fail ? 0xff5b69 : (msg.is_done ? 0x38e58c : 0x4de2d1);
+              spawnDataOrb(fromKey, toKey, orbCol);
+            }
+          }
+        }
+        if (state.head_seq > lastSeenSeq) {
+          lastSeenSeq = state.head_seq;
+        }
+      }
+
+      // Cập nhật HUD trên cùng
+      document.getElementById('swarm-title').textContent = state.title || 'V52 Swarm Studio';
+      document.getElementById('swarm-goal').textContent = (state.goal && state.goal.line) ? state.goal.line : 'Phòng điều phối đa tác tử V52';
+
+      const workingCnt = memberEntries.filter((m) => m.state === 'working').length;
+      const doneCnt = memberEntries.filter((m) => m.has_done).length;
+      document.getElementById('count-pill').textContent = `${memberEntries.length} TV · ${workingCnt} chạy · ${doneCnt} xong`;
+      document.getElementById('seq-pill').textContent = `#${state.head_seq || 0}`;
+
+      // Variety Ledger nếu có
+      const ledgerStrip = document.getElementById('ledger-strip');
+      if (state.ledger && Array.isArray(state.ledger.recent_episodes)) {
+        const eps = state.ledger.recent_episodes.map((e) => `${e.episode_id}(${e.hook_mode || '?'})`).join(' · ');
+        ledgerStrip.textContent = `📒 Sổ Cái Đa Dạng (${state.ledger.episode_count} tập): ${eps || 'Trống'}`;
+        ledgerStrip.classList.add('visible');
+      } else {
+        ledgerStrip.classList.remove('visible');
+      }
+
+      // Roster chips bấm để focus nhanh
+      const rosterStrip = document.getElementById('roster-strip');
+      rosterStrip.innerHTML = '';
+      for (const m of memberEntries) {
+        const chip = document.createElement('button');
+        chip.className = 'roster-chip';
+        const dotColor = m.has_fail ? '#ff5b69' : (m.has_done ? '#38e58c' : (m.state === 'working' ? '#4de2d1' : '#f5b35c'));
+        chip.innerHTML = `<span class="chip-dot" style="background:${dotColor}"></span><span>@${m.name}</span>`;
+        chip.addEventListener('click', () => {
+          const sk = agentToStationMap[m.name];
+          if (sk) openInspectorForStation(sk);
+        });
+        rosterStrip.appendChild(chip);
+      }
+
+      // Render bảng tin (mới nhất lên trên cho dễ theo dõi)
+      const feed = document.getElementById('board-feed');
+      const msgs = (state.messages || []).slice().reverse();
+      feed.innerHTML = '';
+      if (!msgs.length) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'color:#9f8f80; font-size:12px; text-align:center; padding:24px 8px;';
+        empty.textContent = 'Chưa có bài đăng nào trên bảng tin Swarm.';
+        feed.appendChild(empty);
+      } else {
+        for (const msg of msgs) {
+          const card = document.createElement('div');
+          card.className = 'msg-card' + (msg.is_done ? ' is-done' : '') + (msg.is_fail ? ' is-fail' : '');
+
+          const mentionsHtml = (msg.mentions || [])
+            .map((t) => `<span class="mention-pill">@${escapeHtml(t)}</span>`)
+            .join('');
+
+          const shortText = msg.text.length > 320 ? msg.text.slice(0, 320) + '…' : msg.text;
+          card.innerHTML = `
+            <div class="msg-meta">
+              <div class="msg-sender-wrap">
+                <span class="seq-badge">#${msg.seq}</span>
+                <span class="sender-badge">@${escapeHtml(msg.agent)}</span>
+                ${msg.is_done ? '<span class="tag-done">[done]</span>' : ''}
+                ${msg.is_fail ? '<span class="tag-fail">FAIL</span>' : ''}
+              </div>
+              <span class="msg-time">${escapeHtml((msg.time || '').slice(11) || msg.time || '')}</span>
+            </div>
+            ${mentionsHtml ? `<div class="msg-mentions">${mentionsHtml}</div>` : ''}
+            <div class="msg-body">${escapeHtml(shortText)}</div>
+          `;
+          card.addEventListener('click', () => {
+            const sk = agentToStationMap[msg.agent];
+            if (sk) openInspectorForStation(sk);
+          });
+          feed.appendChild(card);
+        }
+      }
+
+      refreshInspectorCard();
+    }
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // Nút bật/tắt Mô phỏng V52 & Bảng tin
+    const btnDemo = document.getElementById('btn-demo-toggle');
+    const demoBanner = document.getElementById('demo-banner');
+    const connPill = document.getElementById('conn-pill');
+    const connLabel = document.getElementById('conn-label');
+
+    btnDemo.addEventListener('click', () => {
+      isDemoMode = !isDemoMode;
+      btnDemo.classList.toggle('active', isDemoMode);
+      demoBanner.classList.toggle('visible', isDemoMode);
+      connPill.classList.toggle('demo', isDemoMode);
+      connPill.classList.remove('offline');
+
+      if (isDemoMode) {
+        connLabel.textContent = 'Mô phỏng V52';
+        demoStepIndex = 0;
+        demoElapsed = 0;
+        demoMessages = [];
+        pushDemoStep(0);
+      } else {
+        connLabel.textContent = 'Live · 1.2s';
+        if (lastLiveState) applyStateToSceneAndHud(lastLiveState, false);
+        else pollLiveState();
+      }
+    });
+
+    const rightPanel = document.getElementById('right-panel');
+    const btnBoardToggle = document.getElementById('btn-board-toggle');
+    function toggleBoardPanel() {
+      const collapsed = rightPanel.classList.toggle('collapsed');
+      btnBoardToggle.classList.toggle('active', !collapsed);
+    }
+    btnBoardToggle.addEventListener('click', toggleBoardPanel);
+    document.getElementById('btn-panel-collapse').addEventListener('click', toggleBoardPanel);
+
+    // Poll /api/state mỗi 1.2 giây
+    async function pollLiveState() {
+      try {
+        const res = await fetch('/api/state', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        lastLiveState = data;
+        if (!isDemoMode) {
+          connPill.classList.remove('offline');
+          connLabel.textContent = data.swarm_connected ? 'Live · 1.2s' : 'Sẵn sàng (Trống)';
+          applyStateToSceneAndHud(data, true);
+        }
+      } catch (err) {
+        if (!isDemoMode) {
+          connPill.classList.add('offline');
+          connLabel.textContent = 'Mất kết nối API';
+        }
+      }
+    }
+
+    pollLiveState();
+    setInterval(pollLiveState, 1200);
+
+    // =========================================================================
+    // 9. VÒNG LẶP ANIMATION 60FPS
+    // =========================================================================
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.08);
+      const elapsed = clock.elapsedTime;
+
+      // Xoay Hologram trung tâm
+      if (holoRingOuter && holoRingInner && holoCore) {
+        holoRingOuter.rotation.x = Math.PI * 0.35 + Math.sin(elapsed * 0.8) * 0.25;
+        holoRingOuter.rotation.y = elapsed * 0.65;
+        holoRingInner.rotation.y = -elapsed * 1.1;
+        holoRingInner.rotation.z = elapsed * 0.5;
+        holoCore.rotation.y = elapsed * 0.9;
+        holoCore.position.y = 1.48 + Math.sin(elapsed * 2.1) * 0.06;
+      }
+
+      // Nhấp nháy đèn REC máy quay & Server Rack
+      if (cameraTally) {
+        cameraTally.visible = Math.floor(elapsed * 2) % 2 === 0;
+      }
+      rackLedMats.forEach((mat, idx) => {
+        const pulse = 0.4 + 0.6 * Math.abs(Math.sin(elapsed * 3.2 + idx * 1.1));
+        mat.color.setHSL(idx % 2 === 0 ? 0.41 : 0.48, 0.85, 0.25 + pulse * 0.35);
+      });
+
+      // Chuyển động nhân vật tại các bàn (gõ phím khi working, thở nhẹ khi waiting)
+      Object.values(stationInstances).forEach((st, idx) => {
+        if (!st.avatarGrp.visible) return;
+        const m = st.memberData;
+        const isWorking = m && m.state === 'working';
+
+        if (isWorking) {
+          st.leftArmPivot.rotation.x = Math.sin(elapsed * 11 + idx) * 0.22;
+          st.rightArmPivot.rotation.x = Math.cos(elapsed * 11.8 + idx) * 0.22;
+          st.headGrp.rotation.x = -0.1 + Math.sin(elapsed * 2.4 + idx) * 0.05;
+          st.bodyGrp.position.y = 0.48 + Math.sin(elapsed * 4.5 + idx) * 0.012;
+          st.baseRingMat.opacity = 0.55 + Math.sin(elapsed * 4) * 0.2;
+        } else {
+          st.leftArmPivot.rotation.x = THREE.MathUtils.lerp(st.leftArmPivot.rotation.x, 0.08, 0.08);
+          st.rightArmPivot.rotation.x = THREE.MathUtils.lerp(st.rightArmPivot.rotation.x, 0.08, 0.08);
+          st.headGrp.rotation.x = Math.sin(elapsed * 1.1 + idx) * 0.03;
+          st.bodyGrp.position.y = 0.48 + Math.sin(elapsed * 1.6 + idx) * 0.018;
+          st.baseRingMat.opacity = 0.24;
+        }
+
+        if (st.doneHalo.visible) {
+          st.doneHalo.position.y = 1.54 + Math.sin(elapsed * 2.6 + idx) * 0.04;
+          st.doneHalo.rotation.z = elapsed * 1.4;
+        }
+        if (st.failBeacon.visible) {
+          st.failBeacon.rotation.y = elapsed * 2.8;
+          st.failBeacon.scale.setScalar(0.9 + Math.sin(elapsed * 6) * 0.2);
+        }
+      });
+
+      // Tiến độ tự động cho Demo V52 (mỗi bước 3.6 giây)
+      if (isDemoMode) {
+        demoElapsed += dt;
+        if (demoElapsed >= 3.6) {
+          demoElapsed = 0;
+          demoStepIndex = (demoStepIndex + 1) % DEMO_STEPS.length;
+          pushDemoStep(demoStepIndex);
+        }
+      }
+
+      // Chuyển động mượt cho Camera preset / Focus
+      if (camTransition) {
+        camTransition.t = Math.min(1, camTransition.t + dt * 2.1);
+        const ease = 1 - Math.pow(1 - camTransition.t, 3);
+        camera.position.lerpVectors(camTransition.startPos, camTransition.endPos, ease);
+        controls.target.lerpVectors(camTransition.startTarget, camTransition.endTarget, ease);
+        if (camTransition.t >= 1) camTransition = null;
+      }
+
+      updateDataOrbs(dt);
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    animate();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>

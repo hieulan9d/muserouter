@@ -66,13 +66,15 @@ class MediaStore:
         cutoff = time.time() - max_age_seconds
         removed = 0
         for child in self.root.iterdir():
-            if (
-                child.is_file()
-                and _SAFE_NAME.match(child.name)
-                and child.stat().st_mtime < cutoff
-            ):
-                child.unlink()
-                removed += 1
+            if not _SAFE_NAME.fullmatch(child.name) or child.is_symlink():
+                continue
+            try:
+                if child.is_file() and child.stat().st_mtime < cutoff:
+                    child.unlink()
+                    removed += 1
+            except (FileNotFoundError, PermissionError):
+                # Another cleanup removed it, or a Windows client is reading it.
+                continue
         return removed
 
     @staticmethod

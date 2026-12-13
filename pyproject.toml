@@ -11,6 +11,7 @@ license = { text = "MIT" }
 requires-python = ">=3.10"
 authors = [{ name = "www222fff" }]
 dependencies = [
+    "psutil>=5.9",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
     "pydantic>=2.9",

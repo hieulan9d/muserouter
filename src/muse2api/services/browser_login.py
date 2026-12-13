@@ -16,6 +16,7 @@ import logging
 import os
 import shutil
 import socket
+import subprocess
 import tempfile
 import time
 import uuid
@@ -314,11 +315,20 @@ class BrowserLoginManager:
         return args
 
     async def _launch_browser(self, args: list[str]) -> asyncio.subprocess.Process:
+        extra: dict[str, Any] = {}
+        if os.name == "nt":
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 1  # SW_SHOWNORMAL — override inherited SW_HIDE from hidden watchdog
+            extra["startupinfo"] = si
+            extra["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            extra["start_new_session"] = True
         return await asyncio.create_subprocess_exec(
             *args,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True,
+            **extra,
         )
 
     async def _find_page_ws(self, port: int) -> str | None:
@@ -433,6 +443,8 @@ class BrowserLoginManager:
             log.info("browser login %s: launching %s on port %d", job.id, executable, port)
             proc = await self._launch_browser(args)
             cdp = await self._wait_for_cdp(port, proc)
+            with contextlib.suppress(Exception):
+                await cdp.send("Page.bringToFront")
 
             deadline = time.monotonic() + self._timeout
             while time.monotonic() < deadline:

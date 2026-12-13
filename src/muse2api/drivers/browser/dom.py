@@ -204,9 +204,11 @@ def fill_input(text: str) -> str:
   if (!ta) return {{ ok: false, err: 'no-input' }};
   ta.focus();
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-  setter.call(ta, {q(text)});
+  const expected = {q(text)}.replace(/\\r\\n?/g, '\\n');
+  setter.call(ta, expected);
   ta.dispatchEvent(new Event('input', {{ bubbles: true }}));
-  return {{ ok: true, len: ta.value.length }};
+  return {{ ok: true, matches: ta.value === expected,
+            len: ta.value.length, expectedLen: expected.length }};
 }})()"""
 
 

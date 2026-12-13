@@ -7,10 +7,12 @@ import time
 from dataclasses import replace
 from typing import Annotated, Any, cast
 
+import httpx
 from fastapi import APIRouter, Depends, Request
 from pydantic import ValidationError
 from starlette.datastructures import FormData, UploadFile
 
+from ...core.image_checks import validate_prompt
 from ...core.media import load_image_ref
 from ...core.models import resolve_model
 from ...drivers.base import ImageRequest, InputImage, ProgressCallback
@@ -18,7 +20,7 @@ from ...errors import InvalidRequest, Muse2APIError, NotFound
 from ...services.container import Services
 from ...services.events import current_job_id
 from ...services.tasks import Task
-from ..deps import get_services, public_base, require_api_key
+from ..deps import get_services, public_base, require_api_key, submission_key
 from ..schemas import ImageGenerationRequest
 
 router = APIRouter(tags=["images"], dependencies=[Depends(require_api_key)])
@@ -47,9 +49,12 @@ def _task_view(task: Task) -> dict[str, Any]:
 async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
                     request: Request, svc: Services) -> dict[str, Any]:
     spec = resolve_model(body.model, "image")
+    validate_prompt(body.prompt, len(refs))
+    if any(not ref.data or not ref.mime.startswith("image/") for ref in refs):
+        raise InvalidRequest("Ảnh tham chiếu trống hoặc sai định dạng.", code="invalid_reference")
     request.state.model = body.model or spec.id
     if len(refs) > MAX_REFERENCE_IMAGES:
-        message = f"at most {MAX_REFERENCE_IMAGES} reference images are supported"
+        message = f"Chỉ hỗ trợ tối đa {MAX_REFERENCE_IMAGES} ảnh tham chiếu."
         raise InvalidRequest(message)
     prompt_tokens = max(1, len(body.prompt) // 4)
     completion_tokens = 1000 * max(1, body.n)
@@ -72,7 +77,8 @@ async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
         key_name=key_name,
     )
     try:
-        resp, task_result = await _run_media(body, refs, public_base(request), svc, job_id=task.id)
+        async with svc.resources.slot("image"):
+            resp, task_result = await _run_media(body, refs, public_base(request), svc, job_id=task.id)
     except asyncio.CancelledError:
         svc.events.finish_job(task.id, status="failed", error="cancelled")
         await svc.tasks.finish_sync(task, cancelled=True)
@@ -101,7 +107,7 @@ def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Reque
             svc: Services, *, total_tokens: int = 0) -> dict[str, Any]:
     """Run the generation as a background task; results are stored as media URLs."""
     spec = resolve_model(body.model, "image")
-    body = body.model_copy(update={"response_format": "url"})  # keep base64 out of tasks.json
+    body = body.model_copy(update={"response_format": "url", "image": None})
     base = public_base(request)
     key_name = getattr(request.state, "key_name", None) or "admin"
     job_id_holder: list[str] = []
@@ -130,7 +136,11 @@ def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Reque
 
     meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
                              "n": body.n, "references": len(refs)}
-    task = svc.tasks.submit("image", meta, runner)
+    key = submission_key(request)
+    if key and (existing := svc.tasks.find_by_key("image", key)):
+        request.state.task_id = existing.id
+        return _task_view(existing)
+    task = svc.tasks.submit("image", meta, runner, idempotency_key=key)
     job_id_holder.append(task.id)
     svc.events.start_job(
         task.id,
@@ -165,7 +175,7 @@ async def _run_media(body: ImageGenerationRequest, refs: list[InputImage], base:
     response_items: list[dict[str, Any]] = []
     task_items: list[dict[str, Any]] = []
     for r in results:
-        name = svc.media.save(r.data, r.mime, prefix="img")
+        name = await asyncio.to_thread(svc.media.save, r.data, r.mime, prefix="img")
         url = f"{base}/v1/media/{name}"
         task_items.append({"revised_prompt": r.revised_prompt, "url": url, "mime": r.mime})
         if body.response_format == "b64_json":
@@ -190,7 +200,17 @@ async def generate_images(body: ImageGenerationRequest, request: Request,
         refs = [body.image]
     else:
         refs = []
-    loaded = [InputImage(*(await load_image_ref(ref))) for ref in refs]
+    if len(refs) > MAX_REFERENCE_IMAGES:
+        raise InvalidRequest(f"Chỉ hỗ trợ tối đa {MAX_REFERENCE_IMAGES} ảnh tham chiếu.")
+    validate_prompt(body.prompt, len(refs))
+    try:
+        loaded = [InputImage(*(await load_image_ref(ref))) for ref in refs]
+    except httpx.TransportError as exc:
+        raise InvalidRequest("Không kết nối được khi tải ảnh mẫu. Kiểm tra đường dẫn hoặc tải ảnh trực tiếp.",
+                             code="reference_connection_failed") from exc
+    except (InvalidRequest, httpx.HTTPStatusError) as exc:
+        raise InvalidRequest("Không đọc được ảnh tham chiếu. Kiểm tra tệp hoặc đường dẫn.",
+                             code="invalid_reference") from exc
     return await _generate(body, loaded, request, svc)
 
 
@@ -202,8 +222,8 @@ def _parse_edit_form(form: FormData) -> tuple[list[UploadFile], dict[str, str]]:
     files = [f for key in ("image", "image[]") for f in cast(list[Any], form.getlist(key))
              if isinstance(f, UploadFile)]
     if not files:
-        message = "at least one image file is required (field 'image' or 'image[]')"
-        raise InvalidRequest(message)
+        message = "Cần đính kèm ít nhất một ảnh để chỉnh sửa."
+        raise InvalidRequest(message, code="missing_reference")
     fields = {
         k: v
         for k, v in form.items()
@@ -235,7 +255,11 @@ async def edit_images(request: Request, svc: Annotated[Services, Depends(get_ser
     try:
         body = ImageGenerationRequest(**cast(Any, fields))
     except ValidationError as exc:
+        if exc.errors()[0]["loc"] == ("prompt",):
+            raise InvalidRequest("Cần nhập mô tả chỉnh sửa ảnh.", code="incomplete_prompt") from exc
         raise InvalidRequest(exc.errors()[0].get("msg", "invalid request")) from exc
+    if len(files) > MAX_REFERENCE_IMAGES:
+        raise InvalidRequest(f"Chỉ hỗ trợ tối đa {MAX_REFERENCE_IMAGES} ảnh tham chiếu.")
     refs = await _reference_images(files)
     return await _generate(body, refs, request, svc)
 

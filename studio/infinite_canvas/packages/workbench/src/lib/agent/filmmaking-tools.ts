@@ -1,7 +1,18 @@
 import { tool, zodSchema, type ToolSet } from "ai";
 import { toast } from "sonner";
 import { z } from "zod";
+import { useAgentStore } from "@workbench/stores/use-agent-store";
 import { useSkillStore } from "@workbench/stores/use-skill-store";
+
+function resolveCanvasNodeIdIfPresent(nodeId: string | undefined): string | undefined {
+    if (!nodeId) return nodeId;
+    const nodes = useAgentStore.getState().canvasContext?.snapshot.nodes;
+    if (!nodes?.length) return nodeId;
+    if (nodes.some((n) => n.id === nodeId)) return nodeId;
+    const compact = nodeId.replace(/_/g, "");
+    const match = nodes.find((n) => n.id.replace(/_/g, "") === compact);
+    return match ? match.id : nodeId;
+}
 
 const movieClipSchema = z.object({
     nodeId: z.string().optional().describe("ID node video trên Bảng vẽ"),
@@ -172,6 +183,53 @@ export function createFilmmakingTools(options: FilmmakingToolsOptions = {}): Too
         };
     }
 
+    const skillReadFileTool = tool({
+        description: "Đọc file mô-đun chi tiết trong thư mục Skill (VD: 01_Skills_Va_Dac_Vu/...).",
+        inputSchema: zodSchema(z.object({
+            id: z.string().min(1).describe("ID Skill"),
+            path: z.string().min(1).describe("Đường dẫn tương đối trong Skill"),
+        })),
+        execute: async ({ id, path }, { abortSignal }) => {
+            try {
+                const query = new URLSearchParams({ path }).toString();
+                const data = await fetchJson<Record<string, unknown>>(
+                    `/api/skills/${encodeURIComponent(id)}/file?${query}`,
+                    { signal: abortSignal, cache: "no-store" },
+                );
+                return { ok: true, ...data };
+            } catch (error) {
+                return { ok: false, error: error instanceof Error ? error.message : String(error) };
+            }
+        },
+    });
+
+    const videoQcInspectTool = tool({
+        description: "Kiểm duyệt QC video độc lập (kiểm tra lỗi hình ảnh, nhịp cắt, hook, xuất contact sheet).",
+        inputSchema: zodSchema(z.object({
+            nodeId: z.string().optional().describe("ID node video trên Bảng vẽ"),
+            key: z.string().optional().describe("storageKey của video"),
+            hookEndSec: z.number().min(0.5).max(30).optional().describe("Giây kết thúc Hook"),
+        })),
+        execute: async (input, { abortSignal }) => {
+            try {
+                const body = {
+                    ...input,
+                    nodeId: resolveCanvasNodeIdIfPresent(input.nodeId),
+                    ...(options.projectId ? { projectId: options.projectId } : {}),
+                };
+                const data = await fetchJson<Record<string, unknown>>("/api/qc/inspect", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(body),
+                    signal: abortSignal,
+                });
+                return { ok: true, ...data };
+            } catch (error) {
+                return { ok: false, error: error instanceof Error ? error.message : String(error) };
+            }
+        },
+    });
+
     const sfxListTool = tool({
         description: "Xem kho SFX và nhạc nền BGM.",
         inputSchema: zodSchema(z.object({})),
@@ -192,6 +250,7 @@ export function createFilmmakingTools(options: FilmmakingToolsOptions = {}): Too
             try {
                 const body = {
                     ...input,
+                    clips: input.clips.map((clip) => ({ ...clip, nodeId: resolveCanvasNodeIdIfPresent(clip.nodeId) })),
                     ...(options.projectId ? { projectId: options.projectId } : {}),
                 };
                 const result = await fetchJson<MovieRenderResult & { hfProjectId: string; projectDir?: string; check?: unknown }>("/api/hyperframes/compose", {
@@ -315,9 +374,11 @@ export function createFilmmakingTools(options: FilmmakingToolsOptions = {}): Too
         },
     });
 
-    // Skill chuyên sâu HyperFrames Editor: toàn bộ 7 công cụ hf_* + sfx_list.
+    // Skill chuyên sâu HyperFrames Editor: toàn bộ 7 công cụ hf_* + sfx_list + skill_read_file + video_qc_inspect.
     if (activeSkillId === "hyperframes-editor") {
         return {
+            skill_read_file: skillReadFileTool,
+            video_qc_inspect: videoQcInspectTool,
             sfx_list: sfxListTool,
             hf_compose: hfComposeTool,
             hf_list_projects: tool({
@@ -403,8 +464,10 @@ export function createFilmmakingTools(options: FilmmakingToolsOptions = {}): Too
         };
     }
 
-    // Các Skill đạo diễn phim (phim-dien-anh, phim-hoat-hinh, tvc-san-pham, phim-ngan-tiktok...):
+    // Các Skill đạo diễn phim (nam-drama-muse-v51, phim-dien-anh, phim-hoat-hinh, tvc-san-pham, phim-ngan-tiktok...):
     return {
+        skill_read_file: skillReadFileTool,
+        video_qc_inspect: videoQcInspectTool,
         sfx_list: sfxListTool,
         hf_compose: hfComposeTool,
         hf_preview: hfPreviewTool,
@@ -416,6 +479,7 @@ export function createFilmmakingTools(options: FilmmakingToolsOptions = {}): Too
                 try {
                     const body = {
                         ...input,
+                        clips: input.clips.map((clip) => ({ ...clip, nodeId: resolveCanvasNodeIdIfPresent(clip.nodeId) })),
                         ...(options.projectId ? { projectId: options.projectId } : {}),
                     };
                     const result = await fetchJson<MovieRenderResult>("/api/movie/render", {

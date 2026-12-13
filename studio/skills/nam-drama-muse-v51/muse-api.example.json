@@ -1,0 +1,4 @@
+{
+  "baseUrl": "https://your-muse-api-host/v1",
+  "apiKey": "YOUR_MUSE_API_KEY_HERE"
+}

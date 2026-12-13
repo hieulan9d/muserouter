@@ -268,16 +268,24 @@ function extractMediaKeysFromNode(node: CanvasNodeData): string[] {
     return keys;
 }
 
+function matchNodeById(nodes: CanvasNodeData[] | undefined, nodeId: string): CanvasNodeData | undefined {
+    if (!nodes?.length) return undefined;
+    const exact = nodes.find((n) => n.id === nodeId);
+    if (exact) return exact;
+    const stripped = nodeId.replace(/_/g, "");
+    return nodes.find((n) => n.id.replace(/_/g, "") === stripped);
+}
+
 async function findNode(storage: FsStorage, nodeId: string, projectId?: string): Promise<CanvasNodeData | null> {
     if (projectId) {
         const rec = await storage.read<CanvasDocument>("projects", projectId);
-        const found = rec?.value?.nodes?.find((n) => n.id === nodeId);
+        const found = matchNodeById(rec?.value?.nodes, nodeId);
         if (found) return found;
     }
     const projects = await storage.list("projects");
     for (const rec of projects) {
         const doc = rec?.value as CanvasDocument | null;
-        const found = doc?.nodes?.find((n) => n.id === nodeId);
+        const found = matchNodeById(doc?.nodes, nodeId);
         if (found) return found;
     }
     return null;
@@ -356,25 +364,47 @@ function parseJsonStdout(stdout: string): unknown {
     }
 }
 
-async function copyVietnameseFonts(projDir: string): Promise<{ hasRegular: boolean; hasBold: boolean }> {
+async function copyVietnameseFonts(
+    projDir: string,
+    storageDirectory?: string,
+): Promise<{ regularFile: string | null; boldFile: string | null }> {
     const fontsDir = path.join(projDir, "assets", "fonts");
     await mkdir(fontsDir, { recursive: true });
+    let regularFile: string | null = null;
+    let boldFile: string | null = null;
+
+    // Prefer BeVietnamPro cinema fonts bundled in studio/assets/fonts/
+    const assetsFontsDir = path.join(resolveAssetsDir(storageDirectory), "fonts");
+    const beSemi = path.join(assetsFontsDir, "BeVietnamPro-SemiBold.ttf");
+    const beBold = path.join(assetsFontsDir, "BeVietnamPro-Bold.ttf");
+    if (existsSync(beSemi)) {
+        await copyFile(beSemi, path.join(fontsDir, "BeVietnamPro-SemiBold.ttf"));
+        regularFile = "assets/fonts/BeVietnamPro-SemiBold.ttf";
+    }
+    if (existsSync(beBold)) {
+        await copyFile(beBold, path.join(fontsDir, "BeVietnamPro-Bold.ttf"));
+        boldFile = "assets/fonts/BeVietnamPro-Bold.ttf";
+    }
+
+    // Fallback to Windows Segoe UI if BeVietnamPro is unavailable
     const winFonts = process.platform === "win32" ? path.join(process.env.WINDIR || "C:\\Windows", "Fonts") : "";
-    let hasRegular = false;
-    let hasBold = false;
     if (winFonts) {
-        const regSrc = path.join(winFonts, "segoeui.ttf");
-        const boldSrc = path.join(winFonts, "segoeuib.ttf");
-        if (existsSync(regSrc)) {
-            await copyFile(regSrc, path.join(fontsDir, "segoeui.ttf"));
-            hasRegular = true;
+        if (!regularFile) {
+            const regSrc = path.join(winFonts, "segoeui.ttf");
+            if (existsSync(regSrc)) {
+                await copyFile(regSrc, path.join(fontsDir, "segoeui.ttf"));
+                regularFile = "assets/fonts/segoeui.ttf";
+            }
         }
-        if (existsSync(boldSrc)) {
-            await copyFile(boldSrc, path.join(fontsDir, "segoeuib.ttf"));
-            hasBold = true;
+        if (!boldFile) {
+            const boldSrc = path.join(winFonts, "segoeuib.ttf");
+            if (existsSync(boldSrc)) {
+                await copyFile(boldSrc, path.join(fontsDir, "segoeuib.ttf"));
+                boldFile = "assets/fonts/segoeuib.ttf";
+            }
         }
     }
-    return { hasRegular, hasBold };
+    return { regularFile, boldFile };
 }
 
 type PreparedClip = {
@@ -421,26 +451,26 @@ function generateHyperframesHtml(params: {
     width: number;
     height: number;
     totalDuration: number;
-    hasRegularFont: boolean;
-    hasBoldFont: boolean;
+    regularFontFile: string | null;
+    boldFontFile: string | null;
     clips: PreparedClip[];
     texts: PreparedText[];
     bgm: PreparedBgm | null;
     sfx: PreparedSfx[];
 }): string {
-    const { title, width, height, totalDuration, hasRegularFont, hasBoldFont, clips, texts, bgm, sfx } = params;
+    const { title, width, height, totalDuration, regularFontFile, boldFontFile, clips, texts, bgm, sfx } = params;
     const isPortrait = height > width;
-    const fontFamilyCss = hasRegularFont || hasBoldFont ? '"MuseViet", sans-serif' : "sans-serif";
+    const fontFamilyCss = regularFontFile || boldFontFile ? '"MuseViet", sans-serif' : "sans-serif";
 
     const fontFaces: string[] = [];
-    if (hasRegularFont) {
+    if (regularFontFile) {
         fontFaces.push(
-            `@font-face { font-family: "MuseViet"; src: url("assets/fonts/segoeui.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: block; }`,
+            `@font-face { font-family: "MuseViet"; src: url("${regularFontFile}") format("truetype"); font-weight: 400; font-style: normal; font-display: block; }`,
         );
     }
-    if (hasBoldFont) {
+    if (boldFontFile) {
         fontFaces.push(
-            `@font-face { font-family: "MuseViet"; src: url("assets/fonts/segoeuib.ttf") format("truetype"); font-weight: 700; font-style: normal; font-display: block; }`,
+            `@font-face { font-family: "MuseViet"; src: url("${boldFontFile}") format("truetype"); font-weight: 700; font-style: normal; font-display: block; }`,
         );
     }
 
@@ -783,7 +813,7 @@ export async function hfCompose(storage: FsStorage, rawInput: unknown, signal?: 
     await mkdir(assetsDir, { recursive: true });
 
     const { width, height } = TARGET_DIMENSIONS[input.aspectRatio];
-    const { hasRegular, hasBold } = await copyVietnameseFonts(projDir);
+    const { regularFile, boldFile } = await copyVietnameseFonts(projDir, storage.directory);
 
     // Copy & probe clips
     const preparedClips: PreparedClip[] = [];
@@ -868,8 +898,8 @@ export async function hfCompose(storage: FsStorage, rawInput: unknown, signal?: 
         width,
         height,
         totalDuration,
-        hasRegularFont: hasRegular,
-        hasBoldFont: hasBold,
+        regularFontFile: regularFile,
+        boldFontFile: boldFile,
         clips: preparedClips,
         texts: preparedTexts,
         bgm: preparedBgm,

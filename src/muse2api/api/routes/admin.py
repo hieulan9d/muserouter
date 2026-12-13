@@ -319,7 +319,7 @@ async def test_video(account_id: str, request: Request,
                 changed = True
             if changed:
                 await svc.pool.upsert(acc)
-            name = svc.media.save(result.data, result.mime, prefix="vid")
+            name = await asyncio.to_thread(svc.media.save, result.data, result.mime, prefix="vid")
             media_url = f"{base}/v1/media/{name}"
             svc.events.finish_job(
                 job_id,
@@ -455,6 +455,29 @@ async def extension_zip() -> Response:
             zf.write(f, f"muse2api-extension/{f.relative_to(root).as_posix()}")
     return Response(buf.getvalue(), media_type="application/zip", headers={
         "Content-Disposition": 'attachment; filename="muse2api-extension.zip"'})
+
+
+@router.get("/resources")
+async def resource_status(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    snapshot = svc.resources.snapshot()
+    snapshot["settings"]["idle_seconds"] = svc.settings.tab_idle_timeout
+    return snapshot
+
+
+@router.put("/resources")
+async def configure_resources(body: dict[str, Any], svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    try:
+        snapshot = svc.resources.configure(body)
+    except ValueError as exc:
+        raise InvalidRequest(str(exc)) from exc
+    svc.settings.tab_idle_timeout = svc.resources.effective_idle_seconds
+    return snapshot
+
+
+@router.post("/resources/cleanup")
+async def cleanup_media(svc: Annotated[Services, Depends(get_services)]) -> dict[str, int]:
+    removed = await asyncio.to_thread(svc.media.prune, svc.settings.media_retention_days * 86400)
+    return {"removed": removed}
 
 
 @router.get("/tasks")

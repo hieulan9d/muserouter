@@ -539,3 +539,34 @@ async def test_a_failed_warm_round_is_retried(tmp_path, monkeypatch, fast):
     await drv._fill_warm(ACC)
     assert len(attempts) == 2
     assert sum(t.warm for t in drv._tabs[ACC.id]) == 1
+
+
+async def test_cleanup_orphan_targets_closes_only_untracked_muse_tabs(driver):
+    tracked = await driver._checkout(ACC)
+
+    class _FakeBrowser:
+        closed = False
+
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, method, params=None):
+            self.sent.append((method, params))
+            if method == "Target.getTargets":
+                return {
+                    "targetInfos": [
+                        {"type": "page", "targetId": tracked.target_id, "url": "https://muse.ai/thread/1", "browserContextId": "ctx"},
+                        {"type": "page", "targetId": "orphan-1", "url": "https://muse.ai/thread/old1", "browserContextId": "old-ctx"},
+                        {"type": "page", "targetId": "orphan-2", "url": "https://muse.ai/thread/old2", "browserContextId": "old-ctx"},
+                        {"type": "page", "targetId": "blank-1", "url": "about:blank", "browserContextId": "ctx-blank"},
+                    ]
+                }
+            return {}
+
+    fake = _FakeBrowser()
+    driver._browser = fake
+    closed = await driver._cleanup_orphan_targets(dispose_contexts=False)
+    assert closed == 2
+    closed_ids = [p["targetId"] for m, p in fake.sent if m == "Target.closeTarget"]
+    assert closed_ids == ["orphan-1", "orphan-2"]
+    await driver._checkin(tracked)

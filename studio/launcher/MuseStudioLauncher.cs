@@ -29,16 +29,26 @@ namespace MuseStudio
             try
             {
                 string root = ResolveWorkspaceRoot();
+                string previewRoot = Path.Combine(root, @"studio\projects\qc\swarm-plan-1212\sandbox");
+                string previewCli = Path.Combine(root, @"studio\infinite_canvas\apps\cli\plan-preview\index.js");
+                bool preview = Array.IndexOf(args, "--preview") >= 0 && Array.IndexOf(args, "--classic") < 0 &&
+                    File.Exists(previewCli) && Directory.Exists(Path.Combine(previewRoot, "projects"));
                 string host = GetEnvOrDefault("MUSE_STUDIO_HOST", DefaultHost);
                 int port = GetEnvIntOrDefault("MUSE_STUDIO_PORT", DefaultPort);
                 string dataDir = GetEnvOrDefault("MUSE_STUDIO_DATA_DIR", Path.Combine(root, @"studio\projects"));
 
+                if (preview)
+                {
+                    host = DefaultHost;
+                    port = 18762;
+                    dataDir = Path.Combine(previewRoot, "projects");
+                }
                 string studioUrl = string.Format("http://{0}:{1}", host, port);
                 string healthUrl = studioUrl + "/health";
 
                 if (!IsServerResponding(healthUrl, studioUrl, 1200))
                 {
-                    string cliEntry = Path.Combine(root, @"studio\infinite_canvas\apps\cli\dist\index.js");
+                    string cliEntry = preview ? previewCli : Path.Combine(root, @"studio\infinite_canvas\apps\cli\dist\index.js");
                     if (!File.Exists(cliEntry))
                     {
                         MessageBox.Show(
@@ -69,7 +79,8 @@ namespace MuseStudio
                     Directory.CreateDirectory(logDir);
                     string logFile = Path.Combine(logDir, "studio.log");
 
-                    StartInfiniteCanvasServer(root, nodeExe, cliEntry, dataDir, logFile, port);
+                    
+                    StartInfiniteCanvasServer(root, nodeExe, cliEntry, dataDir, logFile, port, preview);
 
                     // Poll /health (or /) up to 15 seconds until ready
                     bool ready = false;
@@ -84,6 +95,7 @@ namespace MuseStudio
                         Thread.Sleep(300);
                     }
 
+                    if (!ready && preview) throw new TimeoutException("Swarm preview unavailable at " + studioUrl);
                     if (!ready)
                     {
                         MessageBox.Show(
@@ -96,7 +108,7 @@ namespace MuseStudio
                     }
                 }
 
-                OpenAppWindow(studioUrl);
+                OpenAppWindow(preview ? studioUrl + "/swarm" : studioUrl);
                 return 0;
             }
             catch (Exception ex)
@@ -208,8 +220,23 @@ namespace MuseStudio
             string cliEntry,
             string dataDir,
             string logFile,
-            int port)
+            int port, bool preview)
         {
+            if (preview)
+            {
+                var server = new ProcessStartInfo(nodeExe,
+                    string.Format("\"{0}\" serve --skip-plugins --port {1} --data-dir \"{2}\"", cliEntry, port, dataDir));
+                server.WorkingDirectory = root;
+                server.UseShellExecute = false;
+                server.CreateNoWindow = true;
+                server.EnvironmentVariables["MUSE_STUDIO_PREVIEW"] = "1";
+                server.EnvironmentVariables["MUSE_SWARM_TEMPLATES_DIR"] = Path.Combine(Path.GetDirectoryName(dataDir), "swarm_templates");
+                server.EnvironmentVariables["MUSE_ASSETS_DIR"] = Path.Combine(root, @"studio\assets");
+                server.EnvironmentVariables["MUSE_PYTHON_PATH"] = Path.Combine(root, @".venv\Scripts\python.exe");
+                server.EnvironmentVariables["MUSE_FFMPEG_PATH"] = Path.Combine(root, @"bin\ffmpeg.exe");
+                Process.Start(server);
+                return;
+            }
             // Redirect stdout/stderr directly to studio\studio.log via hidden cmd.exe so the Node
             // server stays alive cleanly after musestudio.exe exits.
             string cmdArgs = string.Format(
@@ -231,6 +258,9 @@ namespace MuseStudio
                 WindowStyle = ProcessWindowStyle.Hidden
             };
 
+            string embeddedPython = Path.Combine(root, @"python\python.exe");
+            if (File.Exists(embeddedPython) && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("MUSE_PYTHON_PATH")))
+                psi.EnvironmentVariables["MUSE_PYTHON_PATH"] = embeddedPython;
             Process.Start(psi);
         }
 
@@ -271,3 +301,4 @@ namespace MuseStudio
         }
     }
 }
+

@@ -121,6 +121,10 @@ if (!(Test-Path $CliEntry)) {
 }
 
 # 4. Launch Infinite Canvas CLI server
+$embeddedPython = Join-Path $Root "python\python.exe"
+if (!$env:MUSE_PYTHON_PATH -and (Test-Path -LiteralPath $embeddedPython)) {
+    $env:MUSE_PYTHON_PATH = $embeddedPython
+}
 Write-Host "[INFO] Starting Muse Studio (Infinite Canvas) on $StudioUrl ..." -ForegroundColor White
 Write-Host "[INFO] Data directory: $DataDir" -ForegroundColor Gray
 

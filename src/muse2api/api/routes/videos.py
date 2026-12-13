@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
@@ -11,7 +12,7 @@ from ...errors import NotFound
 from ...services.container import Services
 from ...services.events import current_job_id
 from ...services.tasks import Task
-from ..deps import get_services, public_base, require_api_key
+from ..deps import get_services, public_base, require_api_key, submission_key
 from ..schemas import VideoCreateRequest
 
 router = APIRouter(tags=["videos"], dependencies=[Depends(require_api_key)])
@@ -38,6 +39,7 @@ async def create_video(body: VideoCreateRequest, request: Request,
     request.state.model = body.model or spec.id
     frame_ref = body.image or body.input_reference
     first_frame = InputImage(*(await load_image_ref(frame_ref))) if frame_ref else None
+    body = body.model_copy(update={"image": None, "input_reference": None})
     base = public_base(request)
     duration = body.duration or body.seconds or 5
     prompt_tokens = max(1, len(body.prompt) // 4)
@@ -62,7 +64,7 @@ async def create_video(body: VideoCreateRequest, request: Request,
         tok = current_job_id.set(job_id)
         try:
             result = await svc.gateway.generate_video(req)
-            name = svc.media.save(result.data, result.mime, prefix="vid")
+            name = await asyncio.to_thread(svc.media.save, result.data, result.mime, prefix="vid")
             media_url = f"{base}/v1/media/{name}"
             svc.events.finish_job(
                 job_id,
@@ -85,7 +87,11 @@ async def create_video(body: VideoCreateRequest, request: Request,
 
     request_meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
                     "duration": body.duration or body.seconds, "has_first_frame": bool(first_frame)}
-    task = svc.tasks.submit("video", request_meta, runner)
+    key = submission_key(request)
+    if key and (existing := svc.tasks.find_by_key("video", key)):
+        request.state.task_id = existing.id
+        return _task_view(existing)
+    task = svc.tasks.submit("video", request_meta, runner, idempotency_key=key)
     job_id_holder.append(task.id)
     svc.events.start_job(
         task.id,

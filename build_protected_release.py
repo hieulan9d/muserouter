@@ -59,6 +59,10 @@ FORBIDDEN_FILENAMES = {
     "license.json",
     "keys.json",
     "tasks.json",
+    "tasks.db",
+    "tasks.db-shm",
+    "tasks.db-wal",
+    "resources.json",
     "proxies.json",
     "api_key",
     "admin_key",
@@ -266,7 +270,7 @@ def bundle_python_portable() -> None:
                 item,
                 dst_item,
                 dirs_exist_ok=True,
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests", "__tests__"),
             )
         else:
             shutil.copy2(item, dst_item)
@@ -288,6 +292,9 @@ def bundle_muse_studio() -> None:
         raise FileNotFoundError(f"Missing Muse Studio launcher: {exe_src}")
     shutil.copy2(exe_src, DIST_DIR / "musestudio.exe")
     print(f"  [+] Copied musestudio.exe ({exe_src.stat().st_size} bytes)")
+    (DIST_DIR / "bin").mkdir(exist_ok=True)
+    for tool in ("ffmpeg.exe", "ffprobe.exe"):
+        shutil.copy2(BASE_DIR / "bin" / tool, DIST_DIR / "bin" / tool)
 
     for script_name in ("start_studio.bat", "start_studio.ps1"):
         src = BASE_DIR / script_name
@@ -301,6 +308,14 @@ def bundle_muse_studio() -> None:
     if assets_src.is_dir():
         shutil.copytree(assets_src, DIST_DIR / "studio" / "assets", dirs_exist_ok=True)
         print("  [+] Copied studio/assets/")
+
+    templates = BASE_DIR / "studio" / "swarm_templates"
+    shipped = DIST_DIR / "studio" / "swarm_templates"
+    shipped.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(templates / "catalog.json", shipped / "catalog.json")
+    pack = "nam-drama-muse-v52"
+    shutil.copytree(templates / pack, shipped / pack, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".env*", "muse-api.json"))
 
     # 3. Copy Infinite Canvas CLI metadata + built UI assets (ZERO node_modules)
     cli_src = BASE_DIR / "studio" / "infinite_canvas" / "apps" / "cli"
@@ -500,6 +515,7 @@ def verify_dist_release() -> None:
         "studio/infinite_canvas/apps/cli/agent-instructions.md",
         "studio/infinite_canvas/apps/cli/dist/index.js",
         "studio/infinite_canvas/apps/cli/dist/ui/index.html",
+        "studio/swarm_templates/nam-drama-muse-v52/02_Cong_Cu_Va_Scripts/variety_ledger_tool.py",
     ]
     for rel_item in required_studio_files:
         if not (DIST_DIR / rel_item).is_file():

@@ -67,6 +67,8 @@ class _FakeCDP:
         timeout: float = 30.0,
     ) -> dict[str, Any]:
         self.calls.append((method, params))
+        if method != "Network.getCookies":
+            return {}
         self._proc.note_poll()
         if self._proc.returncode is not None:
             self.closed = True
@@ -512,4 +514,46 @@ def test_shutdown_cleans_up_active_login_and_validates_inputs(
     profile_dir = _extract_profile_dir(launched_args[0])
     assert not profile_dir.exists()
     assert job_id.startswith("login_")
+
+
+async def test_launch_browser_shows_window_on_windows(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    from types import SimpleNamespace
+    from muse2api.accounts import AccountPool, JsonAccountStore
+    from muse2api.accounts.proxy_store import ProxyStore
+
+    captured: dict[str, Any] = {}
+
+    async def fake_exec(*cmd: str, **kwargs: Any) -> _FakeProcess:
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return _FakeProcess()
+
+    monkeypatch.setattr(bl_mod.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(bl_mod.os, "name", "nt")
+    monkeypatch.setattr(bl_mod.subprocess, "STARTF_USESHOWWINDOW", 1, raising=False)
+    monkeypatch.setattr(bl_mod.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, raising=False)
+    if not hasattr(subprocess, "STARTUPINFO"):
+        monkeypatch.setattr(
+            bl_mod.subprocess,
+            "STARTUPINFO",
+            lambda: SimpleNamespace(dwFlags=0, wShowWindow=0),
+            raising=False,
+        )
+
+    mgr = bl_mod.BrowserLoginManager(
+        settings,
+        AccountPool(JsonAccountStore(settings.data_dir / "accounts.json")),
+        ProxyStore(settings.data_dir / "proxies.json"),
+        MockDriver(),
+    )
+    await mgr._launch_browser(["C:/fake/brave.exe", "--no-first-run"])
+    si = captured["kwargs"]["startupinfo"]
+    assert si.wShowWindow == 1
+    assert si.dwFlags & 1
+    assert captured["kwargs"]["creationflags"] == 512
+
 

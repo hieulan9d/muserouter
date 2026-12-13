@@ -17,6 +17,7 @@ htmlcov/
 data/
 bin/
 bin/ffmpeg.exe
+bin/ffprobe.exe
 *.log
 
 .idea/
@@ -29,3 +30,7 @@ studio/hyperframes_runtime/node_modules/
 studio/projects/
 studio/studio_settings.json
 studio/projects_registry.json
+
+studio/swarm_templates/.skill-receipts.json
+studio/swarm_templates/licenses.json
+studio/swarm_templates/.install-*/

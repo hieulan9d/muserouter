@@ -23,7 +23,7 @@ from muse2api.drivers.browser.driver import BrowserDriver, _Tab
 from muse2api.errors import UpstreamError
 
 ACC = Account(id="a0", cookies={"hatch_sess": "x"})
-FILL_RE = re.compile(r"setter\.call\(ta, (\".*?\")\);", re.DOTALL)
+FILL_RE = re.compile(r'const expected = (".*?")\.replace\(', re.DOTALL)
 
 
 class _ScriptedSession:
@@ -69,7 +69,7 @@ class _ScriptedSession:
             text = json.loads(match.group(1)) if match else ""
             self.fills.append(text)
             self.href = self.after_send_href
-            return {"ok": True, "len": len(text)}
+            return {"ok": True, "matches": True, "len": len(text), "expectedLen": len(text)}
         if "return 'missing'" in script:  # CLICK_SEND
             return "clicked"
         if script.startswith("!("):  # INPUT_EMPTY
@@ -159,3 +159,16 @@ async def test_stream_and_complete_send_the_identical_prompt(rig):
     streamed = "".join([delta async for delta in drv.chat_stream(ACC, _req(prompt))])
     assert streamed == "PINEAPPLE"
     assert session.fills == [prompt, prompt]
+
+@pytest.mark.asyncio
+async def test_prompt_changed_before_send():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    evaluate = AsyncMock(return_value={"ok": True, "matches": False, "len": 3, "expectedLen": 3})
+    tab = SimpleNamespace(session=SimpleNamespace(evaluate=evaluate))
+    with pytest.raises(UpstreamError) as caught:
+        await BrowserDriver._send(None, tab, "abc")
+    assert caught.value.code == "prompt_mismatch"
+    assert not caught.value.retryable
+    evaluate.assert_awaited_once()

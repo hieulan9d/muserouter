@@ -373,6 +373,11 @@ main { margin: 0 auto; }
 .tiles + .tiles { margin-top: 10px; }
 .tiles.pool { margin-bottom: 14px; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+#resource-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+#resource-form label { display: grid; gap: 6px; align-content: start; }
+#resource-form input { width: 100%; min-width: 0; border: 1px solid var(--border-strong); padding: 6px 9px; border-radius: 7px; background: var(--panel); }
+#resource-form small { color: var(--muted); font-size: 12px; }
+#resource-meters progress { width: 100%; height: 8px; accent-color: var(--accent); }
 .steps { margin: 6px 0 14px; padding-left: 20px; line-height: 1.9; font-size: 13px; }
 .copyrow { display: flex; gap: 8px; }
 .copyrow input { flex: 1; }
@@ -566,6 +571,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       <a href="#tasks" data-page="tasks"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Lịch sử Task<span class="count" id="nav-tasks"></span></a>
       <a href="#chat" data-page="chat"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h16v11H9l-5 4z"/></svg>Test API</a>
       <a href="#overview" data-page="overview"><svg class="i"><use href="#i-overview"/></svg>Tổng quan</a>
+      <a href="#resources" data-page="resources"><svg class="i" viewBox="0 0 24 24"><path d="M3 18a10 10 0 1 1 18 0M12 14l5-5"/><circle cx="12" cy="14" r="2"/></svg>Hiệu suất</a>
       <a href="#requests" data-page="requests"><svg class="i"><use href="#i-requests"/></svg>Requests</a>
       <a href="#keys" data-page="keys"><svg class="i"><use href="#i-keys"/></svg>API Keys<span class="count" id="nav-keys"></span></a>
     </nav>
@@ -627,6 +633,61 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           </form>
         </div>
       </div>
+
+      <section class="page" id="page-resources" lang="vi" hidden>
+        <div class="page-head">
+          <div class="grow"><h1>Hiệu suất &amp; tài nguyên</h1><div class="sub" id="resource-updated">Đang tải số liệu máy chủ…</div></div>
+          <span class="badge b-mute" role="status" id="resource-pressure">Đang kiểm tra</span>
+        </div>
+        <div class="tiles" id="resource-meters">
+          <div class="panel tile"><div class="k">CPU toàn máy</div><div class="v">—</div><progress max="100" aria-label="CPU toàn máy"></progress></div>
+          <div class="panel tile"><div class="k">RAM toàn máy</div><div class="v">—</div><progress max="100" aria-label="RAM toàn máy"></progress></div>
+          <div class="panel tile"><div class="k">Ổ dữ liệu đã dùng</div><div class="v">—</div><progress max="100" aria-label="Ổ dữ liệu đã dùng"></progress></div>
+        </div>
+        <h2>MuseRouter</h2>
+        <div class="tiles">
+          <div class="panel tile"><div class="k">RAM máy chủ API</div><div class="v" id="resource-process">—</div></div>
+          <div class="panel tile"><div class="k">RAM tiến trình con</div><div class="v" id="resource-children">—</div></div>
+          <div class="panel tile"><div class="k">Đang chạy / giới hạn</div><div class="v" id="resource-active">—</div></div>
+          <div class="panel tile"><div class="k">Đang chờ</div><div class="v" id="resource-waiting">—</div></div>
+        </div>
+        <h2>Điều phối tác vụ</h2>
+        <form id="resource-form" class="panel pad">
+          <fieldset disabled>
+            <div class="fields">
+              <label>Chế độ
+                <select name="mode">
+                  <option value="auto">Tự động theo RAM</option>
+                  <option value="ultra">Siêu tiết kiệm · 1 tác vụ, 15 giây</option>
+                  <option value="eco">Tiết kiệm · 2 tác vụ, 30 giây</option>
+                  <option value="balanced">Cân bằng · 4 tác vụ, 60 giây</option>
+                  <option value="high">Hiệu suất cao · 8 tác vụ, 180 giây</option>
+                  <option value="custom">Tùy chỉnh</option>
+                </select>
+                <small>Hai thông số là số tác vụ tối đa và thời gian giữ tab nhàn rỗi.</small>
+              </label>
+              <label>Ngưỡng RAM mềm (MB)
+                <input type="number" name="ram_mb" required min="0" max="1048576">
+                <small>Tính cả tiến trình con. Đặt 0 để tắt ngưỡng riêng.</small>
+              </label>
+            </div>
+            <div class="fields block" id="resource-custom" hidden>
+              <label>Số tác vụ đồng thời<input type="number" name="max_concurrent" min="1" max="32" required></label>
+              <label>Giữ tab nhàn rỗi (giây)<input type="number" name="idle_seconds" min="0" max="3600" required><small>Đặt 0 để tắt tự đóng tab.</small></label>
+            </div>
+            <p class="infobox" id="resource-current"></p>
+            <div class="row">
+              <button type="submit" class="btn primary">Lưu cài đặt</button>
+              <button type="button" id="resource-revert" class="btn">Hoàn tác</button>
+              <small>Khi máy quá tải, MuseRouter hạn chế tác vụ mới và giữ nguyên tác vụ đang chạy.</small>
+            </div>
+          </fieldset>
+        </form>
+        <h2>Dung lượng lưu trữ</h2>
+        <div class="panel pad row"><button class="btn" type="button" id="resource-cleanup">Dọn tệp hết hạn</button>
+          <span class="muted">Chỉ xóa ảnh và video đã quá thời hạn lưu trên máy chủ.</span>
+        </div>
+      </section>
 
       <!-- overview -->
       <section class="page" id="page-overview" hidden>
@@ -972,7 +1033,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   const STORE = "muse2api.adminKey";
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-  const PAGES = {overview: "Tổng quan", accounts: "Account Pool", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests"};
+  const PAGES = {overview: "Tổng quan", resources: "Hiệu suất", accounts: "Account Pool", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
     accounts: [], videoTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {},
@@ -2787,6 +2848,96 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   $("#signout").addEventListener("click", () => $("#chat-new").click());
   setChatMode("chat");
 
+  // ---- resources ----
+  const resourceForm = $("#resource-form");
+  const resourceFields = resourceForm.elements;
+  const resourceGroup = $("fieldset", resourceForm);
+  let resourceSettings = null, resourceDirty = false, resourceLoading = false, resourceSaving = false;
+  function showResourceCustom() {
+    const custom = resourceFields.mode.value === "custom";
+    $("#resource-custom").hidden = !custom;
+    resourceFields.max_concurrent.disabled = resourceFields.idle_seconds.disabled = !custom;
+  }
+  function resetResourceForm() {
+    for (const key of ["mode", "ram_mb", "max_concurrent", "idle_seconds"]) {
+      resourceFields[key].value = resourceSettings[key];
+    }
+    showResourceCustom();
+    resourceDirty = false;
+  }
+  resourceForm.addEventListener("input", () => { resourceDirty = true; });
+  resourceFields.mode.addEventListener("change", showResourceCustom);
+  $("#resource-revert").addEventListener("click", resetResourceForm);
+  function renderResources(data) {
+    const metrics = [data.cpu_percent, data.ram_percent, data.disk_percent];
+    $$("#resource-meters .tile").forEach((el, i) => {
+      const value = metrics[i];
+      $(".v", el).textContent = Number.isFinite(value) ? value.toFixed(1) + "%" : "—";
+      const meter = $("progress", el);
+      if (Number.isFinite(value)) meter.value = value;
+      else meter.removeAttribute("value");
+    });
+    const mb = value => Number.isFinite(value) ? Math.round(value).toLocaleString("vi-VN") + " MB" : "—";
+    $("#resource-process").textContent = mb(data.process_mb);
+    $("#resource-children").textContent = mb(data.children_mb);
+    $("#resource-active").textContent = data.active + " / " + data.limit;
+    $("#resource-waiting").textContent = data.waiting;
+    const pressure = $("#resource-pressure");
+    const [color, label] = ({
+      normal: ["ok", "Bình thường"], reduced: ["warn", "Đang giảm tải"], paused: ["err", "Tạm dừng tác vụ mới"],
+    })[data.pressure] || ["mute", "Chưa có số liệu"];
+    pressure.className = "badge b-" + color;
+    if (pressure.textContent !== label) pressure.textContent = label;
+    $("#resource-updated").textContent = "Cập nhật lúc " + new Date().toLocaleTimeString("vi-VN");
+    const settings = data.settings;
+    const idle = settings.idle_seconds ? "đóng tab sau " + settings.idle_seconds + " giây nhàn rỗi" : "không tự đóng tab";
+    $("#resource-current").textContent = "Đang áp dụng tối đa " + settings.max_concurrent + " tác vụ, " + idle + ".";
+    const changed = !resourceSettings || Object.keys(settings).some(k => settings[k] !== resourceSettings[k]);
+    resourceSettings = settings;
+    if (changed && !resourceDirty) resetResourceForm();
+    resourceGroup.disabled = false;
+  }
+  async function loadResources() {
+    if (resourceLoading || resourceSaving || document.hidden) return;
+    resourceLoading = true;
+    const previous = resourceSettings;
+    try {
+      const data = await api("/admin/resources");
+      if (!resourceSaving && previous === resourceSettings) renderResources(data);
+    } catch (e) {
+      $("#resource-updated").textContent = "Không thể cập nhật. Số liệu hiện tại có thể đã cũ.";
+      if (e instanceof AuthError || !resourceSettings) throw e;
+    } finally { resourceLoading = false; }
+  }
+  resourceForm.addEventListener("submit", e => {
+    e.preventDefault();
+    if (resourceSaving || !resourceSettings) return;
+    guarded(async () => {
+      const body = {mode: resourceFields.mode.value, ram_mb: resourceFields.ram_mb.valueAsNumber};
+      if (body.mode === "custom") {
+        body.max_concurrent = resourceFields.max_concurrent.valueAsNumber;
+        body.idle_seconds = resourceFields.idle_seconds.valueAsNumber;
+      }
+      resourceSaving = resourceGroup.disabled = true;
+      try {
+        const data = await api("/admin/resources", {method: "PUT", body});
+        renderResources(data);
+        resetResourceForm();
+        toast("Đã lưu cài đặt hiệu suất.");
+      } finally { resourceSaving = resourceGroup.disabled = false; }
+    });
+  });
+  $("#resource-cleanup").addEventListener("click", () => guarded(async () => {
+    if (!await confirmBox("Dọn tệp hết hạn?", "<p>Ảnh và video hết hạn sẽ bị xóa vĩnh viễn. Các liên kết đến tệp đã xóa sẽ ngừng hoạt động.</p>", "Xóa tệp hết hạn")) return;
+    const button = $("#resource-cleanup");
+    button.disabled = true;
+    try {
+      const result = await api("/admin/resources/cleanup", {method: "POST"});
+      toast("Đã xóa " + result.removed + " tệp hết hạn.");
+      await loadResources();
+    } finally { button.disabled = false; }
+  }));
+
   // ---- overview ----
   function tile(k, v, s = "", cls = "") {
     return `<div class="panel tile ${cls}"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`;
@@ -3229,7 +3380,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   $("#req-next").addEventListener("click", () => { state.offset += state.limit; guarded(loadRequests); });
 
   // ---- routing: #page or #requests?key=..&account=.. ----
-  const loaders = {overview: loadOverview, accounts: loadAccountsPage, proxies: loadProxiesPage, connect: loadConnect, cookie: loadAccounts, tasks: loadTasks, chat: loadAccounts, keys: loadKeys, requests: loadRequests};
+  const loaders = {overview: loadOverview, resources: loadResources, accounts: loadAccountsPage, proxies: loadProxiesPage, connect: loadConnect, cookie: loadAccounts, tasks: loadTasks, chat: loadAccounts, keys: loadKeys, requests: loadRequests};
   function parseHash() {
     const [page, query] = location.hash.replace(/^#/, "").split("?");
     return {page: loaders[page] ? page : "", params: new URLSearchParams(query || "")};
@@ -3675,7 +3826,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   function tick(n) {
     if (document.hidden || state.modalOpen) return;
     const p = state.page;
-    if (p === "requests" && $("#f-live").checked) guarded(loadRequests);
+    if (p === "resources") guarded(loadResources);
+    else if (p === "requests" && $("#f-live").checked) guarded(loadRequests);
     else if (p === "accounts" && n % 2 === 0) guarded(loadAccountsPage);
     else if (p === "tasks" && n % 2 === 0) guarded(loadTasks);
     else if ((p === "overview" || p === "keys") && n % 6 === 0) guarded(loaders[p]);

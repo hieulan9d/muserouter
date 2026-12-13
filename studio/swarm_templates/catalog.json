@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-11",
+  "packs": [
+    {
+      "id": "nam-drama-muse-v52",
+      "name": "Phim Ngắn Nam Drama (Swarm V52)",
+      "version": "5.2.0",
+      "category": "video-drama",
+      "icon": "🎭",
+      "author": "Muse Studio Official",
+      "agentCount": 6,
+      "stepCount": 6,
+      "description": "Đội ngũ 6 AI Agent chuyên biệt (Coordinator, Showrunner, Director, Producer, QC Auditor, Ops Delivery) sản xuất phim ngắn dọc 9:16 chuẩn điện ảnh V52 với khóa nhân vật 3 ảnh, SEAT_LOCK, 20 cổng đạo diễn, hậu kỳ FFmpeg/HyperFrames và 2 cổng kiểm duyệt QC độc lập.",
+      "tags": [
+        "9:16",
+        "drama",
+        "6-agent",
+        "qc-gate",
+        "ffmpeg"
+      ],
+      "pricing": {
+        "type": "free"
+      },
+      "source": {
+        "type": "local",
+        "path": "nam-drama-muse-v52"
+      },
+      "comingSoon": false
+    },
+    {
+      "id": "tvc-san-pham-3agent",
+      "name": "TVC Quảng Cáo Sản Phẩm (3-Agent Swarm)",
+      "version": "1.0.0",
+      "category": "commercial-tvc",
+      "icon": "🛍️",
+      "author": "Muse Studio Store (Demo)",
+      "agentCount": 3,
+      "stepCount": 5,
+      "description": "[Sắp ra mắt / Demo Chợ Skill] Đội ngũ 3 Agent (Creative Director, Commercial Producer, Brand QC) tự động lên kịch bản TVC bán hàng, giữ chuẩn bao bì sản phẩm qua mọi góc quay và dựng video quảng cáo 16:9 / 9:16 kèm CTA.",
+      "tags": [
+        "tvc",
+        "commercial",
+        "3-agent",
+        "16:9",
+        "9:16",
+        "demo"
+      ],
+      "pricing": {
+        "type": "paid",
+        "priceVnd": 499000,
+        "buyUrl": "https://zalo.me"
+      },
+      "source": {
+        "type": "store",
+        "path": "tvc-san-pham-3agent"
+      },
+      "comingSoon": true
+    },
+    {
+      "id": "hoat-hinh-4agent",
+      "name": "Phim Hoạt Hình 3D & Anime (4-Agent Swarm)",
+      "version": "1.0.0",
+      "category": "animation",
+      "icon": "✨",
+      "author": "Muse Studio Store (Demo)",
+      "agentCount": 4,
+      "stepCount": 6,
+      "description": "[Sắp ra mắt / Demo Chợ Skill] Đội ngũ 4 Agent (Story Architect, Art Style Director, Animator Producer, Continuity QC) khóa nét vẽ Pixar/Anime đồng nhất xuyên suốt tập phim và dựng hậu kỳ kèm nhạc nền & phụ đề.",
+      "tags": [
+        "anime",
+        "3d",
+        "4-agent",
+        "16:9",
+        "storyboard",
+        "demo"
+      ],
+      "pricing": {
+        "type": "paid",
+        "priceVnd": 699000,
+        "buyUrl": "https://zalo.me"
+      },
+      "source": {
+        "type": "store",
+        "path": "hoat-hinh-4agent"
+      },
+      "comingSoon": true
+    }
+  ]
+}

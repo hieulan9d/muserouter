@@ -1,0 +1,296 @@
+{
+  "schemaVersion": 1,
+  "id": "nam-drama-muse-v52",
+  "name": "Phim Ngắn Nam Drama (Swarm V52)",
+  "version": "5.2.0",
+  "category": "video-drama",
+  "description": "Đội ngũ 6 AI Agent chuyên biệt (Coordinator, Showrunner, Director, Producer, QC Auditor, Ops Delivery) sản xuất phim ngắn dọc 9:16 chuẩn điện ảnh V52 với khóa nhân vật, SEAT_LOCK, hậu kỳ FFmpeg/HyperFrames và 2 cổng kiểm duyệt QC độc lập.",
+  "icon": "🎭",
+  "pricing": {
+    "type": "free"
+  },
+  "tags": [
+    "9:16",
+    "drama",
+    "6-agent",
+    "qc-gate",
+    "ffmpeg"
+  ],
+  "defaults": {
+    "mode": "gated",
+    "aspectRatio": "9:16",
+    "imageSize": "1152x2016",
+    "maxVideoDuration": 10,
+    "postEngine": "ffmpeg"
+  },
+  "agents": [
+    {
+      "id": "coordinator",
+      "name": "Điều phối Swarm",
+      "role": "coordinator",
+      "folder": "01_Skills_Theo_Vai_Tro/00_coordinator",
+      "defaultModel": "muse-chat",
+      "temperature": 0.3,
+      "profile": {
+        "displayName": "Minh An",
+        "personality": [
+          "bình tĩnh"
+        ],
+        "specialties": [
+          "điều phối"
+        ],
+        "workingStyle": "Kiểm tra đầu vào và người nhận khi bàn giao.",
+        "memory": {
+          "scope": "project",
+          "sharedWith": []
+        },
+        "avatar": {
+          "model": "builtin:chibi-01",
+          "outfit": "coordinator",
+          "workstation": "coordinator_desk"
+        }
+      }
+    },
+    {
+      "id": "showrunner",
+      "name": "Biên kịch Showrunner",
+      "role": "showrunner",
+      "folder": "01_Skills_Theo_Vai_Tro/01_role_showrunner",
+      "defaultModel": "muse-chat",
+      "temperature": 0.7,
+      "profile": {
+        "displayName": "Thu Hà",
+        "personality": [
+          "giàu đồng cảm"
+        ],
+        "specialties": [
+          "kịch bản"
+        ],
+        "workingStyle": "Tìm xung đột và động cơ trước khi viết thoại.",
+        "memory": {
+          "scope": "project",
+          "sharedWith": []
+        },
+        "avatar": {
+          "model": "builtin:chibi-02",
+          "outfit": "showrunner",
+          "workstation": "showrunner_desk"
+        },
+        "reportsTo": "coordinator"
+      }
+    },
+    {
+      "id": "director",
+      "name": "Đạo diễn Hình ảnh (Director)",
+      "role": "director",
+      "folder": "01_Skills_Theo_Vai_Tro/02_role_director",
+      "defaultModel": "muse-chat",
+      "temperature": 0.5,
+      "profile": {
+        "displayName": "Quốc Huy",
+        "personality": [
+          "cầu toàn"
+        ],
+        "specialties": [
+          "bố cục",
+          "ánh sáng"
+        ],
+        "workingStyle": "Đối chiếu ảnh nhân vật trước khi chốt từng cảnh.",
+        "memory": {
+          "scope": "project",
+          "sharedWith": []
+        },
+        "avatar": {
+          "model": "builtin:chibi-03",
+          "outfit": "director",
+          "workstation": "director_desk"
+        },
+        "reportsTo": "coordinator"
+      }
+    },
+    {
+      "id": "producer",
+      "name": "Nhà sản xuất & Hậu kỳ (Producer)",
+      "role": "producer",
+      "folder": "01_Skills_Theo_Vai_Tro/03_role_producer",
+      "defaultModel": "muse-chat",
+      "temperature": 0.3,
+      "profile": {
+        "displayName": "Gia Bảo",
+        "personality": [
+          "tỉ mỉ"
+        ],
+        "specialties": [
+          "nhịp dựng",
+          "hòa âm"
+        ],
+        "workingStyle": "Giữ trọn câu thoại khi cắt cảnh.",
+        "memory": {
+          "scope": "project",
+          "sharedWith": []
+        },
+        "avatar": {
+          "model": "builtin:chibi-04",
+          "outfit": "producer",
+          "workstation": "producer_desk"
+        },
+        "reportsTo": "coordinator"
+      }
+    },
+    {
+      "id": "qc_auditor",
+      "name": "Giám khảo Kiểm duyệt (QC Auditor)",
+      "role": "qc_auditor",
+      "folder": "01_Skills_Theo_Vai_Tro/04_role_qc_auditor",
+      "defaultModel": "muse-chat",
+      "temperature": 0.2,
+      "profile": {
+        "displayName": "Ngọc Linh",
+        "personality": [
+          "khách quan"
+        ],
+        "specialties": [
+          "kiểm định hình và tiếng"
+        ],
+        "workingStyle": "Ghi mốc thời gian và bằng chứng từng lỗi.",
+        "memory": {
+          "scope": "project",
+          "sharedWith": []
+        },
+        "avatar": {
+          "model": "builtin:chibi-05",
+          "outfit": "qc_auditor",
+          "workstation": "qc_auditor_desk"
+        },
+        "reportsTo": "coordinator"
+      }
+    },
+    {
+      "id": "ops_delivery",
+      "name": "Bàn giao & Lưu trữ (Ops Delivery)",
+      "role": "ops_delivery",
+      "folder": "01_Skills_Theo_Vai_Tro/05_role_ops_delivery",
+      "defaultModel": "muse-chat",
+      "temperature": 0.2,
+      "profile": {
+        "displayName": "Bảo Vy",
+        "personality": [
+          "cẩn thận"
+        ],
+        "specialties": [
+          "bàn giao"
+        ],
+        "workingStyle": "Đối chiếu bản đã duyệt với danh sách tệp xuất.",
+        "memory": {
+          "scope": "project",
+          "sharedWith": []
+        },
+        "avatar": {
+          "model": "builtin:chibi-06",
+          "outfit": "ops_delivery",
+          "workstation": "ops_delivery_desk"
+        },
+        "reportsTo": "coordinator"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "id": "step_blueprint",
+      "name": "Lập kịch bản & Blueprint phân cảnh (V52)",
+      "type": "agent",
+      "agentId": "showrunner",
+      "outputFile": "01_blueprint/episode_blueprint.json",
+      "outputFormat": "json",
+      "promptTemplate": "Bạn là @showrunner của Swarm V52. Hãy xuất DUY NHẤT 1 đối tượng JSON hợp lệ (KHÔNG kèm markdown fence hay giải thích thừa) tuân thủ chính xác hợp đồng `01_blueprint/episode_blueprint.json` cho `swarm_episode_runner_template.py`:\n{\n  \"episode_id\": \"EP01\",\n  \"title\": \"<tên tập phim tiếng Việt ngắn gọn>\",\n  \"hook_mode\": \"<CHỌN 1 TRONG 6 GIÁ TRỊ CHÍNH XÁC: IN_MEDIA_RES | COLD_LINE_ECU | HITCHCOCK_SECRET | CONFRONTATION_OPEN | SILENT_CONTRAST | CLIMAX_FLASH_FORWARD>\",\n  \"setting\": \"<mô tả bối cảnh chính nhất quán toàn phim>\",\n  \"seat_lock\": { \"<tên nhân vật>\": \"<vị trí ngồi/đứng cố định>\" },\n  \"reveal_prop\": \"<vật chứng/đạo cụ trung tâm>\",\n  \"cast_ids\": [\"<id nhân vật>\"],\n  \"cta_question\": \"<câu hỏi tương tác cuối phim tiếng Việt <= 70 ký tự>\",\n  \"part_info\": { \"is_split\": false, \"part\": 1, \"total_parts\": 1 },\n  \"shots\": [\n    {\n      \"id\": \"S01\",\n      \"shot_size\": \"MS | CU | ECU | OTS | Two-Shot | WS\",\n      \"camera_angle\": \"eye-level | 45-degree | low-angle | over-the-shoulder\",\n      \"eyeline\": \"<hướng nhìn 2 chiều khóa trục 180 độ>\",\n      \"speaker\": \"<tên người nói duy nhất hoặc rỗng nếu cảnh câm>\",\n      \"cast_ids\": [\"<id nhân vật xuất hiện trong cảnh>\"],\n      \"dialogue\": \"<lời thoại tiếng Việt tự nhiên vừa đủ 5-9s, hoặc chuỗi rỗng>\",\n      \"action\": \"<hành động vật lý rõ ràng, không nhảy cóc>\",\n      \"dur\": 6,\n      \"is_hook_source\": false,\n      \"silence_drop\": false,\n      \"kf_prompt\": \"Photorealistic vertical 9:16 cinema frame, ... Kodak Vision3 500T 2383, lifted #16151C shadows, ZERO black bars, ZERO text, ZERO watermarks.\",\n      \"vprompt\": \"Photorealistic vertical 9:16 ... ONLY <speaker> opens mouth and speaks clearly in Northern Vietnamese: \\\"<dialogue>\\\". STRICT SILENCE LOCK ON ALL NON-SPEAKERS...\"\n    }\n  ]\n}\nYêu cầu bắt buộc: số lượng phần tử trong `shots` khớp `sceneCount`, mỗi `dur` nằm trong khoảng 5..10 giây, có ít nhất 1 shot đánh dấu `is_hook_source: true` (có người nói rõ mặt nếu dùng CLIMAX_FLASH_FORWARD)."
+    },
+    {
+      "id": "step_keyframes",
+      "name": "Đạo diễn tinh chỉnh & Tạo Keyframe 9:16 (Stage 1)",
+      "type": "media",
+      "agentId": "director",
+      "mediaKind": "image",
+      "aspectRatio": "9:16",
+      "size": "1152x2016",
+      "sourceStepId": "step_blueprint",
+      "refineWithAgent": true,
+      "scriptPath": "02_Cong_Cu_Va_Scripts/swarm_episode_runner_template.py",
+      "scriptArgs": [
+        "--episode-dir",
+        "{{runDir}}",
+        "--cast-dir",
+        "{{inputsDir}}",
+        "--assets-dir",
+        "{{assetsDir}}",
+        "--stage",
+        "1",
+        "--max-workers",
+        "5"
+      ]
+    },
+    {
+      "id": "gate_keyframes",
+      "name": "Cổng QC 1 — Duyệt Keyframe & Check_KFs.jpg",
+      "type": "gate",
+      "agentId": "qc_auditor",
+      "targetStepId": "step_keyframes",
+      "retryStepId": "step_keyframes",
+      "maxRetries": 2,
+      "pauseInGatedMode": true
+    },
+    {
+      "id": "step_produce",
+      "name": "Quay Video 5 luồng + Whisper + Hậu kỳ V52 & QC (Stage 2+3)",
+      "type": "script",
+      "agentId": "producer",
+      "mediaKind": "video",
+      "aspectRatio": "9:16",
+      "maxDuration": 10,
+      "concurrency": 5,
+      "postEngine": "ffmpeg",
+      "allowHyperframes": true,
+      "scriptPath": "02_Cong_Cu_Va_Scripts/swarm_episode_runner_template.py",
+      "scriptStages": [
+        [
+          "--episode-dir",
+          "{{runDir}}",
+          "--cast-dir",
+          "{{inputsDir}}",
+          "--assets-dir",
+          "{{assetsDir}}",
+          "--stage",
+          "2",
+          "--max-workers",
+          "5"
+        ],
+        [
+          "--episode-dir",
+          "{{runDir}}",
+          "--cast-dir",
+          "{{inputsDir}}",
+          "--assets-dir",
+          "{{assetsDir}}",
+          "--stage",
+          "3"
+        ]
+      ]
+    },
+    {
+      "id": "gate_video_qc",
+      "name": "Cổng QC 2 — Soi khẩu hình, chuyển cảnh & Whisper",
+      "type": "gate",
+      "agentId": "qc_auditor",
+      "targetStepId": "step_produce",
+      "retryStepId": "step_produce",
+      "maxRetries": 2,
+      "pauseInGatedMode": true
+    },
+    {
+      "id": "step_delivery",
+      "name": "Ký duyệt bàn giao & Cập nhật Variety Ledger",
+      "type": "agent",
+      "agentId": "ops_delivery",
+      "syncToCanvas": true
+    }
+  ]
+}

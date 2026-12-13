@@ -43,7 +43,7 @@ async def _housekeeping(services: Services) -> None:
         if time.monotonic() - last_prune >= _PRUNE_INTERVAL:
             last_prune = time.monotonic()
             await services.requests.prune(services.settings.request_log_retention_days)
-            removed = services.media.prune(services.settings.media_retention_days * 86400)
+            removed = await asyncio.to_thread(services.media.prune, services.settings.media_retention_days * 86400)
             if removed:
                 log.info("media cleanup: removed %d expired file(s)", removed)
 
@@ -152,7 +152,13 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
         return JSONResponse(exc.to_body(), status_code=exc.status_code)
 
     @app.exception_handler(RequestValidationError)
-    async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        if request.url.path.endswith("/images/generations") and any(
+            e["loc"][-1:] == ("prompt",) for e in exc.errors()
+        ):
+            return JSONResponse({"error": {"message": "Cần nhập mô tả ảnh bằng văn bản.",
+                                           "type": "invalid_request_error", "code": "incomplete_prompt"}},
+                                status_code=400)
         msg = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
         return JSONResponse(
             {"error": {"message": msg, "type": "invalid_request_error", "code": "invalid_request"}},

@@ -149,6 +149,23 @@ Mục tiêu: Sử dụng `hyperframes@0.10.29` cục bộ (`d:\muserouter\studio
    - Mở **HyperFrames Studio live preview**: `hf_preview({ hfProjectId })` → gửi `previewUrl` cho khách xem trực tiếp.
    - Xuất bản cuối sắc nét: `hf_render({ hfProjectId, quality: "delivery", outputPath: "D:\\exports\\final.mp4" })`.
 
+### Recipe 8: Phim Ngắn Dọc Drama V51 (`nam-drama-muse-v51`) & Cổng Kiểm Duyệt QC (`video_qc_inspect`)
+Mục tiêu: Sản xuất phim ngắn dọc `9:16` chuẩn điện ảnh V51 (khóa nhân vật, `SEAT_LOCK`, `STRICT SILENCE LOCK`, font `BeVietnamPro`, nhạc drama & foley thật) và nghiệm thu qua cổng QC độc lập (`ffprobe.exe` + `faster-whisper`).
+
+1. **Đọc skill chính & mô-đun con theo nhu cầu**:
+   - `skill_read({ id: "nam-drama-muse-v51" })` → nắm 4 nguyên tắc V51 và danh sách `subModules`.
+   - `skill_read_file({ id: "nam-drama-muse-v51", path: "01_Skills_Va_Dac_Vu/03_Kho_Mo_Dun_Lam_Phim/k4-chuyen-trong-nha-director/SKILL.md" })` khi cần đào sâu kịch bản K4/gia đình.
+2. **Dựng phim 9:16 bằng `hf_compose`** (tự động nạp font `BeVietnamPro-SemiBold.ttf` / `BeVietnamPro-Bold.ttf` từ `studio/assets/fonts/`, kết hợp `dram_quiet_tension.mp3` / `dram_thrill.mp3` / `piano_warm_family.mp3` và 4 SFX drama foley/impact).
+3. **Kiểm duyệt độc lập 2 tầng (`video_qc_inspect`)**:
+   ```json
+   {
+     "key": "<storageKey-tu-hf_compose>",
+     "hookEndSec": 4.5
+   }
+   ```
+   - Chạy `video_qc_gate.py` (dùng `d:\muserouter\bin\ffmpeg.exe`, `d:\muserouter\bin\ffprobe.exe` và `faster-whisper` trong `.venv`), xuất 4 bảng ảnh QC (`QC_SPEAKER_LIPSYNC_STRIP.jpg`, `QC_TRANSITION_PAIRS.jpg`, …) và `.qc_audit.json`.
+   - Kiểm tra lỗi nhép miệng / chuyển cảnh / hụt thoại; nếu có lỗi thì sửa bằng `hf_write_file` + `hf_render` và chạy lại `video_qc_inspect` trước khi bàn giao.
+
 ---
 
 ## 3. Xử lý Lỗi & Khắc phục Sự cố (Troubleshooting)

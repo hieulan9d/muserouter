@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 
 from ...accounts.model import Account
 from ...config import Settings
+from ...core.image_checks import text_failure
 from ...core.prompt import followup_text
 from ...errors import (
     Muse2APIError,
@@ -237,8 +238,8 @@ class BrowserDriver(MuseDriver):
         )
         ws_url = await self._chromium.start()
         self._browser = await CDPSession.connect(ws_url)
-        if self.settings.tab_idle_timeout > 0:
-            self._reaper = asyncio.create_task(self._reaper_loop())
+        await self._cleanup_orphan_targets(dispose_contexts=True)
+        self._reaper = asyncio.create_task(self._reaper_loop())
         log.info("browser driver ready (tab_idle_timeout=%ss, max_open_tabs=%s)",
                  int(self.settings.tab_idle_timeout), self.settings.max_open_tabs)
 
@@ -352,10 +353,49 @@ class BrowserDriver(MuseDriver):
         if tab.stale:
             await self._close_tab(tab)
 
+    async def _cleanup_orphan_targets(self, *, dispose_contexts: bool = False) -> int:
+        """Close orphaned muse.ai CDP page targets (and optionally unused contexts)
+        left behind by prior gateway runs after re-attaching to Chromium."""
+        if self._browser is None or self._browser.closed:
+            return 0
+        async with self._tab_cond:
+            tracked = {t.target_id for ts in self._tabs.values() for t in ts}
+            tracked_ctx = set(self._contexts.values()) | set(self._routes.keys())
+        res: dict[str, Any] = {}
+        with contextlib.suppress(CDPError, TimeoutError):
+            res = await self._browser.send("Target.getTargets") or {}
+        closed = 0
+        for info in res.get("targetInfos", []):
+            if not isinstance(info, dict) or info.get("type") != "page":
+                continue
+            tid = str(info.get("targetId") or "")
+            url = str(info.get("url") or "")
+            ctx_id = str(info.get("browserContextId") or "")
+            if not tid or tid in tracked:
+                continue
+            should_close = "muse.ai" in url or (
+                dispose_contexts and bool(ctx_id) and ctx_id not in tracked_ctx
+            )
+            if should_close:
+                with contextlib.suppress(CDPError, TimeoutError):
+                    await self._browser.send("Target.closeTarget", {"targetId": tid})
+                    closed += 1
+        if dispose_contexts:
+            ctxs: dict[str, Any] = {}
+            with contextlib.suppress(CDPError, TimeoutError):
+                ctxs = await self._browser.send("Target.getBrowserContexts") or {}
+            for cid in ctxs.get("browserContextIds", []):
+                if cid and cid not in tracked_ctx:
+                    with contextlib.suppress(CDPError, TimeoutError):
+                        await self._browser.send("Target.disposeBrowserContext", {"browserContextId": cid})
+        if closed:
+            log.info("closed %d orphaned browser tab(s) to free memory", closed)
+        return closed
+
     async def _reaper_loop(self) -> None:
         """Periodically close idle tabs older than ``tab_idle_timeout`` to free RAM/CPU."""
         while True:
-            await asyncio.sleep(30.0)
+            await asyncio.sleep(min(30.0, max(5.0, self.settings.tab_idle_timeout or 30.0)))
             timeout = self.settings.tab_idle_timeout
             if timeout <= 0:
                 continue
@@ -371,6 +411,7 @@ class BrowserDriver(MuseDriver):
                 await self._close_tab(t)
             if to_close:
                 log.info("closed %d idle browser tab(s) to free memory", len(to_close))
+            await self._cleanup_orphan_targets(dispose_contexts=False)
 
     async def _evict_idle_tabs_if_needed(self) -> None:
         """Close the least-recently-used idle tab(s) when total open tabs hit ``max_open_tabs``."""
@@ -746,10 +787,13 @@ class BrowserDriver(MuseDriver):
         if not (res or {}).get("ok"):
             message = f"cannot fill chat input: {(res or {}).get('err')}"
             raise UpstreamError(message)
-        _prompt_debug(f"fill page_len={(res or {}).get('len')} prompt_len={len(prompt)}")
-        if (res or {}).get("len") != len(prompt):
-            log.warning("chat input holds %s chars, prompt has %s — the page "
-                        "truncated the prompt", (res or {}).get("len"), len(prompt))
+        assert res is not None
+        _prompt_debug(f"fill page_len={res.get('len')} expected_len={res.get('expectedLen')}")
+        if res.get("matches") is not True:
+            log.warning("Prompt mismatch before send (expected=%s, actual=%s)",
+                        res.get("expectedLen"), res.get("len"))
+            raise UpstreamRefused("Nội dung trong ô nhập khác với yêu cầu. Đã dừng trước khi gửi.",
+                                  code="prompt_mismatch")
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
             if await tab.session.evaluate(dom.CLICK_SEND) == "clicked":
@@ -810,9 +854,13 @@ class BrowserDriver(MuseDriver):
         return state
 
     async def _prepare(self, tab: Tab, prompt: str, images: list[InputImage]) -> dict[str, Any]:
-        await self._new_thread(tab)
-        base = await self._state(tab)
-        await self._attach(tab, images)
+        try:
+            await self._new_thread(tab)
+            base = await self._state(tab)
+            await self._attach(tab, images)
+        except (CDPError, ConnectionError, TimeoutError, UpstreamTimeout) as exc:
+            raise UpstreamError("Mất kết nối khi chuẩn bị yêu cầu, chưa gửi tới Muse AI.",
+                                code="media_preflight_connection") from exc
         await self._send(tab, prompt)
         return base
 
@@ -1276,6 +1324,8 @@ class BrowserDriver(MuseDriver):
             ctx["text_done_at"] = time.monotonic()
         if time.monotonic() - ctx["text_done_at"] < ctx["grace"]:
             return "continue", None
+        if kind == "image" and (failure := text_failure(text)):
+            raise failure
         action, payload = await self._text_only_action(
             tab, kind, text, ctx["grace"], denied=ctx["denied"], asked=ctx["asked"])
         if action == "ask":
@@ -1285,6 +1335,9 @@ class BrowserDriver(MuseDriver):
             return "continue", None
         if action == "link":
             return "link", {"src": payload, "kind": kind}
+        if kind == "image":
+            raise UpstreamRefused("Muse AI chỉ trả lời bằng chữ, chưa nhận được ảnh.",
+                                  code="image_not_generated")
         message = f"upstream replied with text only: {text[:200]}"
         raise UpstreamRefused(message)
 
@@ -1450,6 +1503,8 @@ class BrowserDriver(MuseDriver):
         def score(u: str) -> int:
             low = u.lower()
             path = low.split("?", 1)[0].split("#", 1)[0]
+            if kind == "video" and path.endswith(cls._IMAGE_EXT):
+                return 0
             if u.startswith("blob:") or path.endswith(exts):
                 return 3
             if any(h in low for h in cls._MEDIA_HOSTS):
@@ -1473,8 +1528,16 @@ class BrowserDriver(MuseDriver):
             message = f"failed to download generated {kind}: {(res or {}).get('err')}"
             raise UpstreamError(message)
         mime = res.get("mime") or ("video/mp4" if kind == "video" else "image/png")
+        data = base64.b64decode(res["b64"])
+        if kind == "video":
+            if data[4:8] == b"ftyp" and data[8:12] not in (b"avif", b"avis", b"heic", b"mif1"):
+                mime = "video/mp4"
+            elif data.startswith(b"\x1a\x45\xdf\xa3"):
+                mime = "video/webm"
+            else:
+                raise UpstreamError("Expected a video stream, received a preview or invalid media")
         media_kind = cast(Literal["image", "video"], kind)
-        return MediaResult(data=base64.b64decode(res["b64"]), mime=mime, kind=media_kind,
+        return MediaResult(data=data, mime=mime, kind=media_kind,
                            width=att.get("w") or None, height=att.get("h") or None)
 
     async def _generate(self, account: Account, prompt: str, images: list[InputImage],
@@ -1501,10 +1564,18 @@ class BrowserDriver(MuseDriver):
         prompt = self._media_prompt(req.prompt, "image", req.size)
         results: list[MediaResult] = []
         for _ in range(max(1, req.n)):
-            r = await self._generate(
-                account, prompt, req.reference_images, "image", req.timeout,
-                on_progress=req.on_progress, cancel=req.cancel,
-            )
+            try:
+                r = await self._generate(
+                    account, prompt, req.reference_images, "image", req.timeout,
+                    on_progress=req.on_progress, cancel=req.cancel,
+                )
+            except (UpstreamError, ConnectionError, TimeoutError, CDPError) as exc:
+                if results:
+                    raise UpstreamRefused("Chỉ tạo được một phần bộ ảnh. Không gửi lại cả bộ để tránh trùng phí.",
+                                          code="image_partial") from exc
+                if isinstance(exc, CDPError):
+                    raise ConnectionError("Không kết nối được với dịch vụ ảnh.") from exc
+                raise
             r.revised_prompt = req.prompt
             results.append(r)
         return results

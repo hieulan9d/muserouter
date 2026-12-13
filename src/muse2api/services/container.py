@@ -19,6 +19,7 @@ from .browser_login import BrowserLoginManager
 from .events import EventBus
 from .gateway import Gateway
 from .request_log import RequestLog, current_record
+from .resources import ResourceController
 from .tasks import Task, TaskManager
 
 
@@ -38,11 +39,15 @@ class Services:
     license: LicenseManager
     updater: UpdateManager
     events: EventBus
+    resources: ResourceController
 
     @classmethod
     def build(cls, settings: Settings, driver: MuseDriver | None = None) -> Services:
         settings.ensure_dirs()
         driver = driver or create_driver(settings)
+        resources = ResourceController(settings.data_dir)
+        if "tab_idle_timeout" not in settings.model_fields_set or (settings.data_dir / "resources.json").exists():
+            settings.tab_idle_timeout = resources.effective_idle_seconds
         pool = AccountPool(
             JsonAccountStore(settings.accounts_file),
             strategy=settings.pool_strategy,
@@ -55,6 +60,9 @@ class Services:
         driver.resolve_proxy = proxies.resolve
 
         async def record_outcome(task: Task) -> None:
+            if task.error or task.status.value == "cancelled":
+                events.finish_job(task.id, status=task.status.value,
+                                  error=(task.error or {}).get("message", "cancelled"))
             record = current_record.get()
             await requests.finish_task(task.id, task.status.value, task.updated_at,
                                        (task.error or {}).get("message"),
@@ -68,8 +76,9 @@ class Services:
             settings=settings,
             driver=driver,
             pool=pool,
-            gateway=Gateway(pool, driver, max_failover=settings.max_failover, events=events),
-            tasks=TaskManager(settings.tasks_file, on_finish=record_outcome),
+            gateway=Gateway(pool, driver, max_failover=settings.max_failover, events=events, resources=resources),
+            tasks=TaskManager(settings.tasks_file, on_finish=record_outcome, resources=resources),
+            resources=resources,
             media=MediaStore(settings.media_dir),
             matting=Matting(settings.matting_model),
             keys=KeyStore(settings.keys_file),

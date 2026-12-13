@@ -1,4 +1,4 @@
-import { FileText, Images, Maximize2, MessageSquare } from "lucide-react";
+import { Clapperboard,Contact,FileText, Images, Maximize2, MessageSquare, Store, Workflow } from "lucide-react";
 
 export const navigationTools = [
     {
@@ -10,6 +10,18 @@ export const navigationTools = [
         slug: "create",
         label: "Sáng tạo",
         icon: MessageSquare,
+    },
+    {
+        slug: "swarm",
+        label: "Đa Agent",
+        icon: Workflow,
+    },
+    {slug:"production",label:"Trung tâm sản xuất",icon:Clapperboard},
+    {slug:"cast",label:"Thư viện nhân vật",icon:Contact},
+    {
+        slug: "skill-store",
+        label: "Chợ Skill",
+        icon: Store,
     },
     {
         slug: "assets",
