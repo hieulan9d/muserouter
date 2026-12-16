@@ -68,7 +68,6 @@ export function inferMediaRatio(size: string, fallback = "1:1") {
     if (!pixels) return fallback;
     const target = pixels.width / pixels.height;
     return mediaRatioOptions
-        .filter((item) => item.value !== "auto")
         .reduce((best, item) => {
             const current = item.width / item.height;
             const bestOption = mediaRatioOptions.find((option) => option.value === best);
@@ -121,7 +120,6 @@ export function inferVideoRatio(size: string) {
     if (!pixels) return "16:9";
     const target = pixels.width / pixels.height;
     return videoRatioOptions
-        .filter((item) => item.value !== "auto")
         .reduce((best, item) => {
             const current = item.width / item.height;
             const bestOption = videoRatioOptions.find((option) => option.value === best);

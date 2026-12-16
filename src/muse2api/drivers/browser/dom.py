@@ -34,11 +34,16 @@ def q(value: str) -> str:
 PAGE_STATE = f"""(() => {{
   const body = document.body ? document.body.innerText : '';
   const hydration = document.querySelector('[data-hatch-shell-hydration-state]');
+  const input = document.querySelector({q(INPUT)});
   return {{
     ready: document.readyState === 'complete' && !!document.querySelector({q(INPUT)})
            && (!hydration || hydration.getAttribute('data-hatch-shell-hydration-state') === 'hydrated')
            && !body.includes('Connecting...'),
-    hasInput: !!document.querySelector({q(INPUT)}),
+    hasInput: !!input,
+    inputEnabled: !!input && !input.matches(':disabled,[aria-disabled="true"]'),
+    readyState: document.readyState,
+    hydration: !hydration ? 'absent' : hydration.getAttribute('data-hatch-shell-hydration-state') === 'hydrated' ? 'hydrated' : 'pending',
+    connecting: body.includes('Connecting...'),
     path: location.pathname,
     head: body.slice(0, 800),
   }};

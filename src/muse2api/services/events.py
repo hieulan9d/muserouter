@@ -129,7 +129,8 @@ class EventBus:
         if stage is not None:
             job["stage"] = stage
         if progress is not None:
-            job["progress"] = max(0, min(100, int(progress)))
+            # A new account can restart at zero; only finish_job reports success.
+            job["progress"] = max(job["progress"] or 0, min(99, int(progress)))
         if account_id is not None:
             job["account_id"] = account_id
             if account_label is None and not job["account_label"]:

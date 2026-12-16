@@ -136,12 +136,14 @@ async def status(svc: Annotated[Services, Depends(get_services)]) -> dict[str, A
         "driver": await svc.driver.health(),
         "capabilities": svc.driver.capabilities.__dict__,
         "accounts": svc.pool.stats(),
+        "availability":svc.pool.availability(),
     }
 
 
 @router.get("/accounts")
 async def list_accounts(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    return {"data": [a.public() for a in svc.pool.all()]}
+    return {"data": [{**a.public(), "readiness": svc.pool.readiness(a).public()} for a in svc.pool.all()],
+            "availability":svc.pool.availability()}
 
 
 def _healthy_proxies(svc: Services) -> list[ProxyEntry]:
@@ -483,7 +485,7 @@ async def cleanup_media(svc: Annotated[Services, Depends(get_services)]) -> dict
 @router.get("/tasks")
 async def list_tasks(svc: Annotated[Services, Depends(get_services)],
                      limit: int = 100) -> dict[str, Any]:
-    return {"data": [t.model_dump(mode="json") for t in svc.tasks.list(limit)]}
+    return {"data": [t.model_dump(mode="json", exclude={"execution"}) for t in svc.tasks.list(limit)]}
 
 
 @router.delete("/tasks")

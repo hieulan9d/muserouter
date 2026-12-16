@@ -25,6 +25,8 @@ import { pluginRegistry, workspaceBinding } from "../src/lib/plugins/registry";
 import React from "react";
 import { renderToString } from "react-dom/server";
 
+// Node does not run Vite's define transform; use the fixture host version.
+Object.assign(globalThis,{__APP_VERSION__:"1.0.0"});
 initializeStorage(createMemoryStorage());
 const { CanvasSession } = await import("../src/lib/canvas/canvas-session");
 initializeWorkspaceConfig(createMemoryWorkspaceConfig());

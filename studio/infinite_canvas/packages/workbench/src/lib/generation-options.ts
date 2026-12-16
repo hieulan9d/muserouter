@@ -37,7 +37,7 @@ export const generationOptionCatalog: Record<GenerationOptionCategory, { label: 
     },
     imageScale: {
         label: "Độ phân giải ảnh",
-        options: mediaScaleOptions.map((value) => ({ value, label: value === "auto" ? "Tự động" : value.toUpperCase() })),
+        options: mediaScaleOptions.map((value) => ({ value, label: value.toUpperCase() })),
     },
     imageRatio: {
         label: "Tỉ lệ ảnh (Muse AI)",

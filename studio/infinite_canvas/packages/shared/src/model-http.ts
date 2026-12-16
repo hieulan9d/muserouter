@@ -21,6 +21,9 @@ export const modelErrorMessages = {
     MODEL_NETWORK: "Lỗi kết nối mạng",
     MODEL_TASK_INTERRUPTED: "Ứng dụng cục bộ đã dừng, chưa xác nhận được kết quả tạo. Vui lòng kiểm tra trước khi tạo lại.",
     MODEL_TASK_CANCELLED: "Đã dừng chờ kết quả tạo.",
+    MODEL_IMAGE_TASK_PAUSED: "Chưa xác minh hoặc tải được tác vụ ảnh cũ. Kiểm tra lại, không tạo ảnh mới.",
+    MODEL_IMAGE_CONNECTION_CHANGED: "Kết nối gốc của tác vụ ảnh đã đổi. Khôi phục cấu hình kênh cũ để kiểm tra.",
+    MODEL_IMAGE_TASK_FAILED: "Router báo tác vụ ảnh đã dừng. Không tự gửi lại.",
     MODEL_TASK_PAUSED: "Tạm thời chưa lấy được kết quả video, bạn có thể kiểm tra lại sau.",
     MODEL_TASK_CONFLICT: "Tác vụ tạo không khớp với nội dung hiện tại. Vui lòng quay lại bảng vẽ gốc để xem.",
     MODEL_VIDEO_CONNECTION_CHANGED: "Kết nối của tác vụ video đã thay đổi. Vui lòng khôi phục cấu hình kênh cũ rồi kiểm tra lại.",
@@ -125,6 +128,17 @@ export type ModelTaskTarget = z.infer<typeof modelTaskTargetSchema>;
 export const taskSubmissionSchema = z.object({ taskId: z.string().min(1), target: modelTaskTargetSchema.optional(), request: localModelRequestSchema }).strict();
 
 /** 工作区 task 集合的公开快照。第三方标识、调用脚本和渠道配置仅在服务内使用。 */
+export type ModelTaskRecovery = {
+    phase:"submitting"|"queued"|"running"|"reconciling"|"paused_unknown"|"completed"|"failed";
+    category?:"account"|"network"|"provider"|"content"|"unknown";
+    acceptance:"confirmed"|"unknown"|"not_created";
+    hasRouterReceipt?:boolean;
+    progress?:number;
+    queuePosition?:number;
+    attempt?:number;
+    delayMs?:number;
+};
+
 export type ModelTask = {
     taskId: string;
     action: Exclude<LocalModelRequest["action"], "video-query">;
@@ -140,6 +154,8 @@ export type ModelTask = {
     message?: string;
     /** 提交阶段实际发给模型服务的请求，供调用统计排查。 */
     upstream?: ModelCallUpstream[];
+    /** Read-only Router recovery status; excludes raw credentials and idempotency keys. */
+    recovery?:ModelTaskRecovery;
 };
 
 export function assertModelTaskTarget(task: ModelTask, taskId: string, expected?: ModelTaskTarget): void {

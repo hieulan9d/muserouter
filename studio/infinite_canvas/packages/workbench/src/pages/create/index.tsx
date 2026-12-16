@@ -129,6 +129,7 @@ export default function CreatePage() {
                 height: result.height,
                 bytes: result.bytes ?? 0,
                 mimeType: "video/mp4",
+                durationMs: Math.round((result.durationSec || 0) * 1000),
             },
         };
         await storage.videoRecords.setItem(videoLog.id, videoLog);

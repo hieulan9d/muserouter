@@ -274,13 +274,16 @@ def test_failed_task_counts_as_error(client: TestClient, auth: dict[str, str], a
 
     monkeypatch.setattr(MockDriver, "generate_video", boom)
     bad = client.post("/v1/videos", headers=auth, json={"prompt": "a wave"}).json()
-    _wait_task(client, auth, bad["id"])
+    failed = _wait_task(client, auth, bad["id"])
+    assert failed["error"]["code"] == "media_submission_unknown"
 
     rows = _poll_task_rows(client, admin)
     # Both submits answered 200; only the task outcome tells them apart.
     assert rows[ok["id"]]["status_code"] == rows[bad["id"]]["status_code"] == 200
     assert (rows[ok["id"]]["task_status"], rows[bad["id"]]["task_status"]) == ("succeeded", "failed")
-    assert rows[bad["id"]]["error"] == "video generation timed out"
+    # Monitoring uses the safe public message, not the raw provider exception.
+    assert rows[bad["id"]]["error"] == failed["error"]["message"]
+    assert "video generation timed out" not in rows[bad["id"]]["error"]
     assert rows[bad["id"]]["task_ms"] >= 0
     assert [r["task_id"] for r in _requests(client, admin, status="failed")] == [bad["id"]]
 

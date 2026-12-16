@@ -111,3 +111,17 @@ class UpstreamRefused(UpstreamError):
 
     code = "upstream_refused"
     retryable = False
+
+
+class AccountUnavailable(Muse2APIError):
+    status_code = 503
+    code = "account_unavailable"
+
+    def __init__(self, *, category: str = "account") -> None:
+        super().__init__("No account has fresh positive Muse readiness; no request dispatched.")
+        self.category=category
+
+    def to_body(self) -> dict[str, Any]:
+        body = super().to_body()
+        body["error"].update(category=self.category, acceptance="not_created")
+        return body

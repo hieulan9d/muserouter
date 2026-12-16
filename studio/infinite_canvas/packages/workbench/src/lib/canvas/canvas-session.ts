@@ -13,6 +13,10 @@ export type CanvasSessionSnapshot = CanvasGraph & { projectId: string; revision:
 type History = { past: CanvasGraph[]; future: CanvasGraph[] };
 type TransactionOptions = CanvasTransactionOptions & { source: CanvasChangeSource };
 type SessionOptions = { project: Pick<CanvasProject, "id" | "nodes" | "connections" | "viewport">; store: Pick<CanvasStore, "openProject" | "updateProject" | "flush" | "subscribeSaves">; signal?: AbortSignal };
+// Session publishes frozen copies; concrete types describe the shape of replacement values.
+function freezeSessionState<T>(state: T): T {
+    return readonlySnapshot(state) as T;
+}
 const selectionSchema = z.object({ nodeIds: z.array(z.string()), connectionId: z.string().nullable() }).strict();
 const viewportSchema = z.object({ x: z.number().finite(), y: z.number().finite(), k: z.number().finite().positive() }).strict();
 
@@ -24,7 +28,7 @@ export class CanvasSession implements PublicCanvasSession {
     private controller = new AbortController();
     private document: CanvasGraph;
     private snapshot: CanvasSessionSnapshot;
-    private history = readonlySnapshot({ past: [], future: [] }) as History;
+    private history = freezeSessionState<History>({ past: [], future: [] });
     private listeners = new Set<() => void>();
     private events = new Map<keyof CanvasSessionEvents, Set<(payload: never) => void | Promise<void>>>();
     private notifications: (() => void)[] = [];
@@ -39,8 +43,8 @@ export class CanvasSession implements PublicCanvasSession {
     constructor(private options: SessionOptions) {
         this.projectId = options.project.id;
         this.signal = this.controller.signal;
-        this.document = readonlySnapshot(applyOps({ nodes: [], connections: [] }, [{ type: "replace_graph", graph: { nodes: options.project.nodes, connections: options.project.connections } }])) as CanvasGraph;
-        this.snapshot = readonlySnapshot({ ...this.document, projectId: this.projectId, revision: 0, selection: { nodeIds: [], connectionId: null }, viewport: viewportSchema.parse(options.project.viewport), canUndo: false, canRedo: false }) as CanvasSessionSnapshot;
+        this.document = freezeSessionState<CanvasGraph>(applyOps({ nodes: [], connections: [] }, [{ type: "replace_graph", graph: { nodes: options.project.nodes, connections: options.project.connections } }]));
+        this.snapshot = freezeSessionState<CanvasSessionSnapshot>({ ...this.document, projectId: this.projectId, revision: 0, selection: { nodeIds: [], connectionId: null }, viewport: viewportSchema.parse(options.project.viewport), canUndo: false, canRedo: false });
         this.unsubscribeSaves = options.store.subscribeSaves((receipt) => this.saved(receipt));
         if (options.signal) {
             const close = () => { void this.close().catch((error) => console.error("Lưu bảng vẽ khi thoát thất bại", error)); };
@@ -125,11 +129,11 @@ export class CanvasSession implements PublicCanvasSession {
         if (!changed && selection === before.selection && viewport === before.viewport) return before;
         const source = readonlySnapshot({ ...options.source });
         const nextHistory = changed ? { past: history ? [...this.history.past.slice(-49), this.document] : this.history.past, future: [] } : this.history;
-        const document = readonlySnapshot(graph) as CanvasGraph;
-        const snapshot = readonlySnapshot({ ...visualGraph, projectId: this.projectId, revision: before.revision + Number(changed), selection, viewport, canUndo: nextHistory.past.length > 0, canRedo: nextHistory.future.length > 0 }) as CanvasSessionSnapshot;
+        const document = freezeSessionState<CanvasGraph>(graph);
+        const snapshot = freezeSessionState<CanvasSessionSnapshot>({ ...visualGraph, projectId: this.projectId, revision: before.revision + Number(changed), selection, viewport, canUndo: nextHistory.past.length > 0, canRedo: nextHistory.future.length > 0 });
         if (changed) this.preview = undefined;
         this.document = document;
-        this.history = readonlySnapshot(nextHistory) as History;
+        this.history = freezeSessionState<History>(nextHistory);
         this.snapshot = snapshot;
         if (changed) this.options.store.updateProject(this.projectId, document, { sessionId: this.id, revision: snapshot.revision, source });
         if (viewport !== before.viewport) this.scheduleViewport();
@@ -188,15 +192,15 @@ export class CanvasSession implements PublicCanvasSession {
             update: (updater: (graph: CanvasGraph) => CanvasGraph) => {
                 active();
                 const graph = applyOps(preview.graph, [{ type: "replace_graph", graph: updater(preview.graph) }]);
-                preview.graph = readonlySnapshot(graph) as CanvasGraph;
-                this.snapshot = readonlySnapshot({ ...this.snapshot, ...preview.graph }) as CanvasSessionSnapshot;
+                preview.graph = freezeSessionState<CanvasGraph>(graph);
+                this.snapshot = freezeSessionState<CanvasSessionSnapshot>({ ...this.snapshot, ...preview.graph });
                 this.announce(() => this.publish());
             },
             commit: (source: CanvasChangeSource) => { active(); const result = this.commit(preview.graph, { source }); this.preview = undefined; return result; },
             cancel: () => {
                 active();
                 this.preview = undefined;
-                this.snapshot = readonlySnapshot({ ...this.snapshot, ...this.document }) as CanvasSessionSnapshot;
+                this.snapshot = freezeSessionState<CanvasSessionSnapshot>({ ...this.snapshot, ...this.document });
                 this.announce(() => this.publish());
             },
         };
@@ -208,14 +212,14 @@ export class CanvasSession implements PublicCanvasSession {
         this.assertActive();
         const historyGraph = this.history[direction].at(-1);
         if (!historyGraph) return this.snapshot;
-        const target = readonlySnapshot(historyGraph) as CanvasGraph;
+        const target = freezeSessionState<CanvasGraph>(historyGraph);
         const next = direction === "past" ? { past: this.history.past.slice(0, -1), future: [...this.history.future, this.document] } : { past: [...this.history.past.slice(-49), this.document], future: this.history.future.slice(0, -1) };
         this.history = next;
         const before = this.snapshot;
         this.preview = undefined;
         this.document = target;
-        this.history = readonlySnapshot(next) as History;
-        this.snapshot = readonlySnapshot({ ...before, ...target, revision: before.revision + 1, selection: { nodeIds: [], connectionId: null }, canUndo: next.past.length > 0, canRedo: next.future.length > 0 }) as CanvasSessionSnapshot;
+        this.history = freezeSessionState<History>(next);
+        this.snapshot = freezeSessionState<CanvasSessionSnapshot>({ ...before, ...target, revision: before.revision + 1, selection: { nodeIds: [], connectionId: null }, canUndo: next.past.length > 0, canRedo: next.future.length > 0 });
         const snapshot = this.snapshot;
         const origin = readonlySnapshot({ ...source });
         this.options.store.updateProject(this.projectId, target, { sessionId: this.id, revision: this.snapshot.revision, source: origin });

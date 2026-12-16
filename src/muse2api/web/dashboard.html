@@ -1235,6 +1235,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       const pool = st.accounts || {}, drv = st.driver || {};
       sub = `${fmtNum(pool.available)}/${fmtNum(pool.total)} accounts ready`;
       if (drv.ok === false) { cls = "err"; text = "Driver error"; sub = `driver ${drv.driver || ""}`; }
+      else if (state.poolAvailability?.state === "unavailable") { cls = "warn"; text = "Pool chưa khả dụng"; sub = "Xem lý do trong Tài khoản"; }
+      else if (state.poolAvailability?.state === "unknown") { cls = "warn"; text = "Chưa xác minh pool"; sub = "Xem trạng thái trong Tài khoản"; }
       else if (!pool.total) { cls = "warn"; text = "No accounts"; }
       else if (!pool.available) { cls = "warn"; text = "No account is ready"; }
       else if (pool.available < pool.total) { text = "Healthy"; }
@@ -1255,6 +1257,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     catch (e) { if (!(e instanceof AuthError)) updateHealth(null, true); throw e; }
     state.capabilities = st.capabilities || {};
     state.accounts = acc.data || [];
+    state.poolAvailability = acc.availability;
     await loadProxies();
     state.pool = st.accounts || {};
     $("#version").textContent = `AI Gateway · v${st.version} · ${(st.driver && st.driver.driver) || ""}`;
@@ -1594,13 +1597,57 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
 
   // ---- accounts ----
   const isQuota = (a) => /quota|credit|out of (usage|messages)|limit reached|exhaust/i.test(a.last_error || "");
+  const readinessReasons = {
+    account: "Có dấu hiệu lỗi riêng của tài khoản.",
+    network: "Chưa kiểm tra được qua kết nối mạng. Không kết luận tài khoản lỗi.",
+    provider: "Chưa kiểm tra được qua dịch vụ Muse. Không kết luận tài khoản lỗi.",
+    unknown: "Chưa đủ thông tin để xác định nguyên nhân.",
+  };
+  const healthTimestamp = (value) => typeof value === "number" && Number.isFinite(value) &&
+    value > 0 && value < 8.64e12 ? fullTime(value) : "—";
+
+  function accountReadiness(a) {
+    const r = a.readiness;
+    if (!r || typeof r !== "object") return "";
+    const states = {
+      eligible: "Phiên đủ điều kiện tại lần kiểm tra",
+      signed_out: "Đã đăng xuất",
+      challenge: "Cần xác minh phiên",
+      unknown: "Chưa xác minh được phiên",
+    };
+    const state = a.enabled === false ? "Đã tắt thủ công" : Object.hasOwn(states,r.state) ? states[r.state] : states.unknown;
+    const reason = Object.hasOwn(readinessReasons, r.reason) ? readinessReasons[r.reason] : "";
+    return `<div class="reason">
+      <strong>${esc(state)}</strong>${reason ? `<div>${esc(reason)}</div>` : ""}
+      <div>Kiểm tra gần nhất: ${esc(healthTimestamp(r.checked_at))}</div>
+      <div>Lần kiểm tra tiếp theo (ước tính): ${esc(a.enabled === false ? "—" : healthTimestamp(r.next_probe_at))}</div>
+      <div>Khôi phục gần nhất: ${esc(healthTimestamp(r.last_recovered_at))}</div>
+    </div>`;
+  }
+
+  function poolAvailability(availability) {
+    if (!availability || availability.state === "ready") return "";
+    const state = availability.state === "unavailable" ? "Pool chưa khả dụng" : "Chưa xác minh được trạng thái pool";
+    const reason = ({
+      network: "Có dấu hiệu gián đoạn kết nối chung.",
+      provider: "Có dấu hiệu gián đoạn dịch vụ Muse.",
+      account: "Không có phiên tài khoản đủ điều kiện.",
+    });
+    const explanation = Object.hasOwn(reason, availability.reason) ? reason[availability.reason] : "Chưa đủ thông tin để xác định nguyên nhân.";
+    const delay = availability.retry_after_seconds;
+    return `<p class="reason" role="status"><strong>${esc(state)}</strong> · ${esc(explanation)} ${typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? "Kiểm tra lại sau khoảng "+esc(countdown(delay))+"." : ""}</p>`;
+  }
   function accState(a, t) {
-    if (!a.enabled) return {key: "disabled", label: "disabled", cls: "mute", badge: "b-mute"};
+    if (!a.enabled) return {key: "disabled", label: "Đã tắt", cls: "mute", badge: "b-mute"};
     if (a.status === "invalid") return {key: "invalid", label: "session error", cls: "err", badge: "b-err"};
     if (a.status === "cooling" && a.cooldown_until > t) {
       return isQuota(a) ? {key: "quota", label: "out of quota", cls: "warn", badge: "b-warn"}
         : {key: "cooling", label: "cooling down", cls: "info", badge: "b-info"};
     }
+    if (a.readiness?.state === "signed_out" || a.readiness?.state === "challenge") {
+      return {key: "invalid", label: a.readiness.state === "signed_out" ? "Đã đăng xuất" : "Cần xác minh", cls: "err", badge: "b-err"};
+    }
+    if (a.readiness && a.readiness.state !== "eligible") return {key: "unknown", label: "Chưa xác minh", cls: "info", badge: "b-info"};
     return {key: "active", label: "active", cls: "ok", badge: "b-ok"};
   }
 
@@ -1674,10 +1721,11 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const t = state.videoTests[a.id];
     if (!t) return "";
     const line = (cls, label, rest = "") => `<div class="cookie-exp video-test"><span class="badge plain ${cls}">${label}</span>${rest}</div>`;
-    if (t.status === "running") return line("b-warn", "Đang tạo video 3s…", "<span>có thể mất vài phút</span>");
+    if (t.status === "running") return line("b-warn", t.queued ? "Đang xếp hàng" : "Chờ video 3s…",
+      `<span data-video-elapsed>${esc(t.elapsed || "Đang kết nối…")}</span>`);
     if (t.status === "succeeded") return line("b-ok", "Tạo video OK", `<a class="link" href="${esc(t.url)}" target="_blank" rel="noopener">Xem video</a>`);
     if (t.status === "cancelled") return line("b-warn", "Đã hủy test video");
-    return line("b-err", "Test video lỗi", `<span>${esc(t.error)}</span>`);
+    return line("b-err", "Test video lỗi");
   }
 
   async function watchVideoTest(accountId, taskId) {
@@ -1686,7 +1734,16 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         await new Promise((done) => setTimeout(done, 3000));
         const task = (await api("/admin/tasks?limit=500")).data.find((x) => x.id === taskId);
         if (!task) break;
-        if (task.status === "queued" || task.status === "running") continue;
+        if (task.status === "queued" || task.status === "running") {
+          const elapsed = fmtElapsedSec(task.created_at);
+          state.videoTests[accountId] = {status: "running", queued: task.status === "queued", elapsed};
+          const line = document.querySelector(`[data-id="${CSS.escape(accountId)}"] [data-video-elapsed]`);
+          if (line) {
+            line.textContent = elapsed;
+            line.previousElementSibling.textContent = task.status === "queued" ? "Đang xếp hàng" : "Chờ video 3s…";
+          }
+          continue;
+        }
         state.videoTests[accountId] = {status: task.status, url: task.result?.url, error: task.error?.message || ""};
         await loadAccountsPage();
         return;
@@ -1771,7 +1828,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       </dl>
       ${cooling ? `<div class="cooldown">
           <span class="t" data-until="${esc(a.cooldown_until)}">${esc(countdown(a.cooldown_until - t))}</span>
-          <span class="w"><b>${s.key === "quota" ? "Out of quota" : "Cooling down"}</b>Available again at ${esc(new Date(a.cooldown_until * 1000).toLocaleTimeString([], {hour12: false}))}</span>
+          <span class="w"><b>${s.key === "quota" ? "Out of quota" : "Cooling down"}</b>Hết thời gian nghỉ lúc ${esc(new Date(a.cooldown_until * 1000).toLocaleTimeString([], {hour12: false}))}</span>
         </div>` : ""}
       ${historySection(a)}
       ${infoSection(a)}
@@ -1779,11 +1836,11 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <span class="badge plain ${a.meta.vm_wake_ok ? "b-ok" : "b-err"}">${a.meta.vm_wake_ok ? "VM running" : "VM chưa sẵn sàng"}</span>
         ${a.meta.vm_state_after ? `<span>${esc(a.meta.vm_state_after)}</span>` : ""}
       </div>` : ""}
-      ${sessionLine(a)}
+      ${a.readiness ? "" : sessionLine(a)}
       ${proxyRow(a)}
       ${videoTestLine(a)}
-      ${a.last_error ? `<div class="reason" title="last_error">${esc(a.last_error)}</div>` : ""}
-      ${s.key !== "disabled" && (a.last_error || s.key !== "active") ? `<div class="acc-reset"><button class="btn sm ghost" type="button" data-act="reset" title="Xóa lỗi và thời gian nghỉ, đánh dấu tài khoản hoạt động">Bỏ trạng thái lỗi</button></div>` : ""}
+      ${accountReadiness(a)}
+      ${s.key !== "disabled" && (a.last_error || ["invalid","quota","cooling"].includes(s.key)) ? `<div class="acc-reset"><button class="btn sm ghost" type="button" data-act="reset" title="Xóa trạng thái lỗi và thời gian nghỉ; không xác minh được phiên bằng thao tác này">Bỏ trạng thái lỗi</button></div>` : ""}
       <div class="acc-actions">
         ${accButton("check", "↻", "Kiểm tra")}
         ${accButton("relogin", "🔑", "Đăng nhập lại bằng trình duyệt", "hot")}
@@ -1802,15 +1859,15 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   function renderAccounts() {
     // A refresh must not close a proxy list that is being picked from.
     if (document.activeElement && document.activeElement.matches("#accounts select")) return;
-    const t = now(), counts = {active: 0, quota: 0, cooling: 0, invalid: 0, disabled: 0};
+    const t = now(), counts = {active: 0, quota: 0, cooling: 0, invalid: 0, disabled: 0, unknown: 0};
     for (const a of state.accounts) counts[accState(a, t).key] += 1;
     const chip = (k, label, badge) => counts[k] ? `<span class="badge ${badge}">${label} <b>${counts[k]}</b></span>` : "";
-    $("#acc-summary").innerHTML = state.accounts.length ? [
+    $("#acc-summary").innerHTML = poolAvailability(state.poolAvailability) + (state.accounts.length ? [
       chip("active", "Active", "b-ok"), chip("quota", "Out of quota", "b-warn"), chip("cooling", "Cooling down", "b-info"),
-      chip("invalid", "Session error", "b-err"), chip("disabled", "Disabled", "b-mute"),
-    ].join("") : "";
+      chip("invalid", "Session error", "b-err"), chip("unknown", "Chưa xác minh", "b-info"), chip("disabled", "Disabled", "b-mute"),
+    ].join("") : "");
     // Problems first, then by label.
-    const order = {quota: 0, invalid: 1, cooling: 2, active: 3, disabled: 4};
+    const order = {quota: 0, invalid: 1, cooling: 2, unknown: 3, active: 4, disabled: 5};
     const list = [...state.accounts].sort((a, b) => (order[accState(a, t).key] - order[accState(b, t).key])
       || (a.label || a.id).localeCompare(b.label || b.id));
     $("#accounts").innerHTML = list.map(accountCard).join("")
@@ -2139,7 +2196,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const t = now(), kinds = state.accounts.map((a) => accState(a, t).key);
     const count = (...keys) => fmtNum(kinds.filter((k) => keys.includes(k)).length);
     $("#pool-accounts").innerHTML = tile("Tổng account", fmtNum(kinds.length)) + tile("Khả dụng", count("active"))
-      + tile("Lỗi / đang nghỉ", count("invalid", "quota", "cooling")) + tile("Đã tắt", count("disabled"));
+      + tile("Lỗi / đang nghỉ", count("invalid", "quota", "cooling")) + tile("Chưa xác minh", count("unknown")) + tile("Đã tắt", count("disabled"));
     $("#pool-recent").innerHTML = recent.data.map((r) => `<div class="li">${statusBadge(r.status_code)}${taskBadge(r)}<span class="lbl mono">${esc(r.method || "")} ${esc(r.path)} ${esc(r.model || "")}</span><span class="muted">${esc(accountLabel(r.account_id))}</span><span class="n">${esc(fmtMs(r.latency_ms))}</span><span class="muted">${esc(clock(r.ts))}</span></div>`).join("")
       || `<div class="empty">Chưa có yêu cầu nào.</div>`;
   }
@@ -2246,7 +2303,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           const accName = j.account_label || accountLabel(j.account_id) || j.account_id || "Đang phân bổ…";
           const hasPct = j.progress != null && !Number.isNaN(Number(j.progress));
           const pct = hasPct ? Math.max(0, Math.min(100, Math.round(Number(j.progress)))) : null;
-          const stage = j.stage || (j.model ? `Đang chạy ${j.model}` : "Đang xử lý…");
+          const stage = j.stage === "generating" && ["image","video"].includes(j.kind) ? "Chờ kết quả · ước tính" : j.stage || (j.model ? `Đang chạy ${j.model}` : "Đang xử lý…");
           const snippet = j.preview || j.prompt || "";
           return `<div class="swarm-card job" data-swarm-job="${esc(j.job_id || "")}">
             <div class="swarm-job-top">
@@ -2447,7 +2504,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       const urls = [...new Set(JSON.stringify(t.result || {}).match(/(?:https?:[^"\\\s]+)?\/v1\/media\/[^"\\\s]+/g) || [])];
       const outcome = errMsg ? esc(errMsg)
         : urls.map((u, i) => `<a class="link" href="${esc(u)}" target="_blank" rel="noopener noreferrer">file ${i + 1}</a>`).join(" ")
-          || (live(t) ? `${esc(t.progress)}%` : "—");
+          || (live(t) ? (t.status === "queued" ? "Chờ lượt" : t.progress ? `Ước tính ${esc(t.progress)}%` : "Chờ phản hồi") : "—");
       return `<tr data-id="${esc(t.id)}"><td class="mono">${esc(t.id)}</td><td>${esc(t.kind)}</td>
         <td class="trunc" title="${esc(prompt)}">${esc(prompt)}</td>
         <td><span class="badge plain ${cls}">${esc(label)}</span></td>
@@ -2700,7 +2757,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         const pct = task.progress != null && !Number.isNaN(Number(task.progress)) ? Math.max(0, Math.min(100, Math.round(Number(task.progress)))) : null;
         if (pct != null) progBar.style.width = `${Math.max(5, pct)}%`;
         const stageText = task.stage ? ` · ${task.stage}` : "";
-        out.body.textContent = `Đang tạo…${pct != null ? ` ${pct}%` : ""}${stageText} (${elapsed}s)`;
+        const waiting = task.status === "queued" ? "Đang xếp hàng" : "Đang chờ kết quả";
+        out.body.textContent = `${waiting}${pct > 0 ? ` · ước tính ${pct}%` : ""}${stageText} (${elapsed}s)`;
         await new Promise((r) => setTimeout(r, 2000));
         task = await api(`${path}/${encodeURIComponent(task.id)}`);
       }
@@ -3013,7 +3071,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
 
   function accountsSummary() {
     const t = now();
-    const order = {quota: 0, invalid: 1, cooling: 2, active: 3, disabled: 4};
+    const order = {quota: 0, invalid: 1, cooling: 2, unknown: 3, active: 4, disabled: 5};
     const list = [...state.accounts].sort((a, b) => order[accState(a, t).key] - order[accState(b, t).key]);
     return list.slice(0, 7).map((a) => {
       const s = accState(a, t);

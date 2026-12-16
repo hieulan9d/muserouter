@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
@@ -11,7 +12,7 @@ from ...drivers.base import InputImage, ProgressCallback, VideoRequest
 from ...errors import NotFound
 from ...services.container import Services
 from ...services.events import current_job_id
-from ...services.tasks import Task
+from ...services.tasks import Task, note_media_phase
 from ..deps import get_services, public_base, require_api_key, submission_key
 from ..schemas import VideoCreateRequest
 
@@ -28,6 +29,8 @@ def _task_view(task: Task) -> dict[str, Any]:
         "model": task.request.get("model"),
         "result": task.result,
         "error": task.error,
+        **({"execution": {key: task.execution[key] for key in ("state", "attempt", "delayMs", "recovery")
+                          if key in task.execution}} if task.execution else {}),
     }
 
 
@@ -65,6 +68,8 @@ async def create_video(body: VideoCreateRequest, request: Request,
         try:
             result = await svc.gateway.generate_video(req)
             name = await asyncio.to_thread(svc.media.save, result.data, result.mime, prefix="vid")
+            note_media_phase(localArtifact={"routerResultId": name, "kind": "video", "mime": result.mime,
+                                           "sha256": hashlib.sha256(result.data).hexdigest(), "size": len(result.data)})
             media_url = f"{base}/v1/media/{name}"
             svc.events.finish_job(
                 job_id,
@@ -91,6 +96,7 @@ async def create_video(body: VideoCreateRequest, request: Request,
     if key and (existing := svc.tasks.find_by_key("video", key)):
         request.state.task_id = existing.id
         return _task_view(existing)
+    svc.pool.require_ready("video")
     task = svc.tasks.submit("video", request_meta, runner, idempotency_key=key)
     job_id_holder.append(task.id)
     svc.events.start_job(
@@ -111,5 +117,17 @@ async def get_video(task_id: str, request: Request,
     if task is None or task.kind != "video":
         message = f"video task '{task_id}' not found"
         raise NotFound(message)
+    request.state.model = task.request.get("model")
+    return _task_view(task)
+
+
+@router.get("/v1/videos/by-key/current")
+async def lookup_video_submission(
+    request: Request, svc: Annotated[Services, Depends(get_services)]
+) -> dict[str, Any]:
+    """Read only. A missing scoped key is not proof the provider never accepted it."""
+    task = svc.tasks.find_by_key("video", submission_key(request))
+    if task is None or task.kind != "video":
+        raise NotFound("submission not found")
     request.state.model = task.request.get("model")
     return _task_view(task)

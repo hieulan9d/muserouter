@@ -33,10 +33,12 @@ import {
     uploadSwarmSampleVideo,
     type SwarmCharacterProfile,
     type SwarmProject,
+    type SwarmRun,
     type SwarmSampleVideoItem,
 } from "@workbench/services/api/swarm";
 
 export function ProjectDataPanel({
+    run,
     request,clearRequest,
     project,
     onRefresh,
@@ -45,14 +47,60 @@ export function ProjectDataPanel({
 }: {
     request?:{brief:string}; clearRequest:()=>void;
     project: SwarmProject;
+    run?: SwarmRun;
     onRefresh: () => Promise<void>;
     onPreviewImage: (url: string) => void;
     onApplySampleBrief: (brief: string, sampleVideoId: string, sampleName: string) => void;
 }) {
     const [tab, setTab] = useState<"characters" | "sampleVideos">("characters");
-    const characters = project.projectData?.characters ?? [];
+    const profileSource = "project_data/characters/characters.json";
+    const records = project.projectData?.characters;
+    const validRecords = Array.isArray(records) && records.every(c=>c && typeof c.id==="string" && typeof c.name==="string" && (!c.imagePath || typeof c.imagePath==="string"));
+    const characters = validRecords ? records : [];
     const sampleVideos = project.projectData?.sampleVideos ?? [];
     const rawInputs = project.inputs ?? [];
+    const [revision, refresh] = useState(0);
+    const [images, setImages] = useState<Record<string,boolean>>({});
+    // Older servers return [] for both an empty file and a read/parse error.
+    const [emptyCheck,setEmptyCheck] = useState<{source:typeof records; revision:number; status:"empty"|"missing"|"error"}>();
+    useEffect(()=>{
+        if (!validRecords || records.length) return;
+        const ctrl=new AbortController();
+        void fetch(swarmFileUrl(project.id,profileSource),{cache:"no-store",signal:ctrl.signal}).then(async response=>{
+            if (response.status===404) return "missing" as const;
+            if (!response.ok) throw Error();
+            const value=await response.json();
+            return Array.isArray(value) && value.length===0 ? "empty" as const : "error" as const;
+        }).then(status=>{if(!ctrl.signal.aborted)setEmptyCheck({source:records,revision,status})})
+          .catch(()=>{if(!ctrl.signal.aborted)setEmptyCheck({source:records,revision,status:"error"})});
+        return ()=>ctrl.abort();
+    },[project.id,records,validRecords,revision]);
+    const profileState = !validRecords ? "error" : characters.length ? "ready"
+        : emptyCheck?.source===records && emptyCheck?.revision===revision ? emptyCheck.status : "loading";
+    const checkingPhotos = characters.some(c=>c.imagePath && images[c.imagePath]===undefined);
+    const profileMessage = profileState==="error" ? "Lỗi đọc hồ sơ. Kiểm tra tệp hoặc đọc lại thư mục."
+        : profileState==="missing" ? "Chưa có tệp hồ sơ nhân vật."
+        : profileState==="loading" ? "Đang đọc hồ sơ…" : undefined;
+    const [usageError,setUsageError]=useState<string>();
+    const [usage, setUsage] = useState<{url:string; rows:{shot:string;cast:string[];files:string[]}[]}>();
+    const media = run?.steps.find(s=>s.stepId==="step_keyframes");
+    const referenceUrl = run && run.projectId===project.id && media && media.status!=="pending"
+        ? swarmFileUrl(project.id, "runs/"+run.runId+"/01_blueprint/references.json") : undefined;
+    const bindingCount = media?.logs?.filter(line=>line.includes("references.json")).length;
+    useEffect(()=>{
+        setUsage(undefined);
+        setUsageError(undefined);
+        if (!referenceUrl) return;
+        const ctrl = new AbortController();
+        void fetch(referenceUrl,{signal:ctrl.signal,cache:"no-store"}).then(async res=>{
+            if (res.status===404) return;
+            if (!res.ok) throw Error();
+            const rows = await res.json();
+            if (!Array.isArray(rows) || !rows.every(r=>r && typeof r.shot==="string" && Array.isArray(r.cast))) throw Error();
+            if (!ctrl.signal.aborted) setUsage({url:referenceUrl,rows});
+        }).catch(()=>{if(!ctrl.signal.aborted)setUsageError(referenceUrl)});
+        return ()=>ctrl.abort();
+    },[referenceUrl,bindingCount,revision,media?.status]);
 
     // Character Add/Edit Modal
     const [charModalOpen, setCharModalOpen] = useState(false);
@@ -247,8 +295,7 @@ export function ProjectDataPanel({
     };
 
     const resolveCharImageUrl = (c: SwarmCharacterProfile) => {
-        if (c.imageUrl) return c.imageUrl;
-        if (c.imagePath) return swarmFileUrl(project.id, c.imagePath);
+        if (c.imagePath) return swarmFileUrl(project.id, c.imagePath, {v:c.createdAt});
         return null;
     };
 
@@ -269,7 +316,7 @@ export function ProjectDataPanel({
                         )}
                     >
                         <UserRound className="size-3.5" />
-                        <span>Nhân vật & Hồ sơ ({characters.length})</span>
+                        <span>Nhân vật & Hồ sơ {profileMessage ? "" : "("+characters.length+")"}</span>
                     </button>
                     <button
                         type="button"
@@ -280,7 +327,7 @@ export function ProjectDataPanel({
                         )}
                     >
                         <Film className="size-3.5" />
-                        <span>Video mẫu ({sampleVideos.length})</span>
+                        <span>Video mẫu {project.projectData?.sampleVideos ? "("+sampleVideos.length+")" : ""}</span>
                     </button>
                 </div>
             </div>
@@ -288,34 +335,51 @@ export function ProjectDataPanel({
             {tab === "characters" ? (
                 <div className="mt-3 space-y-3">
                     <div className="flex flex-wrap items-center gap-2">
-                        <Button type="button" variant="outline" size="xs" onClick={openNewCharModal}>
+                        <Button type="button" variant="outline" size="xs" disabled={profileState==="loading" || profileState==="error"} onClick={openNewCharModal}>
                             <Plus className="size-3.5" />
                             <span>Thêm nhân vật</span>
                         </Button>
-                        <Button type="button" size="xs" onClick={() => setAiCharOpen(true)}>
+                        <Button type="button" size="xs" disabled={profileState==="loading" || profileState==="error"} onClick={() => setAiCharOpen(true)}>
                             <Sparkles className="size-3.5" />
                             <span>✨ AI tự tạo nhân vật</span>
                         </Button>
                     </div>
 
-                    {!characters.length ? (
+                    <div className="space-y-1 rounded-lg border border-border bg-muted/20 p-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                            <span role="status">{profileMessage ?? (checkingPhotos ? "Đang kiểm tra ảnh hồ sơ…" : characters.filter(c=>c.imagePath && images[c.imagePath]).length+"/"+characters.length+" hồ sơ có ảnh đọc được")}</span>
+                            <Button type="button" variant="outline" size="xs" onClick={async()=>{
+                                await onRefresh(); setImages({}); refresh(v=>v+1);
+                            }}>Đọc lại thư mục</Button>
+                        </div>
+                        <a className="block break-all text-muted-foreground underline" href={swarmFileUrl(project.id,"project_data/characters/characters.json")} target="_blank" rel="noreferrer">project_data/characters/characters.json</a>
+                        {run && <div className="break-words">{run.title} · {referenceUrl && usage?.url===referenceUrl
+                            ? <a className="underline" href={referenceUrl} target="_blank" rel="noreferrer">Xem tham chiếu {usage.rows.length} cảnh</a>
+                            : usageError && usageError===referenceUrl ? "Không đọc được danh sách tham chiếu" : "Chưa xác nhận ảnh dùng cho từng cảnh"}</div>}
+                    </div>
+                    {profileMessage ? null : !characters.length ? (
                         <div className="flex min-h-[140px] flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/20 p-4 text-center text-xs text-muted-foreground">
                             <UserRound className="mb-1.5 size-6 opacity-60" />
                             <p className="font-medium text-foreground/90">Chưa có hồ sơ nhân vật nào</p>
                             <p className="mt-0.5 max-w-sm">
-                                Thêm nhân vật thủ công hoặc để Muse AI tự thiết kế hồ sơ & vẽ chân dung 9:16 để khóa tạo hình xuyên suốt mọi tập phim.
+                                {rawInputs.length ? "Có ảnh trong inputs/ nhưng chưa gắn với hồ sơ. Chọn Thêm nhân vật để gắn ảnh đúng người." : "Thêm nhân vật hoặc chọn AI tự tạo nhân vật để lưu hồ sơ và chân dung."}
                             </p>
                         </div>
                     ) : (
                         <div className="thin-scrollbar max-h-[360px] space-y-2.5 overflow-y-auto pr-1">
                             {characters.map((c) => {
-                                const imgUrl = resolveCharImageUrl(c);
+                                const original = resolveCharImageUrl(c);
+                                const imgUrl = original ? original + (original.includes("?") ? "&" : "?") + "rev=" + revision : null;
+                                const file = c.imagePath;
+                                const scenes = referenceUrl && usage?.url===referenceUrl ? usage.rows.filter(row=>row.cast?.includes(c.id)) : undefined;
                                 return (
                                     <div key={c.id} className="flex gap-3 rounded-xl border border-border bg-background/70 p-2.5">
                                         <div className="h-24 w-16 shrink-0 overflow-hidden rounded-lg border border-border bg-muted">
                                             {imgUrl ? (
                                                 <img
                                                     src={imgUrl}
+                                                    onLoad={()=>file && setImages(prev=>({...prev,[file]:true}))}
+                                                    onError={()=>file && setImages(prev=>({...prev,[file]:false}))}
                                                     alt={c.name}
                                                     className="size-full cursor-zoom-in object-cover"
                                                     onClick={() => onPreviewImage(imgUrl)}
@@ -353,6 +417,9 @@ export function ProjectDataPanel({
                                                     </button>
                                                 </div>
                                             </div>
+                                            <p className="mt-1 break-all text-[11px]">{!file ? "Thiếu ảnh · Chưa liên kết" : images[file]===false ? "Không đọc được ảnh" : images[file] ? "Đã đọc ảnh" : "Đang kiểm tra ảnh"}{file && " · "+file}</p>
+                                            {scenes && <p className="text-[11px]">{scenes.length ? "Phân cảnh: "+scenes.map(row=>row.shot).join(", ") : "Không có trong danh sách cảnh"}</p>}
+                                            {c.notes && <p className="break-words text-[11px] text-muted-foreground">{c.notes}</p>}
                                             {c.appearance ? <p className="mt-1 line-clamp-2 text-[11px] text-muted-foreground"><span className="font-medium text-foreground/80">Ngoại hình:</span> {c.appearance}</p> : null}
                                             {c.outfit ? <p className="mt-0.5 line-clamp-1 text-[11px] text-muted-foreground"><span className="font-medium text-foreground/80">Trang phục:</span> {c.outfit}</p> : null}
                                             {c.voice ? <p className="mt-0.5 line-clamp-1 text-[11px] text-muted-foreground"><span className="font-medium text-foreground/80">Giọng:</span> {c.voice}</p> : null}
@@ -372,7 +439,7 @@ export function ProjectDataPanel({
                                 className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
                             >
                                 {rawInputsOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-                                <span>Ảnh tham chiếu thô trong inputs/ ({rawInputs.length})</span>
+                                <span>Ảnh thô trong inputs/ {project.inputs ? "("+rawInputs.length+")" : "· Chưa có dữ liệu"} · Không tự gắn danh tính</span>
                             </button>
                             <button
                                 type="button"
@@ -396,8 +463,9 @@ export function ProjectDataPanel({
                                     const fname = typeof inp === "string" ? inp : inp.filename;
                                     const url = swarmFileUrl(project.id, `inputs/${fname}`);
                                     return (
-                                        <div key={fname} className="group relative aspect-square overflow-hidden rounded-md border border-border bg-muted">
+                                        <div key={fname} className="group relative aspect-square overflow-hidden rounded-md border border-border bg-muted" title={"inputs/"+fname}>
                                             <img src={url} alt={fname} className="size-full cursor-zoom-in object-cover" onClick={() => onPreviewImage(url)} />
+                                            <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-background/90 px-1 text-[10px]">{fname}</span>
                                             <button
                                                 type="button"
                                                 onClick={() => void deleteSwarmInput(project.id, fname).then(onRefresh)}

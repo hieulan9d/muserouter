@@ -21,7 +21,7 @@ from .pool import AccountPool, note_wake
 log = logging.getLogger(__name__)
 
 
-async def renew_account(pool: AccountPool, driver: MuseDriver, account_id: str) -> dict[str, Any]:
+async def renew_account(pool: AccountPool, driver: MuseDriver, account_id: str, *, automatic: bool = False) -> dict[str, Any]:
     acc = pool.get(account_id)
     if acc is None:
         return {"ok": False, "error": "not found"}
@@ -44,7 +44,7 @@ async def renew_account(pool: AccountPool, driver: MuseDriver, account_id: str) 
     acc.cookie_expires.update(info.cookie_expires)
     acc.meta.update(info.meta)
     acc.meta["renewed_at"] = time.time()
-    if info.ok:
+    if info.ok and (not automatic or acc.is_available()):
         acc.last_error = None
         if acc.status == AccountStatus.COOLING:
             acc.status = AccountStatus.ACTIVE
@@ -62,7 +62,7 @@ async def keepalive_loop(pool: AccountPool, driver: MuseDriver, interval: float)
         min_age = max(interval, 3600.0)
         usable = [
             acc for acc in pool.all()
-            if acc.enabled and acc.status != AccountStatus.INVALID
+            if acc.is_available(now)
         ]
         due = []
         for acc in usable:
@@ -75,7 +75,9 @@ async def keepalive_loop(pool: AccountPool, driver: MuseDriver, interval: float)
             if idx > 0 and interval >= 5.0:
                 await asyncio.sleep(min(4.0, interval / 10.0))
             try:
-                result = await renew_account(pool, driver, acc.id)
+                if not acc.is_available():
+                    continue
+                result = await renew_account(pool, driver, acc.id, automatic=True)
                 log.info("keepalive %s -> %s", acc.id, result.get("ok"))
             except Exception:
                 log.exception("keepalive failed for %s", acc.id)

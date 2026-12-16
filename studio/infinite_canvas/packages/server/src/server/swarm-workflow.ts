@@ -1,13 +1,19 @@
+import { canResumeRouterWait, persistRouterWait, routerAvailability, routerWaitScope, type RouterWait, type RouterWaitKind } from "./swarm-router-wait.js";
 import { setTimeout as waitForImage } from "node:timers/promises";
 import { MEDIA_WORKERS, runWithConcurrency } from "./swarm-concurrency.js";
 import {chooseScene,listScenes,sceneChange} from "./swarm-scenes.js";
+import {operatorProofSchema,quarantineRecoveredMedia,readScopedReceipt,reconcileScopedReceipt,verifyReceiptConnection,type SceneMedia} from "./swarm-recovery-actions.js";
+import {stageVideoRepair,videoRepairDir,publishVideoRepair} from "./swarm-video-repair.js";
+import {mandatoryLocks,provenLocks,storyInputs,provenanceDigest,bestCompatibleChain,type RankedChain} from "./swarm-version-ranking.js";
+import { requestSwarmChat, plannedSceneIssue, parsePlannedShots } from "./swarm-muse-chat.js";
 import { hasReferencePlan, prepareReferences, referenceRoot } from "./swarm-auto-references.js";
 import { bindReferences } from "./swarm-references.js";
+import { bindSceneContinuity } from "./swarm-continuity.js";
 import { production, readBook } from "./swarm-production.js";
 import { lanes } from "./swarm-lanes.js";
 import { freezePack, freezeRun, saveJson } from "./swarm-snapshot.js";
 import { execFile, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
 import { copyFile, cp, rename, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import http, { type IncomingMessage } from "node:http";
@@ -136,17 +142,29 @@ export type SwarmRunState = {
     title: string;
     brief: string;
     sceneCount: number;
+    expectedSceneCount?: number;
     mode: "auto" | "gated";
     postEngine: "ffmpeg" | "hyperframes";
     sampleVideoId?: string;
     sceneCommands?:string[];
+    sceneRegenerationClaims?:{lineage:string;scene:string;media:SceneMedia;commandId:string}[];
+    sceneSkips?:{scene:string;media:SceneMedia;reason:string;decidedAt:string}[];
+    manualSceneRepair?:{id:string;kind:"image"|"video"; mediaStep:string;gateStep:string;feedback:string;confirmedMissingImage?:boolean};
     manual?:boolean;
     priority?:number;
     commandId?:string;
     revision?: number;
     status: "interrupted" | "paused" | "queued" | "running" | "waiting_gate" | "completed" | "failed" | "cancelled";
     currentStepId: string | null;
+    routerWait?: RouterWait;
     finalVideo?: string;
+    pendingKeyframes?: {stage: string; targets: string[]; regenerated?:string[]};
+    keyframeWork?: {step:string; stage:string; targets:string[]; recoveredTargets?:string[]};
+    keyframeAttempts?: Record<string,number>;
+    videoRepair?: {stage:string; step:string; targets:string[]; ready:boolean; feedback?:string; notesByScene?:Record<string,string>};
+    videoAttempts?: Record<string,number>;
+    sceneRecovery?: {stage:1|2;scene:string;status:"paused_unknown";category:"account"|"network"|"provider"|"content"|"unknown";
+        acceptance:"unknown";lineage?:string}[];
     createdAt: string;
     updatedAt: string;
     finishedAt?: string;
@@ -297,6 +315,7 @@ function httpRequestRaw(
     timeoutMs = 240_000,
 ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; data: Buffer }> {
     return new Promise((resolve, reject) => {
+        signal.throwIfAborted();
         const parsed = new URL(targetUrl);
         const transport = parsed.protocol === "https:" ? https : http;
         const payload = typeof body === "string" ? Buffer.from(body, "utf8") : body;
@@ -316,10 +335,9 @@ function httpRequestRaw(
         );
         req.setTimeout(timeoutMs, () => req.destroy(new Error(`Upstream request timed out (${timeoutMs}ms)`)));
         const onAbort = () => req.destroy(new Error("Cancelled"));
-        if (signal.aborted) { onAbort(); return; }
+        req.once("error", reject);
         signal.addEventListener("abort", onAbort, { once: true });
         req.once("close", () => signal.removeEventListener("abort", onAbort));
-        req.once("error", reject);
         if (payload) req.write(payload);
         req.end();
     });
@@ -330,11 +348,12 @@ async function resolveMuseConnection(
     project: SwarmProjectMeta,
     agentId: string,
     kind: "chat" | "image" | "video",
-): Promise<{ baseUrl: string; apiKey: string; model: string; temperature: number }> {
+): Promise<{ baseUrl: string; apiKey: string; model: string; temperature: number; useMuseSse:boolean }> {
     const defaultModel = kind === "chat" ? "muse-chat" : kind === "image" ? "muse-image" : "muse-video";
     let baseUrl = (process.env.MUSE2API_URL || "http://127.0.0.1:18610").replace(/\/+$/, "");
     let apiKey = (process.env.MUSE2API_API_KEY || "sk-muse2api-local-secret").trim();
 
+    let useMuseSse = true; // Built-in Muse Router, including its operator-configured URL.
     const saved = await storage.read<ModelChannel[]>("privateChannels", "channels");
     if (saved?.value) {
         for (const ch of saved.value) {
@@ -343,6 +362,7 @@ async function resolveMuseConnection(
                 if (hasMuse && ch.baseUrl && grp.apiKey) {
                     baseUrl = ch.baseUrl.replace(/\/+$/, "");
                     apiKey = grp.apiKey;
+                    useMuseSse = grp.id === "muse-default";
                     break;
                 }
             }
@@ -350,7 +370,11 @@ async function resolveMuseConnection(
     }
 
     const override = project.museOverrides?.[agentId];
-    if (override?.baseUrl?.trim()) baseUrl = override.baseUrl.trim().replace(/\/+$/, "");
+    if (override?.baseUrl?.trim()) {
+        const endpoint = override.baseUrl.trim().replace(/\/+$/, "");
+        if (buildV1Url(endpoint,"/chat/completions") !== buildV1Url(baseUrl,"/chat/completions")) useMuseSse = false;
+        baseUrl = endpoint;
+    }
     if (override?.apiKey?.trim()) apiKey = override.apiKey.trim();
 
     let model = override?.model?.trim() || defaultModel;
@@ -360,12 +384,26 @@ async function resolveMuseConnection(
     if (kind === "chat" && !model.startsWith("muse-")) model = "muse-chat";
 
     const temperature = typeof override?.temperature === "number" ? override.temperature : 0.7;
-    return { baseUrl, apiKey, model, temperature };
+    return { baseUrl, apiKey, model, temperature, useMuseSse };
 }
 
 function buildV1Url(baseUrl: string, suffix: string): string {
     const clean = baseUrl.replace(/\/+$/, "");
     return clean.endsWith("/v1") ? `${clean}${suffix}` : `${clean}/v1${suffix}`;
+}
+
+async function probeRouterAvailability(conn:Awaited<ReturnType<typeof resolveMuseConnection>>,kind:RouterWaitKind) {
+    try {
+        const response=await httpRequestRaw("GET",buildV1Url(conn.baseUrl,"/availability?kind="+kind),
+            {Authorization:"Bearer "+conn.apiKey,"Cache-Control":"no-cache"},undefined,AbortSignal.timeout(5000),5000);
+        let body:unknown;
+        try{body=JSON.parse(response.data.toString("utf8"));}catch{body=null;}
+        return routerAvailability(response.status,body);
+    }catch{return routerAvailability(0,null);}
+}
+
+function preflightKind(step:SwarmWorkflowStep):RouterWaitKind {
+    return step.type==="media"?"image":step.type==="script"?"video":"chat";
 }
 
 function repairJsonQuotes(raw: string): string {
@@ -436,34 +474,117 @@ function parseJsonTolerantly(rawText: string): unknown {
     return null;
 }
 
+async function mediaDigest(file: string) {
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(file)) hash.update(chunk);
+    return hash.digest("hex");
+}
+
+const lockPrompt=" Mỗi cảnh bắt buộc có checks là MẢNG 6 đối tượng, không dùng object theo tên khóa. Ví dụ một mục: "+JSON.stringify({lock:"identity",status:"pass",evidence:"mô tả chi tiết khuôn mặt thực tế"})+". Ghi đủ identity, wardrobe, placement, environment, props, action; mỗi mục có lock, status pass/fail/not_applicable và evidence nhìn thấy được. Chỉ ghi not_applicable nếu đối tượng không có hoặc chủ ý ngoài khung; giải thích bằng bố cục. Khóa fail phải có lỗi blocking.";
+const clipFailureCategories = new Set(["identity","wardrobe","extra_person","distortion","motion","action","prop_state","camera","source_continuity"]);
+const editFailureCategories = new Set(["transition","audio","timeline"]);
+export function targetClipRetakes(scenes: {id:string;findings:{category:string;severity:string}[]}[]) {
+    return scenes.filter(scene => scene.findings.some(f => f.severity === "blocking" &&
+        clipFailureCategories.has(f.category))).map(scene => scene.id);
+}
+const sceneQcSchema = z.object({
+    id: z.string(), score: z.number().min(0).max(100),
+    checks:z.array(z.object({lock:z.enum(mandatoryLocks),status:z.enum(["pass","fail","not_applicable"]),evidence:z.string().trim().min(1)})).optional(),
+    findings: z.array(z.object({
+        category: z.string().trim().min(1), severity: z.enum(["blocking", "warning"]),
+        evidence: z.string().trim().min(1), repair: z.string().trim().min(1), preserve: z.string().trim().min(1),
+    })),
+});
+
 const qcReportSchema = z.object({
     score: z.number().min(0).max(100),
     hard_fails: z.array(z.unknown()),
     notes: z.string().trim().min(1),
     verdict: z.enum(["PASS", "FAIL"]),
     redo_shots: z.array(z.string()).optional(),
+    scenes: z.array(sceneQcSchema).optional(),
 });
+
+type StoredChain=RankedChain & { assessment?:unknown; folder:string; scoreRecord:unknown };
+async function rankChainInputs(runDir:string,reviewDir:string,blueprint:unknown,ids:string[],gate:"gate1"|"gate2") {
+    const hex=/^[a-f0-9]{64}$/;
+    const refs=[];
+    for(const id of ids) {
+        const jpg=path.join(gate==="gate1"?reviewDir:runDir,"02_keyframes","kf_"+id+".jpg");
+        const digest=await mediaDigest(jpg);
+        if(gate==="gate2") {refs.push({id,digest});continue;}
+        const receipt=await readFile(jpg+".references.json","utf8").then(raw=>JSON.parse(raw)).catch(()=>null);
+        if(receipt?.imageSha256!==digest || !Array.isArray(receipt.references)) return undefined;
+        const proof=[];
+        for(const ref of receipt.references) {
+            if(typeof ref?.id!=="string" || !hex.test(ref.sha256) || !Number.isInteger(ref.order)) return undefined;
+            const sources=Array.isArray(ref.sources)?ref.sources.map((source:{id:string;sha256?:string;sourceSha256?:string;order?:number})=>
+                ({id:source.id,digest:source.sourceSha256??source.sha256,order:source.order})):[];
+            if(sources.length) {
+                if(sources.length<2 || sources.length>4 || new Set(sources.map((source:{id:string})=>source.id)).size!==sources.length ||
+                    sources.some((source:{id:string;digest:string;order:number},index:number)=>
+                        typeof source.id!=="string" || !hex.test(source.digest) || source.order!==index+1)) return undefined;
+            } else if(!hex.test(ref.sourceSha256)) return undefined;
+            proof.push({id:ref.id,order:ref.order,sha256:ref.sha256,sourceSha256:ref.sourceSha256,sources});
+        }
+        refs.push({id,proof});
+    }
+    return provenanceDigest({gate,story:storyInputs(blueprint),refs});
+}
+async function verifiedIncumbent(runDir:string,gate:"gate1"|"gate2",index:StoredChain|undefined,ids:string[]) {
+    if(!index) return undefined;
+    try {
+        for(const id of ids) {
+            const file=gate==="gate1"?path.join(runDir,"02_keyframes","kf_"+id+".jpg"):
+                path.join(runDir,"03_production","clips_raw",id+"_muse_raw.mp4");
+            if(await mediaDigest(file)!==index.media[id]) return undefined;
+        }
+        if(gate==="gate2") {
+            const dir=path.join(runDir,"03_production");
+            const finals=(await readdir(dir)).filter(f=>/_final\.mp4$/i.test(f));
+            if(finals.length!==1 || await mediaDigest(path.join(dir,finals[0]))!==index.media.final) return undefined;
+        }
+        return index;
+    } catch {return undefined;}
+}
+
+export function isSceneVisuallyLocked(report: Pick<z.infer<typeof qcReportSchema>,"score"|"hard_fails"|"verdict">, scene: z.infer<typeof sceneQcSchema>) {
+    return report.verdict === "PASS" && report.score >= 95 && scene.score >= 95 &&
+        !report.hard_fails.length && !scene.findings.some(f => f.severity === "blocking");
+}
+
+export function planSceneQc(report: z.infer<typeof qcReportSchema>, ids: string[]) {
+    const scenes = report.scenes || [];
+    const returned = new Set(scenes.map(scene => scene.id));
+    if (new Set(ids).size !== ids.length || scenes.length !== ids.length ||
+        returned.size !== ids.length || ids.some(id => !returned.has(id))) {
+        throw Error("QC phải trả đúng một báo cáo cho mỗi mã cảnh thực tế");
+    }
+    const blocked = scenes.filter(scene => scene.findings.some(f => f.severity === "blocking"));
+    const requested = new Set(report.redo_shots);
+    if (requested.size !== blocked.length || blocked.some(scene => !requested.has(scene.id))) {
+        throw Error("redo_shots không khớp các lỗi bắt buộc theo cảnh");
+    }
+    if (report.hard_fails.length && !blocked.length) throw Error("QC cần chỉ rõ cảnh có lỗi bắt buộc");
+    return new Map(blocked.map(scene => [scene.id, scene.findings.filter(f => f.severity === "blocking")
+        .map(f => f.repair + " Giữ nguyên: " + f.preserve + " Bằng chứng: " + f.evidence).join("\n")]));
+}
 
 export async function requestQcReport(
     request: (correction: string) => Promise<string>,
     log: (message: string) => Promise<void>,
     signal: AbortSignal,
+    sceneIds?: string[],
+    video = false,
+    requireLocks = false,
 ) {
     let reason = "";
     for (let attempt = 0; attempt < 2; attempt++) {
         signal.throwIfAborted();
         const correction = attempt ? "Lần trước " + reason + ". Hãy chấm lại từ ảnh và chỉ trả một đối tượng JSON hoàn chỉnh." : "";
-        let response: string;
-        try {
-            response = await request(correction);
-        } catch (error) {
-            signal.throwIfAborted();
-            if (attempt || !(error instanceof Error) || !/socket hang up|ECONNRESET|timed out|QC API HTTP (502|503|504)/i.test(error.message)) throw error;
-            await log("QC bị ngắt kết nối. Thử lại một lần từ bảng ảnh đã lưu.");
-            await new Promise(resolve => setTimeout(resolve, 2000));
-            signal.throwIfAborted();
-            response = await request(correction);
-        }
+        // Only request correction for a complete answer that failed content validation.
+        // A network/stream/API fault does not prove the previous POST was unaccepted.
+        const response=await request(correction);
         signal.throwIfAborted();
         let content: unknown;
         try {
@@ -476,10 +597,29 @@ export async function requestQcReport(
         }
         const parsed = typeof content === "string" ? parseJsonTolerantly(content) : content;
         const result = qcReportSchema.safeParse(parsed);
-        if (result.success) return result.data;
-        const fields = result.error.issues.map(issue => issue.path.join(".")).filter(Boolean);
-        reason = fields.length ? "báo cáo thiếu hoặc sai trường " + fields.join(", ")
-            : "không đọc được báo cáo JSON từ phản hồi của AI";
+        if (result.success) {
+            try {
+                if (sceneIds) planSceneQc(result.data, sceneIds);
+                if (requireLocks) for (const scene of result.data.scenes ?? []) {
+                    const checks=scene.checks ?? [];
+                    if(checks.length!==mandatoryLocks.length || new Set(checks.map(c=>c.lock)).size!==mandatoryLocks.length)
+                        throw Error("Thiếu bằng chứng các khóa bắt buộc ở "+scene.id);
+                    if(checks.some(c=>c.status==="fail") && !scene.findings.some(f=>f.severity==="blocking"))
+                        throw Error("Khóa không đạt phải khớp lỗi bắt buộc ở "+scene.id);
+                }
+                if (video && result.data.scenes?.some(scene => scene.findings.some(f => f.severity === "blocking" &&
+                    !clipFailureCategories.has(f.category) && !editFailureCategories.has(f.category)))) {
+                    throw Error("Gate 2 cần phân loại rõ lỗi thuộc clip hay hậu kỳ");
+                }
+                return result.data;
+            } catch (error) {
+                reason = error instanceof Error ? error.message : String(error);
+            }
+        } else {
+            const fields = result.error.issues.map(issue => issue.path.join(".")).filter(Boolean);
+            reason = fields.length ? "báo cáo thiếu hoặc sai trường " + fields.join(", ")
+                : "không đọc được báo cáo JSON từ phản hồi của AI";
+        }
         if (!attempt) await log("QC: " + reason + ". Đang thử lại một lần với cùng bảng ảnh.");
     }
     throw new Error("Chưa thể duyệt vì " + reason + ". Ảnh đã lưu. Hãy chạy lại riêng bước kiểm duyệt.");
@@ -672,6 +812,41 @@ function ledgerEntries(value: unknown): Record<string, unknown>[] {
     return rows;
 }
 
+export function fillEpisodeDuration(bp: Record<string, unknown>): number | undefined {
+    const seconds = (value: unknown) => typeof value === "number" ||
+        (typeof value === "string" && value.trim()) ? Number(value) : NaN;
+    const supplied = bp.target_duration_sec !== undefined && bp.target_duration_sec !== null && bp.target_duration_sec !== "";
+    const target = seconds(bp.target_duration_sec);
+    const part = bp.part_info as { is_split?: boolean; total_parts?: number; part?: number; part_duration_sec?: number } | undefined;
+    if (supplied && (!Number.isFinite(target) || target < 35 || (!part?.is_split && target > 120))) {
+        throw Error("target_duration_sec không hợp lệ theo quy tắc thời lượng 60/120.");
+    }
+    if (part?.is_split && (!Number.isInteger(part.total_parts) || part.total_parts! < 2 ||
+        !Number.isInteger(part.part ?? 1) || (part.part ?? 1) < 1 || (part.part ?? 1) > part.total_parts!)) {
+        throw Error("Thông tin tách tập không hợp lệ.");
+    }
+    if (part?.is_split && !supplied) throw Error("Tập chia phần cần target_duration_sec của toàn bộ kịch bản.");
+    const shots = bp.shots ?? bp.scenes;
+    if (!Array.isArray(shots) || !shots.length) throw Error("Thiếu thời lượng tập và danh sách cảnh.");
+    let sum = 0;
+    for (const [index, shot] of shots.entries()) {
+        const duration = seconds(shot?.dur ?? shot?.duration ?? shot?.duration_sec);
+        if (!Number.isFinite(duration) || duration <= 0) {
+            throw Error("Không tính được thời lượng tập. Kiểm tra dur của cảnh " + (shot?.id ?? index + 1));
+        }
+        sum += duration;
+    }
+    const total = Math.round(sum * 100) / 100;
+    if (!Number.isFinite(total) || total < 35 || total > 120) throw Error("Tổng thời lượng cảnh không hợp lệ.");
+    const expected = part?.is_split ? part.part_duration_sec : target;
+    if (supplied && expected !== undefined && (!Number.isFinite(expected) || Math.abs(expected - total) > 0.1)) {
+        throw Error("Thời lượng tập không khớp tổng thời lượng cảnh.");
+    }
+    if (supplied) return;
+    bp.target_duration_sec = total;
+    return total;
+}
+
 export async function checkGateVariety(project: string, run: string, python: string, signal: AbortSignal, blueprint = path.join(run, "01_blueprint", "episode_blueprint.json")) {
     const tool = path.join(run, ".snapshot", "pack", "02_Cong_Cu_Va_Scripts", "variety_ledger_tool.py");
     const ledger = path.join(project, "SERIES_VARIETY_LEDGER.json");
@@ -697,9 +872,57 @@ export async function checkGateVariety(project: string, run: string, python: str
     return report;
 }
 
-export async function stageKeyframeRepair(run: string, requested: string[]) {
+export function applyRefinedShots(shots: Record<string, unknown>[], updates: Record<string, unknown>[], targets?: Set<string>) {
+    const replaced = new Set<string>();
+    const fields = ["kf_prompt", "vprompt", "shot_size", "camera_angle", "eyeline", "location_image"];
+    for (const shot of shots) {
+        const id = String(shot.id);
+        if (targets && !targets.has(id)) continue;
+        const update = updates.find(item => item?.id === id);
+        if (!update) continue;
+        let cast: string[] | undefined;
+        if (update.cast_ids !== undefined) {
+            const parsed = z.array(z.string().trim().min(1)).max(4).safeParse(update.cast_ids);
+            if (!parsed.success || new Set(parsed.data).size !== parsed.data.length) continue;
+            cast = parsed.data;
+        }
+        for (const field of fields) {
+            const value = update[field];
+            if (typeof value !== "string" || !value.trim()) continue;
+            const cleaned = (field === "kf_prompt" || field === "vprompt")
+                ? value.split("\\n[Project references] ")[0].trim() : value.trim();
+            if (!cleaned) continue;
+            if (field === "kf_prompt" && cleaned !== String(shot[field] ?? "").split("\\n[Project references] ")[0].trim()) replaced.add(id);
+            shot[field] = cleaned;
+        }
+        if (cast) {
+            shot.cast_ids = cast;
+            delete shot.ref_paths; // The reference binder resolves the updated cast.
+        }
+    }
+    return replaced;
+}
+
+export function prepareKeyframeWork(
+    run: Pick<SwarmRunState, "keyframeWork" | "keyframeAttempts">, step: string, stage: string, targets: string[],
+) {
+    if (!/^gate1-[a-f0-9-]+$/i.test(stage) || !targets.length ||
+        targets.some(id => !/^[A-Za-z0-9_-]+$/.test(id))) throw Error("Công việc sửa ảnh không hợp lệ.");
+    if (run.keyframeWork) {
+        if (run.keyframeWork.step !== step || run.keyframeWork.stage !== stage ||
+            targets.length !== run.keyframeWork.targets.length ||
+            targets.some(id => !run.keyframeWork!.targets.includes(id))) throw Error("Đang có lượt sửa ảnh chưa hoàn tất.");
+        return;
+    }
+    const counts = run.keyframeAttempts ??= {};
+    const unique = [...new Set(targets)];
+    for (const id of unique) counts[id] = (counts[id] ?? 0) + 1;
+    run.keyframeWork = {step, stage, targets: unique};
+}
+
+export async function stageKeyframeRepair(run: string, requested: string[], prompts?:Record<string,string>, baseline = run, confirmedMissing?:string) {
     const blueprint = "01_blueprint/episode_blueprint.json";
-    const bp = JSON.parse(await readFile(path.join(run, blueprint), "utf8"));
+    const bp = JSON.parse(await readFile(path.join(baseline, blueprint), "utf8"));
     const ids = z.array(z.string().regex(/^[A-Za-z0-9_-]+$/)).parse(bp.shots.map((s: {id:string}) => s.id));
     const targets = new Set(requested);
     if (!targets.size || requested.some(id => !ids.includes(id))) throw Error("QC chưa chỉ rõ mã cảnh cần vẽ lại.");
@@ -707,30 +930,120 @@ export async function stageKeyframeRepair(run: string, requested: string[]) {
     const staged = path.join(root, "revised");
     const files = [...ids.map(id => "02_keyframes/kf_" + id + ".jpg"), "02_keyframes/Check_KFs.jpg", blueprint];
     const changed = new Set([...requested.map(id => "02_keyframes/kf_" + id + ".jpg"), "02_keyframes/Check_KFs.jpg", blueprint]);
+    const missingFrame=confirmedMissing && requested.length===1 && requested[0]===confirmedMissing
+        ? "02_keyframes/kf_"+confirmedMissing+".jpg":undefined;
+    const firstPass=!!missingFrame && !existsSync(path.join(run,missingFrame));
     for (const file of files) {
         await mkdir(path.dirname(path.join(staged, file)), {recursive:true});
         await mkdir(path.dirname(path.join(root, "original", file)), {recursive:true});
-        await copyFile(path.join(run, file), path.join(root, "original", file));
-        if (!changed.has(file) || file === blueprint) await copyFile(path.join(run, file), path.join(staged, file));
+        if(firstPass && (file===missingFrame || file==="02_keyframes/Check_KFs.jpg") && !existsSync(path.join(run,file))) {
+            // Operator-proven absent target only; no neighbor or blueprint may be absent.
+        } else await copyFile(path.join(run, file), path.join(root, "original", file));
+        if (!changed.has(file) || file === blueprint) await copyFile(path.join(baseline, file), path.join(staged, file));
+        if (/kf_[A-Za-z0-9_-]+\.jpg$/.test(file) && !changed.has(file)) {
+            const manifest = file + ".references.json";
+            if (existsSync(path.join(baseline, manifest))) await copyFile(path.join(baseline, manifest), path.join(staged, manifest));
+        }
     }
-    return {
-        staged, targets, inputs: referenceRoot(run, bp.shots),
-        async publish() {
-            for (const file of changed) {
-                if (!(await stat(path.join(staged, file))).size) throw Error("Thiếu kết quả sửa ảnh " + file);
+    const priorContinuity = path.join(baseline,"01_blueprint","continuity.json");
+    if (existsSync(priorContinuity)) await copyFile(priorContinuity,path.join(staged,"01_blueprint","continuity.json"));
+    await saveJson(path.join(root, "repair-targets.json"), [...targets]);
+    if (prompts) {
+        const versions = path.dirname(root);
+        const original = await readFile(path.join(root, "original", blueprint), "utf8");
+        const dirs = (await readdir(versions, { withFileTypes: true }))
+            .filter(e => e.isDirectory() && e.name.startsWith("gate1-") && e.name !== path.basename(root));
+        const previous = await Promise.all(dirs.map(async e => {
+            const dir = path.join(versions, e.name);
+            return { dir, created: (await stat(dir)).birthtimeMs };
+        }));
+        const pending = new Set(targets);
+        for (const { dir } of previous.sort((a, b) => b.created - a.created)) {
+            if (!pending.size) break;
+            const revised = path.join(dir, "revised");
+            const source = await readFile(path.join(dir, "original", blueprint), "utf8").catch(() => "");
+            if (source !== original) continue;
+            const prior = await readFile(path.join(revised, blueprint), "utf8").then(raw => JSON.parse(raw)).catch(() => null);
+            const manifest = path.join(dir, "repair-targets.json");
+            const priorTargets = existsSync(manifest) ? z.array(z.string()).parse(JSON.parse(await readFile(manifest, "utf8"))) : null;
+            const frames = await readdir(path.join(revised, "02_keyframes")).catch(() => [] as string[]);
+            for (const id of pending) {
+                if (priorTargets && !priorTargets.includes(id)) continue;
+                const prompt = prior?.shots?.find((s: {id: string}) => s.id === id)?.kf_prompt;
+                if (prompt?.split("\n[Project references] ")[0] !== prompts[id]) continue;
+                // The sheet is generated before publish; a crash between them is resumable.
+                if (existsSync(path.join(dir, "published.json"))) {
+                    pending.delete(id);
+                    continue;
+                }
+                const name = "kf_" + id + ".jpg";
+                const file = path.join("02_keyframes", name);
+                const raw = file + ".raw.jpg";
+                const intent = raw + ".request.json";
+                const receipt = raw + ".receipt.json";
+                const checkpoint = frames.includes(path.basename(intent)) ? intent :
+                    frames.includes(path.basename(receipt)) ? receipt : undefined;
+                if (checkpoint) {
+                    // Carry only the request. The driver checks endpoint, prompt and reference
+                    // bytes before it can poll the same task or replay a lost POST with its key.
+                    await copyFile(path.join(revised, checkpoint), path.join(staged, intent));
+                } else if (frames.includes(name) || frames.includes(path.basename(raw))) {
+                    // Old batches also contain untouched shots. Never adopt them as a repair.
+                    if (!priorTargets && frames.includes(name) &&
+                        (await readFile(path.join(revised, file))).equals(await readFile(path.join(dir, "original", file)))) continue;
+                    throw Error("Cảnh " + id + " có ảnh cũ nhưng thiếu thông tin đối soát. Kiểm tra trước khi gửi lại.");
+                } else if (!frames.some(f => f.startsWith(path.basename(intent) + ".") && !f.endsWith(".tmp"))) {
+                    continue; // This attempt did not get as far as submitting this shot.
+                }
+                pending.delete(id); // A terminal failure also supersedes older pending checkpoints.
             }
-            const updated = JSON.parse(await readFile(path.join(staged, blueprint), "utf8"));
-            const next = referenceRoot(run, updated.shots);
-            const prev = referenceRoot(run, bp.shots);
-            if (existsSync(prev) && !existsSync(next)) await cp(prev, next, {recursive:true});
-            try {
-                for (const file of changed) await copyFile(path.join(staged, file), path.join(run, file));
-            } catch (error) {
-                for (const file of changed) await copyFile(path.join(root, "original", file), path.join(run, file));
-                throw error;
-            }
-        },
+        }
+    }
+    return { staged, targets, inputs: referenceRoot(run, JSON.parse(await readFile(path.join(run, blueprint), "utf8")).shots),
+        publish: () => publishKeyframeRepair(run, staged, requested),
     };
+}
+
+async function publishKeyframeRepair(run: string, staged: string, requested: string[], reviewed?: Map<string,string>) {
+    const blueprint = "01_blueprint/episode_blueprint.json";
+    const original = path.join(path.dirname(staged), "original");
+    if (reviewed) for (const [id, expected] of reviewed) {
+        const file = path.join(staged, "02_keyframes", "kf_" + id + ".jpg");
+        if (createHash("sha256").update(await readFile(file)).digest("hex") !== expected) {
+            throw Error("Cảnh " + id + " đã đổi sau kiểm duyệt. Chấm lại trước khi xuất bản.");
+        }
+    }
+    const files = [...new Set(requested)].map(id => "02_keyframes/kf_" + id + ".jpg");
+    files.push("02_keyframes/Check_KFs.jpg", blueprint);
+    const optional = [...new Set(requested)].map(id => "02_keyframes/kf_" + id + ".jpg.references.json");
+    optional.push("01_blueprint/references.json", "01_blueprint/continuity.json");
+    const provenance = optional.filter(file => existsSync(path.join(staged, file)));
+    for (const file of provenance) {
+        if (existsSync(path.join(run, file)) && !existsSync(path.join(original, file))) {
+            await copyFile(path.join(run, file), path.join(original, file));
+        }
+    }
+    for (const file of files) if (!(await stat(path.join(staged, file))).size) throw Error("Thiếu kết quả sửa ảnh " + file);
+    const updated = JSON.parse(await readFile(path.join(staged, blueprint), "utf8"));
+    const baseline = JSON.parse(await readFile(path.join(original, blueprint), "utf8"));
+    const next = referenceRoot(run, updated.shots);
+    const prev = referenceRoot(run, baseline.shots);
+    if (existsSync(prev) && !existsSync(next)) await cp(prev, next, {recursive:true});
+    try {
+        for (const file of files) await copyFile(path.join(staged, file), path.join(run, file));
+        for (const file of provenance) await copyFile(path.join(staged, file), path.join(run, file));
+        await saveJson(path.join(path.dirname(staged), "published.json"), { publishedAt: Date.now() });
+    } catch (error) {
+        for (const file of files) {
+            if (existsSync(path.join(original,file))) await copyFile(path.join(original, file), path.join(run, file));
+            else await rm(path.join(run,file),{force:true});
+        }
+        for (const file of provenance) {
+            if (existsSync(path.join(original, file))) await copyFile(path.join(original, file), path.join(run, file));
+            else await rm(path.join(run, file), {force:true});
+        }
+        throw error;
+    }
 }
 
 async function buildContactSheet(imagePaths: string[], outPath: string, storageDir: string, signal: AbortSignal): Promise<boolean> {
@@ -1224,7 +1537,7 @@ export async function generateSwarmImage(
         progress = { ...progress, taskId: created.id, status: "submitted" };
         await save(progress);
     }
-    const deadline = Date.now() + 15 * 60_000;
+    const deadline = Date.now() + 30 * 60_000;
     do {
         const poll = await readImageResponse(url + "/" + encodeURIComponent(progress.taskId!), headers, signal);
         if (poll.status !== 200) throw Error("Không đọc được trạng thái ảnh, HTTP " + poll.status);
@@ -1237,13 +1550,40 @@ export async function generateSwarmImage(
         if (!["queued", "running"].includes(task.status)) throw Error("Muse trả trạng thái ảnh không hợp lệ.");
         await waitForImage(2500, undefined, { signal });
     } while (Date.now() < deadline);
-    throw Error("Ảnh chưa hoàn tất sau 15 phút. Chạy lại bước để tiếp tục kiểm tra tác vụ cũ.");
+    throw Error("Ảnh chưa hoàn tất sau 30 phút. Chạy lại bước để tiếp tục kiểm tra tác vụ cũ.");
 }
 
-async function requestReference(imgConn:Awaited<ReturnType<typeof resolveMuseConnection>>,signal:AbortSignal,prompt:string){
+const referenceDispatch = new Map<string,Promise<{ext:string;buf:Buffer}>>();
+
+async function requestReference(imgConn:Awaited<ReturnType<typeof resolveMuseConnection>>,signal:AbortSignal,prompt:string,checkpointDir?:string) {
+    if (!checkpointDir) return fetchReferenceImage(imgConn,signal,prompt);
+    await mkdir(checkpointDir,{recursive:true});
+    const signature = createHash("sha256").update(JSON.stringify([imgConn.baseUrl,imgConn.model,prompt])).digest("hex");
+    const filename = path.join(checkpointDir,signature+".json");
+    const active = referenceDispatch.get(filename);
+    if (active) return await active;
+    const work = fetchReferenceImage(imgConn,signal,prompt,filename);
+    referenceDispatch.set(filename,work);
+    try { return await work; }
+    finally { referenceDispatch.delete(filename); }
+}
+
+async function fetchReferenceImage(imgConn:Awaited<ReturnType<typeof resolveMuseConnection>>,signal:AbortSignal,prompt:string,intent?:string) {
+    if (intent) {
+        const prior = existsSync(intent) ? JSON.parse(await readFile(intent,"utf8")) : undefined;
+        const key = prior?.key ?? randomUUID();
+        const scope = createHmac("sha256",imgConn.apiKey).update(key).digest("hex");
+        if (prior && (prior.scope !== scope || prior.status === "failed")) {
+            throw Error("Ảnh chuẩn đang chờ đối soát tác vụ cũ hoặc đã thất bại; không tự gửi lại.");
+        }
+        const response = await generateSwarmImage(imgConn,{model:imgConn.model,prompt,size:"9:16",n:1,response_format:"b64_json"},
+            signal,prior ?? {key,status:"submitting"},value=>saveJson(intent,{...value,scope}));
+        return await readReferenceImage(imgConn,signal,response.data?.[0]);
+    }
+
         const res=await httpRequestRaw("POST",buildV1Url(imgConn.baseUrl,"/images/generations"),
             {"content-type":"application/json",Authorization:"Bearer "+imgConn.apiKey},
-            JSON.stringify({model:imgConn.model,prompt,size:"9:16",n:1,response_format:"b64_json"}),signal,240_000)
+            JSON.stringify({model:imgConn.model,prompt,size:"9:16",n:1,response_format:"b64_json"}),signal,1_800_000)
             .catch((error:Error)=>{
                 if(signal.aborted)throw error;
                 throw Error("Mất kết nối với MuseRouter. Kiểm tra lịch sử tạo ảnh trước khi gửi lại.");
@@ -1260,8 +1600,11 @@ async function requestReference(imgConn:Awaited<ReturnType<typeof resolveMuseCon
             if(code==="upstream_refused")throw Error("Muse trả lời bằng chữ và không gửi ảnh. Kiểm tra mô tả hoặc thêm ảnh thủ công cùng tên rồi chạy lại bước này.");
             throw Error("Muse Image HTTP "+res.status+". Kiểm tra lịch sử tạo ảnh trước khi thử lại.");
         }
-        const first=JSON.parse(res.data.toString("utf8")).data?.[0];
-        const encoded=first?.b64_json||(/^data:image\//.test(first?.url)?first.url.split(",")[1]:null);
+        return await readReferenceImage(imgConn,signal,JSON.parse(res.data.toString("utf8")).data?.[0]);
+}
+
+async function readReferenceImage(imgConn:Awaited<ReturnType<typeof resolveMuseConnection>>,signal:AbortSignal,first?:{url?:string;b64_json?:string}) {
+        const encoded=first?.b64_json || (first?.url?.startsWith("data:image/") ? first.url.split(",")[1] : null);
         let buf:Buffer;
         if(encoded)buf=Buffer.from(encoded,"base64");
         else{
@@ -1307,7 +1650,7 @@ export async function generateProjectCharactersAi(
         `{ "characters": [ { "name": "Tên nhân vật", "role": "Vai trò", "age": "Tuổi", "appearance": "Mô tả chi tiết khuôn mặt, kiểu tóc, dáng người, làn da", "outfit": "Trang phục cố định xuyên suốt phim (màu sắc, chất liệu)", "voice": "Giọng nói & thần thái", "notes": "Đặc điểm nhận diện riêng", "portraitPrompt": "Detailed English photorealistic vertical 9:16 character reference portrait prompt, upper body and clear face, warm natural studio lighting, neutral background, Kodak 2383 film look, ZERO text, ZERO watermarks" } ] }`,
     ].join("\n");
 
-    const chatResp = await httpRequestRaw(
+    const chatResp = await requestSwarmChat(
         "POST",
         buildV1Url(chatConn.baseUrl, "/chat/completions"),
         { "content-type": "application/json", Authorization: `Bearer ${chatConn.apiKey}` },
@@ -1322,7 +1665,7 @@ export async function generateProjectCharactersAi(
             ],
         }),
         signal,
-        240_000,
+        660_000,chatConn.useMuseSse,
     );
     if (chatResp.status >= 400) {
         throw new Error(`Muse Chat HTTP ${chatResp.status}: ${chatResp.data.toString("utf8").slice(0, 240)}`);
@@ -1605,7 +1948,7 @@ export async function analyzeSampleVideo(
         ];
     }
 
-    let resp = await httpRequestRaw(
+    let resp = await requestSwarmChat(
         "POST",
         buildV1Url(chatConn.baseUrl, "/chat/completions"),
         { "content-type": "application/json", Authorization: `Bearer ${chatConn.apiKey}` },
@@ -1620,11 +1963,11 @@ export async function analyzeSampleVideo(
             ],
         }),
         signal,
-        240_000,
+        660_000,chatConn.useMuseSse,
     );
-    if (resp.status >= 400 && sheetOk) {
+    if ([400,415,422].includes(resp.status) && sheetOk) {
         // Fallback to text-only if upstream driver rejected multimodal payload
-        resp = await httpRequestRaw(
+        resp = await requestSwarmChat(
             "POST",
             buildV1Url(chatConn.baseUrl, "/chat/completions"),
             { "content-type": "application/json", Authorization: `Bearer ${chatConn.apiKey}` },
@@ -1639,7 +1982,7 @@ export async function analyzeSampleVideo(
                 ],
             }),
             signal,
-            240_000,
+            660_000,chatConn.useMuseSse,
         );
     }
     if (resp.status >= 400) {
@@ -1735,13 +2078,13 @@ export async function directorDraft(storage:FsStorage,projectId:string,raw:unkno
     const release=await lanes.agent.acquire(signal);
     try{
         const guidance=coordinator?await loadAgentPrompt(project.projectDir,coordinator):"";
-        const result=await httpRequestRaw("POST",buildV1Url(conn.baseUrl,"/chat/completions"),
+        const result=await requestSwarmChat("POST",buildV1Url(conn.baseUrl,"/chat/completions"),
             {"content-type":"application/json", Authorization:"Bearer "+conn.apiKey},
             JSON.stringify({model:"muse-chat",temperature:0.3,stream:false,user:"planning-"+randomUUID(),messages:[
                 {role:"system",content:"Bạn là Muse Director. Trả lời tiếng Việt, chỉ tư vấn. Không thực thi hay tuyên bố đã chạy lệnh. Phân tích nhân sự, rủi ro và tập mẫu. Trả JSON {reply:string,brief:string,count:number,seconds:number}. 1..100 tập, 1..120 giây mỗi tập, tối đa 10 giây một clip. Đội ngũ: "+
                     JSON.stringify(project.workflow.agents.map(a=>[a.name,a.role]))+" Hướng dẫn tham khảo: "+guidance.slice(0,3500)},
                 {role:"user",content:[...request.history,request.message].join("\n")}
-            ]}),signal,120000);
+            ]}),signal,660_000,conn.useMuseSse);
         if(result.status>=400) throw new Error("Muse Director HTTP "+result.status);
         const text=JSON.parse(result.data.toString("utf8")).choices?.[0]?.message?.content;
         return z.object({reply:z.string().min(1).max(3000),brief:z.string().min(1).max(3000),count:z.number().int().min(1).max(100),seconds:z.number().int().min(1).max(120)})
@@ -1846,6 +2189,8 @@ async function executeRunLoop(
     onlySingleStep: boolean,
     feedbackByStep: Map<string, string>,
     restored?: {decision:"approve"|"reject";feedback?:string},
+    shotPrompts?: Record<string,string>,
+    parked?: RouterWait,
 ) {
     const pDir = projectDir(storage, projectId);
     const runDir = path.join(pDir, "runs", run.runId);
@@ -1864,7 +2209,16 @@ async function executeRunLoop(
         ? projectSamples.find((v) => v.id === run.sampleVideoId && v.analysis)
         : projectSamples.find((v) => Boolean(v.analysis));
     const snapshot=path.join(runDir,".snapshot");
-    let repairShots: string[] | undefined;
+    const manualRepair = run.manualSceneRepair;
+    let repairShots = parked?.repairShots ?? (shotPrompts ? Object.keys(shotPrompts) : manualRepair?.kind === "image" ? [manualRepair.id] : undefined);
+    let repairGuidance: Map<string,string> | undefined = parked?.repairGuidance ? new Map(parked.repairGuidance) : manualRepair?.kind === "image"
+        ? new Map([[manualRepair.id, manualRepair.feedback || "Sửa cảnh này theo lỗi Gate 1 mới nhất; không thay đổi các khóa đã đạt."]]) : undefined;
+    const pendingKeyframeDir = () => {
+        const stage = run.pendingKeyframes?.stage;
+        if (!stage) return runDir;
+        if (!/^gate1-[a-f0-9-]+$/i.test(stage)) throw Error("Phiên bản sửa ảnh không hợp lệ");
+        return path.join(runDir, "versions", stage, "revised");
+    };
     const roleDir=path.join(snapshot,"roles");
     let projectDataBlock = buildProjectDataPromptBlock(projectCharacters, linkedSample);
     const locationFile=path.join(runDir,"locations.json");
@@ -1894,7 +2248,7 @@ async function executeRunLoop(
         const rolePrompt=async(agent:SwarmWorkflowAgent,gate?:"gate1"|"gate2")=>
             await loadAgentPrompt(roleDir,agent,gate)+"\nGhi nhớ cá nhân: "+JSON.stringify(notes[agent.id]??{});
         let idx = startStepIndex;
-        let editOnlyRetry = false;
+        let editOnlyRetry = parked?.editOnlyRetry ?? false;
         while (idx < workflow.steps.length) {
             release?.();
             release=undefined;
@@ -1907,18 +2261,73 @@ async function executeRunLoop(
             const stopped=()=>existsSync(path.join(storage.directory,"swarms",".pause"));
             const manualGate=step.type==="gate" && run.mode==="gated" && step.pauseInGatedMode!==false;
             if(!stopped() && !ctrl.pause && !manualGate){
-                run.status="queued";
-                await saveRunState(pDir,run);
+                if(!run.routerWait) {
+                    run.status="queued";
+                    await saveRunState(pDir,run);
+                }
                 release=await lanes[step.type].acquire(signal,run.priority);
             }
             signal.throwIfAborted();
             if(ctrl.pause || stopped()) {
                 run.status="paused";
-                await saveRunState(pDir,run);
+                if(ctrl.pause) delete run.routerWait;
+                await persistRouterWait(()=>saveRunState(pDir,run),signal);
                 emitRunEvent(projectId,run.runId,{type:"snapshot",run});
                 return;
             }
+            const previousWait=run.routerWait;
+            let admittedConnection: Awaited<ReturnType<typeof resolveMuseConnection>> | undefined;
+            const stock=project.packId==="nam-drama-muse-v52" && !manualGate;
+            if(stock || previousWait) {
+                const kind=preflightKind(step);
+                const conn=await resolveMuseConnection(storage,project,agent.id,kind);
+                if(conn.useMuseSse && stock) {
+                    const ticket=previousWait?.ticket ?? randomUUID();
+                    const scope=routerWaitScope(ticket,buildV1Url(conn.baseUrl,""),conn.apiKey);
+                    const availability=await probeRouterAvailability(conn,kind);
+                    signal.throwIfAborted();
+                    if(ctrl.pause || stopped()) {
+                        run.status="paused";
+                        if(ctrl.pause) delete run.routerWait;
+                        await persistRouterWait(()=>saveRunState(pDir,run),signal);
+                        return;
+                    }
+                    if(availability.state==="unauthorized") {
+                        if(previousWait) {
+                            run.routerWait={...previousWait,pollAt:Number.MAX_SAFE_INTEGER};
+                            run.status="paused";
+                            run.error="Router từ chối quyền truy cập. Hãy kiểm tra cấu hình trước khi bắt đầu lại.";
+                            await persistRouterWait(()=>saveRunState(pDir,run),signal);
+                            return;
+                        }
+                        throw Error("Router từ chối quyền truy cập trước khi bắt đầu bước.");
+                    }
+                    if(availability.state==="no_accounts" || availability.state==="not_ready" ||
+                       availability.state==="transport_unready" || (previousWait &&
+                        !canResumeRouterWait({...previousWait,pollAt:0},run.routerWait,scope,availability.state,Date.now()))) {
+                        run.routerWait=previousWait ? {...previousWait,pollAt:Date.now()+availability.delayMs} : {
+                            version:1,ticket,scope,stepId:step.id,kind,pollAt:Date.now()+availability.delayMs,onlySingleStep,
+                            feedback:[...feedbackByStep],restored,shotPrompts,repairShots,repairGuidance:repairGuidance?[...repairGuidance]:undefined,editOnlyRetry
+                        };
+                        run.status="paused";
+                        await persistRouterWait(()=>saveRunState(pDir,run),signal);
+                        emitRunEvent(projectId,run.runId,{type:"snapshot",run});
+                        return;
+                    }
+                    admittedConnection=conn;
+                }else if(previousWait){
+                    run.status="paused";
+                    run.routerWait={...previousWait,pollAt:Date.now()+60000};
+                    await persistRouterWait(()=>saveRunState(pDir,run),signal);
+                    return;
+                }
+            }
+            // Commit the consumption before any request; a crash now leaves an
+            // interrupted run, never an automatically replayable waiting ticket.
+            delete run.routerWait;
             run.status = "running";
+            run.error = undefined;
+            run.finishedAt = undefined;
             st.status = "running";
             st.startedAt = new Date().toISOString();
             st.error = undefined;
@@ -1931,7 +2340,7 @@ async function executeRunLoop(
 
             if (step.type === "agent") {
                 await logStep(st, `Agent ${agent.name} đang xử lý bước '${st.name}'...`);
-                const conn = await resolveMuseConnection(storage, project, agent.id, "chat");
+                const conn = admittedConnection ?? await resolveMuseConnection(storage, project, agent.id, "chat");
                 const sysPrompt = await rolePrompt(agent);
                 const prevArtifactsSummary = run.steps.slice(0, idx).map((s) => ({
                     stepId: s.stepId,
@@ -1960,7 +2369,7 @@ async function executeRunLoop(
                     ? [
                         expandTemplate(step.promptTemplate, tplVars),
                         recent.length ? "Không lặp hook_mode, setting, reveal_prop của hai tập gần nhất: " + JSON.stringify(recent).slice(-2200) : "",
-                        agent.id === "showrunner" ? "Chọn hook_mode theo câu chuyện, đặt is_hook_source. Ghi bgm_moods và sfx_cues gồm shot, hành động, thời điểm, âm thanh." : "",
+                        agent.id === "showrunner" ? "Chọn hook_mode theo câu chuyện, đặt is_hook_source. Ghi bgm_moods và sfx_cues gồm shot, hành động, thời điểm, âm thanh. Bắt buộc ghi target_duration_sec ở cấp gốc và dur cho mỗi shot, dạng số giây. Với tập không chia phần, target_duration_sec bằng tổng dur, từ 35 đến 120 giây. Mỗi shot ghi camera_axis, offscreen_cast_ids và prop_continuity [{id,visible,before,after,holder}]; cấp gốc ghi reveal_shot_id khi có đạo cụ tiết lộ; đánh dấu require_master_scene khi cảnh phải có ảnh chuẩn." : "",
                         step.syncToCanvas ? JSON.stringify(prevArtifactsSummary).slice(-4000) : "",
                         projectDataBlock,
                         extraFeedback ? `\nYêu cầu chỉnh sửa từ người dùng: ${extraFeedback}` : "",
@@ -1978,7 +2387,7 @@ async function executeRunLoop(
                         ].filter(Boolean).join("\n")) + jsonGuard;
 
                 const callAgentChat = async (promptText: string, attempt: number): Promise<string> => {
-                    const resp = await httpRequestRaw(
+                    const resp = await requestSwarmChat(
                         "POST",
                         buildV1Url(conn.baseUrl, "/chat/completions"),
                         { "content-type": "application/json", Authorization: `Bearer ${conn.apiKey}` },
@@ -1993,7 +2402,7 @@ async function executeRunLoop(
                             ],
                         }),
                         signal,
-                        240_000,
+                        660_000,conn.useMuseSse,
                     );
                     if (resp.status >= 400) {
                         throw new Error(`Muse Chat HTTP ${resp.status}: ${resp.data.toString("utf8").slice(0, 300)}`);
@@ -2002,18 +2411,36 @@ async function executeRunLoop(
                     return payload.choices?.[0]?.message?.content ?? "";
                 };
 
-                let content = await callAgentChat(userPrompt, 1);
-                let parsed = parseJsonTolerantly(content) as Record<string, unknown> | null;
-                if (step.outputFormat === "json" && !parsed) {
-                    await logStep(st, `JSON từ ${agent.name} chưa hợp lệ ở lần 1 -> tự động yêu cầu xuất lại JSON sạch...`);
-                    content = await callAgentChat(
-                        userPrompt + "\nLƯU Ý: Lần trước JSON bị lỗi cú pháp. Hãy chỉ xuất duy nhất 1 khối JSON chuẩn, KHÔNG dùng dấu nháy kép chưa escape trong chuỗi!",
-                        2,
-                    );
-                    parsed = parseJsonTolerantly(content) as Record<string, unknown> | null;
+                const outName = step.outputFile || `${step.id}.json`;
+                const expected = outName.endsWith("episode_blueprint.json") ? run.expectedSceneCount : undefined;
+                const prompt = expected === undefined ? userPrompt : userPrompt +
+                    "\nDanh sách shots phải có đúng các id sau theo thứ tự: " +
+                    Array.from({length:expected},(_,i)=>"S"+String(i+1).padStart(2,"0")).join(", ") +
+                    '. Mỗi phần tử là đối tượng có trường "id" dạng chuỗi. Không dùng dấu ba chấm thay cảnh.';
+                const decode = (text:string) => {
+                    const json = parseJsonTolerantly(text);
+                    return (expected===undefined ? json : parsePlannedShots(json)) as Record<string,unknown> | null;
+                };
+                let content = await callAgentChat(prompt, 1);
+                let parsed = decode(content);
+                const reason = expected!==undefined ? plannedSceneIssue(parsed,expected) :
+                    step.outputFormat==="json" && !parsed ? "JSON chưa hợp lệ." : undefined;
+                if (reason) {
+                    await logStep(st, reason + " Yêu cầu sửa một lần.");
+                    content = await callAgentChat(prompt + "\nLần trước không đạt. " + reason +
+                        " Chỉ trả toàn bộ một đối tượng JSON hợp lệ.", 2);
+                    parsed = decode(content);
+                }
+                if (expected !== undefined) {
+                    const issue=plannedSceneIssue(parsed,expected);
+                    if(issue) {
+                        const saved = await readFile(path.join(runDir,outName),"utf8").catch(()=>"");
+                        const previous = saved && !plannedSceneIssue(parseJsonTolerantly(saved),expected)
+                            ? " Kịch bản cũ vẫn đủ số cảnh và chưa bị ghi đè." : "";
+                        throw Error(issue + previous + " Lượt này chưa yêu cầu tạo ảnh hay video.");
+                    }
                 }
 
-                const outName = step.outputFile || `${step.id}.json`;
                 const outRel = `runs/${run.runId}/${outName}`.replace(/\\/g, "/");
                 const outAbs = path.join(pDir, outRel);
                 await mkdir(path.dirname(outAbs), { recursive: true });
@@ -2038,6 +2465,7 @@ async function executeRunLoop(
                     if (!Array.isArray(parsed.shots) || parsed.shots.length === 0) {
                         throw new Error(`episode_blueprint.json thiếu danh sách shots hợp lệ.`);
                     }
+                    fillEpisodeDuration(parsed);
                 }
                 await writeFile(outAbs, parsed ? JSON.stringify(parsed, null, 2) : content, "utf8");
                 await addArtifact(st, {
@@ -2066,8 +2494,48 @@ async function executeRunLoop(
                 }
             } else if ((step.type === "media" || step.type === "script") && step.scriptPath && !(step.type === "script" && run.postEngine === "hyperframes" && step.allowHyperframes !== false)) {
                 const packDir = path.join(snapshot,"pack");
-                const scriptAbs = resolvePackScriptPath(packDir,packDir,step.scriptPath);
-                const conn = await resolveMuseConnection(storage, project, agent.id, step.type === "media" ? "image" : "video");
+                let scriptAbs = resolvePackScriptPath(packDir,packDir,step.scriptPath);
+                // Upgrade only recognized V52 runtime copies, never the frozen snapshot itself.
+                if (project.packId === "nam-drama-muse-v52" && path.basename(scriptAbs) === "swarm_episode_runner_template.py") {
+                    const scripts = path.dirname(scriptAbs);
+                    const legacy = path.join(scripts,"muse_driver.py");
+                    const currentDir = path.join(resolveSwarmTemplatesDir(storage.directory),project.packId,"02_Cong_Cu_Va_Scripts");
+                    const current = path.join(currentDir, "muse_driver.py");
+                    const currentRunner = path.join(currentDir, path.basename(scriptAbs));
+                    const producer = path.join(scripts,"producer_edit.py");
+                    const currentProducer = path.join(currentDir,"producer_edit.py");
+                    const checksum = async (file: string) => createHash("sha256").update(await readFile(file)).digest("hex");
+                    const knownRunner = ["f9ff596d2f2a0aaab12d3d1fea1c361a19d4b014072313efd9c8cc978ace6b68", "e52a8583e46e7fc8e3b41b0493c65a7b2d5507b885d333a719f5e53497475bdf","12b6ce3329f76fa0bedff4ad22054f3fe6dc4e75168cf85f385be676278f2acd"];
+                    const knownDriver = ["8dd1013cab969fe7c5e1ddd2e66349c7046ac2894e9812e62c41c34983279bcc", "47cfb285ad7d159c1ae08a252103a0c22dde190132f0f6bb63e7cd8a60b3373c", "02f905be607a69c05f7a5285a66e8669fc5d0e71a03acb0b34492f2b07b3c89b","e0c819a0db7243f051de44b4af02f03dbe813bb0ce576c39ddfba579557f879c"];
+                    const priorStock = {
+                        runner:"6b6cf26425b3dc6411d6bafa5bfd12af9d07c373a367eb8dc0fc49bc3861e37f",
+                        driver:"039af2da034060a6fa0b3657817d554986d5e85eae8410d41010535afbc7aa0f",
+                        producer:"427a3380d184a0db2fdabdadaa599037c67a9819facd294e87c249ab606200c13",
+                    };
+                    if (existsSync(legacy) && existsSync(current) && existsSync(currentRunner)) {
+                        const driverHash=await checksum(legacy);
+                        const runnerHash=await checksum(scriptAbs);
+                        const upgradeChat=driverHash===priorStock.driver && runnerHash===priorStock.runner &&
+                            existsSync(producer) && existsSync(currentProducer) && await checksum(producer)===priorStock.producer;
+                        if (upgradeChat || knownDriver.includes(driverHash)) {
+                            const runtime=path.join(runDir,".runtime","v52");
+                            const upgradeRunner=upgradeChat || knownRunner.includes(runnerHash);
+                            await mkdir(runtime,{recursive:true});
+                            for (const entry of await readdir(scripts,{withFileTypes:true})) {
+                                if (entry.isFile() && entry.name.endsWith(".py")) {
+                                    const source=entry.name==="muse_driver.py" ? current :
+                                        upgradeChat && entry.name==="producer_edit.py" ? currentProducer :
+                                        upgradeRunner && entry.name===path.basename(scriptAbs) ? currentRunner : path.join(scripts,entry.name);
+                                    await copyFile(source,path.join(runtime,entry.name));
+                                }
+                            }
+                            scriptAbs=path.join(runtime,path.basename(scriptAbs));
+                            await logStep(st,upgradeChat ? "V52 dùng bản chạy Muse đã cập nhật kết nối chat." :
+                                "V52 dùng trình tải theo mã tác vụ để chờ Router đổi tài khoản.");
+                        }
+                    }
+                }
+                const conn = admittedConnection ?? await resolveMuseConnection(storage, project, agent.id, step.type === "media" ? "image" : "video");
                 const apiV1 = buildV1Url(conn.baseUrl, "");
                 const ffmpegBin = resolveFfmpegPath(storage.directory);
                 const ffprobeBin = resolveFfprobeBin(ffmpegBin);
@@ -2080,10 +2548,61 @@ async function executeRunLoop(
                 const qcGatePath = path.join(path.dirname(scriptAbs), "video_qc_gate.py");
                 const episodeId = `EP_${run.runId.slice(-6).toUpperCase()}`;
 
-                const repair = repairShots && step.type === "media" ? await stageKeyframeRepair(runDir, repairShots) : undefined;
-                const imageRun = repair?.staged ?? runDir;
+                const savedWork = !shotPrompts && step.type === "media" && run.keyframeWork?.step === step.id ? run.keyframeWork : undefined;
+                if (savedWork && !/^gate1-[a-f0-9-]+$/i.test(savedWork.stage)) throw Error("Phiên bản sửa ảnh không hợp lệ");
+                let repairBaseline = pendingKeyframeDir();
+                let recoveredTargets = savedWork?.recoveredTargets ?? [];
+                if (shotPrompts && run.keyframeWork?.step === step.id) {
+                    const interrupted = run.keyframeWork;
+                    if (!/^gate1-[a-f0-9-]+$/i.test(interrupted.stage)) throw Error("Phiên bản sửa ảnh không hợp lệ.");
+                    const base = path.join(runDir, "versions", interrupted.stage, "revised");
+                    const files = await readdir(path.join(base, "02_keyframes"));
+                    for (const id of interrupted.targets) {
+                        const frame = "kf_" + id + ".jpg";
+                        const intent = frame + ".raw.jpg.request.json";
+                        // Do not discard a known or uncertain remote job. Completed outputs stay
+                        // in the recovery baseline; only explicitly chosen terminal shots restart.
+                        if (files.includes(frame)) {
+                            if (Object.hasOwn(shotPrompts, id)) throw Error("Cảnh " + id + " đã có ảnh chờ duyệt.");
+                            recoveredTargets.push(id);
+                        } else if (!Object.hasOwn(shotPrompts, id) || files.includes(intent) ||
+                            !files.some(name => name.startsWith(intent + ".failed-") ||
+                                name.startsWith(intent + ".rejected-") || name.startsWith(intent + ".refused-"))) {
+                            throw Error("Cảnh " + id + " chưa xác minh kết quả. Tiếp tục tác vụ cũ trước khi đổi prompt.");
+                        }
+                    }
+                    repairBaseline = base;
+                    run.keyframeWork = undefined;
+                }
+                const repair = savedWork ? {
+                    staged: path.join(runDir, "versions", savedWork.stage, "revised"),
+                    targets: new Set(savedWork.targets),
+                    inputs: referenceRoot(runDir, JSON.parse(await readFile(path.join(runDir, "01_blueprint", "episode_blueprint.json"), "utf8")).shots),
+                } : repairShots && step.type === "media" ? await stageKeyframeRepair(runDir, repairShots, shotPrompts, repairBaseline,
+                    manualRepair?.confirmedMissingImage?manualRepair.id:undefined) : undefined;
+                const videoWork = project.packId === "nam-drama-muse-v52" && run.postEngine === "ffmpeg" &&
+                    step.type === "script" && run.videoRepair?.step === step.id ? run.videoRepair : undefined;
+                if (videoWork) {
+                    const exactRunner = path.join(resolveSwarmTemplatesDir(storage.directory),project.packId,
+                        "02_Cong_Cu_Va_Scripts","swarm_episode_runner_template.py");
+                    const bytes = await readFile(scriptAbs);
+                    if (!bytes.equals(await readFile(exactRunner))) throw Error(
+                        "Bản runner đóng băng chưa hỗ trợ quay lại theo danh sách clip. Không gửi tác vụ."
+                    );
+                }
+                const imageRun = repair?.staged ?? (videoWork ? videoRepairDir(runDir,videoWork.stage) : runDir);
+                if (step.type === "media" && project.packId === "nam-drama-muse-v52") {
+                    const bpPath = path.join(imageRun, "01_blueprint", "episode_blueprint.json");
+                    const bp = JSON.parse(await readFile(bpPath, "utf8"));
+                    if (run.expectedSceneCount !== undefined) {
+                        const issue=plannedSceneIssue(bp,run.expectedSceneCount);
+                        if(issue) throw Error(issue+" Chưa gửi yêu cầu tạo ảnh.");
+                    }
+                    if (fillEpisodeDuration(bp) !== undefined) await saveJson(bpPath, bp);
+                }
                 // Optional agent refinement step (e.g. @director refining episode_blueprint.json before Stage 1)
-                if (step.refineWithAgent && (extraFeedback || (!existsSync(path.join(runDir,"02_keyframes"))
+                let refinedKeyframes = new Set<string>();
+                if (!savedWork && !shotPrompts && step.refineWithAgent && (repairGuidance?.size || extraFeedback || (!existsSync(path.join(runDir,"02_keyframes"))
                     && !(run.referenceEpisode && await hasReferencePlan(runDir))))) {
                     const bpPath = path.join(imageRun, "01_blueprint", "episode_blueprint.json");
                     if (existsSync(bpPath)) {
@@ -2093,16 +2612,18 @@ async function executeRunLoop(
                             const sysPrompt = await rolePrompt(agent);
                             const currentBp = await readFile(bpPath, "utf8");
                             const refinePrompt = [
-                                `Hãy kiểm tra và tinh chỉnh các trường kf_prompt, vprompt, shot_size, camera_angle, eyeline trong episode_blueprint.json dưới đây để đảm bảo khóa nhân vật, bố cục 9:16 không viền đen, và giữ nguyên cấu trúc JSON hợp lệ (bên trong chuỗi dùng dấu nháy đơn '...').`,
+                                `Hãy kiểm tra và tinh chỉnh các trường kf_prompt, vprompt, shot_size, camera_angle, eyeline, cast_ids, location_image trong episode_blueprint.json dưới đây để đảm bảo khóa nhân vật, bố cục 9:16 không viền đen, và giữ nguyên cấu trúc JSON hợp lệ (bên trong chuỗi dùng dấu nháy đơn '...').`,
+                                "cast_ids phải liệt kê đúng tất cả nhân vật xuất hiện trong kf_prompt (kể cả nền/mờ) theo đúng ID hoặc tên từ dữ liệu dự án; không liệt kê người vắng mặt. Chỉ dùng [] cho cảnh không có người. Viết một prompt hoàn chỉnh cho mỗi cảnh được sửa, không chép lại mô tả lỗi QC hay trộn yêu cầu từ cảnh khác.",
                                 projectDataBlock,
-                                extraFeedback ? `Yêu cầu chỉnh sửa từ người dùng: ${extraFeedback}` : "",
+                                repairGuidance ? "Chỉ sửa theo từng cảnh: " + JSON.stringify(Object.fromEntries(repairGuidance)) :
+                                    extraFeedback ? `Yêu cầu chỉnh sửa từ người dùng: ${extraFeedback}` : "",
                                 `Chỉ trả về JSON hoàn chỉnh của episode_blueprint.json:`,
                                 repair ? "Chỉ trả các shot sau khi sửa: " + [...repair.targets].join(", ") : "",
                                 JSON.stringify(JSON.parse(currentBp), (field, value) =>
                                     (field === "kf_prompt" || field === "vprompt") && typeof value === "string"
                                         ? value.split("\n[Project references] ")[0] : value),
                             ].filter(Boolean).join("\n\n");
-                            const resp = await httpRequestRaw(
+                            const resp = await requestSwarmChat(
                                 "POST",
                                 buildV1Url(chatConn.baseUrl, "/chat/completions"),
                                 { "content-type": "application/json", Authorization: `Bearer ${chatConn.apiKey}` },
@@ -2117,7 +2638,7 @@ async function executeRunLoop(
                                     ],
                                 }),
                                 signal,
-                                240_000,
+                                660_000,chatConn.useMuseSse,
                             );
                             if (resp.status < 400) {
                                 const payload = JSON.parse(resp.data.toString("utf8")) as { choices?: Array<{ message?: { content?: string } }> };
@@ -2125,15 +2646,8 @@ async function executeRunLoop(
                                 if (refined && Array.isArray(refined.shots) && refined.shots.length > 0) {
                                     const shotsArr = refined.shots.length > run.sceneCount ? refined.shots.slice(0, run.sceneCount) : refined.shots;
                                     const original = JSON.parse(currentBp);
-                                    const fields = ["kf_prompt","vprompt","shot_size","camera_angle","eyeline"];
-                                    for (const shot of original.shots) {
-                                        if (repair && !repair.targets.has(shot.id)) continue;
-                                        const update = shotsArr.find(item => item?.id === shot.id);
-                                        for (const field of fields) {
-                                            if (typeof update?.[field] === "string" && update[field].trim()) shot[field] = update[field];
-                                        }
-                                    }
-                                    await writeFile(bpPath, JSON.stringify(original, null, 2), "utf8");
+                                    refinedKeyframes = applyRefinedShots(original.shots, shotsArr, repair?.targets);
+                                    await saveJson(bpPath, original);
                                     await logStep(st, `${agent.name} đã cập nhật ${shotsArr.length} shot trong episode_blueprint.json.`);
                                 }
                             }
@@ -2143,13 +2657,15 @@ async function executeRunLoop(
                     }
                 }
 
-                if (repair) {
+                if (repair && !savedWork) {
                     const file = path.join(imageRun, "01_blueprint", "episode_blueprint.json");
                     const bp = JSON.parse(await readFile(file, "utf8"));
                     for (const shot of bp.shots) {
                         if (repair.targets.has(shot.id)) {
-                            shot.kf_prompt = shot.kf_prompt.split("\n[Project references] ")[0] +
-                                "\nSửa riêng cảnh " + shot.id + " theo nhận xét QC, giữ nguyên nhận diện và chỗ ngồi: " + extraFeedback;
+                            if (shotPrompts?.[shot.id]) shot.kf_prompt = shotPrompts[shot.id];
+                            else if (!refinedKeyframes.has(shot.id)) throw Error(
+                                "Cảnh " + shot.id + " chưa có prompt đã sửa theo QC. Nhập prompt riêng rồi chạy lại cảnh này."
+                            );
                         }
                     }
                     await saveJson(file, bp);
@@ -2164,16 +2680,76 @@ async function executeRunLoop(
                         const chat=await resolveMuseConnection(storage,project,agent.id,"chat");
                         mediaRoot=await prepareReferences(pDir,runDir,projectId,run.referenceEpisode,signal,
                             msg=>logStep(st,msg),async prompt=>{
-                                const response=await httpRequestRaw("POST",buildV1Url(chat.baseUrl,"/chat/completions"),
+                                const response=await requestSwarmChat("POST",buildV1Url(chat.baseUrl,"/chat/completions"),
                                     {"content-type":"application/json",Authorization:"Bearer "+chat.apiKey},
                                     JSON.stringify({model:chat.model,temperature:0.1,user:"reference-plan-"+run.runId,
-                                        messages:[{role:"user",content:prompt}]}),signal,180000);
+                                        messages:[{role:"user",content:prompt}]}),signal,660_000,chat.useMuseSse);
                                 if(response.status>=400)throw Error("Lập danh sách ảnh mẫu thất bại HTTP "+response.status);
                                 return parseJsonTolerantly(JSON.parse(response.data.toString()).choices?.[0]?.message?.content??"");
-                            },prompt=>requestReference(conn,signal,prompt));
+                            },prompt=>requestReference(conn,signal,prompt,path.join(runDir,".runtime","reference-intents")));
                     }
-                    const count=await bindReferences(imageRun,mediaRoot,run.referenceEpisode?mediaRoot:runDir);
-                    if(count)await logStep(st,"Đã đối chiếu tham chiếu cho "+count+" cảnh. Xem 01_blueprint/references.json");
+                    if (!savedWork) {
+                        const locationRoot = run.referenceEpisode ? mediaRoot : runDir;
+                        const count = await bindReferences(imageRun,mediaRoot,locationRoot);
+                        if (count) await logStep(st,"Đã đối chiếu tham chiếu cho " + count + " cảnh. Xem 01_blueprint/references.json");
+                        const auditor = agentById.get("qc_auditor");
+                        const stockRunner=path.join(resolveSwarmTemplatesDir(storage.directory),project.packId,
+                            "02_Cong_Cu_Va_Scripts","swarm_episode_runner_template.py");
+                        const autoLayout = !!auditor && project.packId === "nam-drama-muse-v52" &&
+                            run.mode === "auto" && run.postEngine === "ffmpeg" && existsSync(stockRunner) &&
+                            (await readFile(scriptAbs)).equals(await readFile(stockRunner));
+                        const continuity = await bindSceneContinuity(imageRun,mediaRoot,locationRoot,runDir, {
+                            targets:repair?.targets,
+                            autoLayoutAnchors:autoLayout,
+                            planLayoutDependencies:autoLayout && !repair,
+                            create: auditor ? async ({locationId,criteria}) => {
+                                signal.throwIfAborted();
+                                const dir=path.join(runDir,".runtime","master-scenes");
+                                await mkdir(dir,{recursive:true});
+                                const identity=createHash("sha256").update(JSON.stringify([locationId,criteria])).digest("hex");
+                                for (const extension of ["jpeg","png","webp"]) {
+                                    const existing=path.join(dir,identity+"."+extension);
+                                    if (existsSync(existing)) return existing;
+                                }
+                                await logStep(st,"Tạo một ảnh Master Scene cho "+locationId+" trước khi dựng cảnh.");
+                                const image=await requestReference(conn,signal,
+                                    "Create one wide reference image of the empty setting only. No people or text. Do not depict later plot reveals. "+criteria,
+                                    path.join(runDir,".runtime","reference-intents"));
+                                const out=path.join(dir,identity+"."+image.ext);
+                                const temporary=out+"."+randomUUID()+".tmp";
+                                await writeFile(temporary,image.buf,{flush:true});
+                                await rename(temporary,out);
+                                return out;
+                            } : undefined,
+                            review: auditor ? async ({path: photo,locationId,criteria}) => {
+                                const chat = await resolveMuseConnection(storage,project,auditor.id,"chat");
+                                const mime = MIME_MAP[path.extname(photo).toLowerCase()];
+                                if (!mime) throw Error("Ảnh chuẩn không có định dạng được hỗ trợ.");
+                                const image = (await readFile(photo)).toString("base64");
+                                const result = await requestQcReport(async correction => {
+                                    const response = await requestSwarmChat("POST",buildV1Url(chat.baseUrl,"/chat/completions"),
+                                        {"content-type":"application/json",Authorization:"Bearer "+chat.apiKey},
+                                        JSON.stringify({model:chat.model,temperature:0,stream:false,
+                                            messages:[{role:"system",content:"Kiểm duyệt độc lập một ảnh Master Scene. Đối chiếu bố cục, ánh sáng, đạo cụ, không thêm đạo cụ chỉ xuất hiện muộn. Chỉ trả JSON {score:0,hard_fails:[],notes:\"bằng chứng quan sát\",verdict:\"FAIL\"}." + correction},
+                                                {role:"user",content:[{type:"text",text:JSON.stringify({locationId,criteria})},
+                                                    {type:"image_url",image_url:{url:"data:"+mime+";base64,"+image}}]}]}),signal,660_000,chat.useMuseSse);
+                                    if (response.status>=400) throw Error("QC API HTTP "+response.status);
+                                    return response.data.toString("utf8");
+                                },msg=>logStep(st,msg),signal);
+                                return {approved:result.verdict==="PASS" && result.score>=95 && !result.hard_fails.length,evidence:result.notes};
+                            } : undefined,
+                        });
+                        const continuityRel = path.relative(pDir,path.join(imageRun,"01_blueprint","continuity.json")).split(path.sep).join("/");
+                        await addArtifact(st,{kind:"json",label:"continuity.json",path:continuityRel,url:fileUrl(projectId,continuityRel),mimeType:"application/json"});
+                        for (const scene of continuity.scenes) {
+                            if (scene.layoutDependency) await logStep(st,"Cảnh "+scene.id+" sẽ chờ ảnh bố cục đã duyệt của "+scene.layoutDependency+".");
+                            if (scene.waiting.length && (!repair || repair.targets.has(scene.id))) {
+                                await logStep(st,"Cảnh "+scene.id+" chờ tham chiếu: "+scene.waiting.join("; "));
+                            }
+                        }
+                        if (continuity.needsReview.length) await logStep(st,
+                            "Cảnh cần chấm lại vì đổi đầu vào: " + continuity.needsReview.join(", "));
+                    }
                 }
                 const vars: Record<string, string> = {
                     runDir: imageRun,
@@ -2195,21 +2771,163 @@ async function executeRunLoop(
                     PATH: nextPath,
                     Path: nextPath,
                     MUSE_API_BASE: apiV1,
+                    SWARM_MUSE_CHAT_SSE: conn.useMuseSse ? "1" : "0",
                     MUSE_BASE_URL: apiV1,
                     MUSE_API_KEY: conn.apiKey,
                     FFMPEG_BIN: ffmpegBin,
                     FFPROBE_BIN: ffprobeBin,
                     SWARM_ASSETS_DIR: assetsDir,
                     SWARM_QC_DIR:path.join(runDir,"04_qc_reports","vault"),
+                    ...(videoWork?.targets.length ? {SWARM_RETAKE_SHOTS: JSON.stringify(videoWork.targets),
+                        SWARM_RETAKE_NOTES: JSON.stringify(videoWork.notesByScene ?? {})} : {}),
+                    ...(project.packId === "nam-drama-muse-v52" && run.mode === "auto" && run.postEngine === "ffmpeg"
+                        ? {SWARM_QC_RUN_DIR: runDir} : {}),
                     PYTHONDONTWRITEBYTECODE:"1",
                     PYTHONIOENCODING: "utf-8",
                 };
 
+                if (run.sceneSkips?.length && project.packId==="nam-drama-muse-v52") {
+                    const skipped={image:run.sceneSkips.filter(item=>item.media==="image").map(item=>item.scene),
+                        video:run.sceneSkips.filter(item=>item.media==="video").map(item=>item.scene)};
+                    scriptEnv.SWARM_SKIPPED_SHOTS=JSON.stringify(skipped);
+                }
+                if (repair) {
+                    scriptEnv.SWARM_REPAIR_RECEIPT = "1";
+                    prepareKeyframeWork(run, step.id, path.basename(path.dirname(repair.staged)), [...repair.targets]);
+                    if (run.keyframeWork && recoveredTargets.length) run.keyframeWork.recoveredTargets = recoveredTargets;
+                    await saveRunState(pDir, run);
+                }
+                const frameAuditor = project.packId === "nam-drama-muse-v52" && run.mode === "auto" && run.postEngine === "ffmpeg" && step.type === "media"
+                    ? agentById.get("qc_auditor") : undefined;
+                const frameIds = frameAuditor ? new Map<string,Record<string,unknown>>(JSON.parse(await readFile(
+                    path.join(imageRun,"01_blueprint","episode_blueprint.json"),"utf8"
+                )).shots.map((shot:Record<string,unknown>)=>[z.string().regex(/^[A-Za-z0-9_-]+$/).parse(shot.id),shot])) : new Map();
+                const frameReport = path.join(runDir,"04_qc_reports","scene_qc.json");
+                const queuedFrames = new Set<string>();
+                const waitingFrames = new Map<string,string[]>();
+                let frameReviews = Promise.resolve();
+                let pendingAudits = 0;
+                const reviewFrame = async (id: string, cached = false) => {
+                    if (!frameAuditor) return;
+                    signal.throwIfAborted();
+                    const frame = path.join(imageRun,"02_keyframes","kf_"+id+".jpg");
+                    const bytes = await readFile(frame);
+                    const hash = createHash("sha256").update(bytes).digest("hex");
+                    const provenance = await readFile(frame+".references.json","utf8").then(raw=>JSON.parse(raw)).catch(()=>null);
+                    // A cached legacy file or unverifiable technical event cannot grant approval.
+                    if (provenance?.imageSha256 !== hash || provenance.localQc?.status !== "passed") return;
+                    if (cached) {
+                        const sourceSchema=z.object({path:z.string(),sourceSha256:z.string().regex(/^[a-f0-9]{64}$/)});
+                        const attachmentSchema=z.object({sources:z.array(sourceSchema).min(2).max(4)});
+                        const attachments=z.array(z.union([attachmentSchema,sourceSchema])).min(1).max(4).safeParse(provenance.references);
+                        if(!attachments.success) return;
+                        for(const ref of attachments.data.flatMap(ref=>"sources" in ref?ref.sources:[ref])) {
+                            if(path.isAbsolute(ref.path)) return;
+                            const file=path.resolve(runDir,ref.path);
+                            if(!file.startsWith(path.resolve(runDir)+path.sep) ||
+                                await mediaDigest(file).catch(()=>"")!==ref.sourceSha256) return;
+                        }
+                    }
+                    const saved = await readFile(frameReport,"utf8").then(raw=>JSON.parse(raw)).catch(()=>null);
+                    const rows: Record<string,unknown>[] = Array.isArray(saved?.scenes) ? saved.scenes : [];
+                    if (rows.some(row=>row.id===id && row.imageSha256===hash && (row.status==="locked" || row.status==="needs_review"))) return;
+                    const chat = await resolveMuseConnection(storage,project,frameAuditor.id,"chat");
+                    const shot = frameIds.get(id);
+                    const context = JSON.stringify({id, action:shot?.action, framing:shot?.shot_size,
+                        locks:shot?.continuity_lock, references:provenance.references});
+                    const report = await requestQcReport(async correction => {
+                        const response = await requestSwarmChat("POST",buildV1Url(chat.baseUrl,"/chat/completions"),
+                            {"content-type":"application/json",Authorization:"Bearer "+chat.apiKey},
+                            JSON.stringify({model:chat.model,temperature:0,stream:false,messages:[
+                                {role:"system",content:"QC độc lập ảnh thật từng cảnh theo khóa và hành động. Không coi người/vật ngoài khung là mất. " +
+                                    "Chỉ trả JSON score, verdict PASS/FAIL, notes có bằng chứng, hard_fails, redo_shots và scenes chứa đúng một cảnh {id,score,checks:[{lock,status,evidence}],findings:[{category,severity:blocking hoặc warning,evidence,repair,preserve}]}. " +
+                                    "redo_shots chỉ chứa id khi có lỗi blocking. PASS tối thiểu 95 và không còn lỗi bắt buộc. " + lockPrompt + correction},
+                                {role:"user",content:[{type:"text",text:context + lockPrompt + correction},{type:"image_url",image_url:{url:"data:image/jpeg;base64,"+bytes.toString("base64")}}]}
+                            ]}),signal,660_000,chat.useMuseSse);
+                        if (response.status>=400) throw Error("QC API HTTP "+response.status);
+                        return response.data.toString("utf8");
+                    },msg=>logStep(st,msg),signal,[id],false,true);
+                    if (createHash("sha256").update(await readFile(frame)).digest("hex") !== hash) throw Error("Ảnh cảnh đã đổi trong lúc chấm.");
+                    const scene = report.scenes![0];
+                    const locked = isSceneVisuallyLocked(report,scene) && provenLocks(scene.checks);
+                    rows.splice(rows.findIndex(row=>row.id===id) < 0 ? rows.length : rows.findIndex(row=>row.id===id),
+                        rows.some(row=>row.id===id) ? 1 : 0,{
+                            ...scene, imagePath:path.relative(runDir,frame).split(path.sep).join("/"),
+                            imageSha256:hash,version:hash,status:locked?"locked":"needs_review",provisional:true,
+                            attempts:run.keyframeAttempts?.[id] ?? 0,references:provenance.references,localQc:provenance.localQc,
+                        });
+                    await mkdir(path.dirname(frameReport),{recursive:true});
+                    await saveJson(frameReport,{schemaVersion:1,scenes:rows});
+                    await logStep(st,"QC riêng cảnh "+id+": "+scene.score+"/100"+(locked?" (đủ làm tham chiếu)":" (cần xem lại)"));
+                    pendingAudits += 1;
+                };
+                const queueFrameReview = (id: string, cached = false) => {
+                    if (!frameIds.has(id) || queuedFrames.has(id)) return;
+                    if (cached) {
+                        const frame = path.join(imageRun,"02_keyframes","kf_"+id+".jpg");
+                        // Do not consume the slot until an interrupted local render
+                        // has published both the frame and its technical receipt.
+                        if (!existsSync(frame) || !existsSync(frame+".references.json")) return;
+                    }
+                    queuedFrames.add(id);
+                    frameReviews = frameReviews.then(()=>reviewFrame(id,cached)).catch(async () => {
+                        if (!signal.aborted) await logStep(st,"Chưa duyệt riêng cảnh "+id+"; cần Gate 1 chấm lại.");
+                    });
+                };
+                let recoveryWrites=Promise.resolve();
+                const onMediaLine = (line: string) => {
+                    void logStep(st,line);
+                    if (!line.startsWith("{")) return;
+                    try {
+                        const event = JSON.parse(line);
+                        if (event.event==="scene_recovery" && project.packId==="nam-drama-muse-v52") {
+                            const parsed=z.object({stage:z.union([z.literal(1),z.literal(2)]),
+                                scene:z.string().regex(/^[A-Za-z0-9_-]+$/),status:z.literal("paused_unknown"),
+                                category:z.enum(["account","network","provider","service","content","unknown","reconciliation_required"]),
+                                acceptance:z.literal("unknown")}).safeParse(event);
+                            if(parsed.success) {
+                                const state=parsed.data;
+                                const category=state.category==="service"?"provider":state.category==="reconciliation_required"?"unknown":state.category;
+                                recoveryWrites=recoveryWrites.then(async()=>{
+                                    const blueprint=await readFile(path.join(imageRun,"01_blueprint","episode_blueprint.json"),"utf8")
+                                        .then(raw=>JSON.parse(raw)).catch(()=>undefined);
+                                    const receipt=await readScopedReceipt(imageRun,state.stage===1?"image":"video",
+                                        blueprint?.episode_id??"",state.scene);
+                                    const prior=run.sceneRecovery?.find(row=>row.stage===state.stage && row.scene===state.scene);
+                                    run.sceneRecovery=[...(run.sceneRecovery??[]).filter(row=>row.stage!==state.stage || row.scene!==state.scene),
+                                        {...state,category,lineage:receipt?.lineage??prior?.lineage}];
+                                    await saveRunState(pDir,run);
+                                });
+                                void recoveryWrites.catch(()=>{});
+                            }
+                            return;
+                        }
+                        if (!frameAuditor) return;
+                        if (event.event === "frame_waiting_dependency" && frameIds.has(event.scene) &&
+                            Array.isArray(event.dependencies) && event.dependencies.length &&
+                            event.dependencies.every((id:unknown)=>typeof id === "string" && frameIds.has(id))) {
+                            waitingFrames.set(event.scene,event.dependencies);
+                            for (const id of event.dependencies) queueFrameReview(id,true);
+                            return;
+                        }
+                        if (event.event==="frame_local_qc" && event.status==="passed") queueFrameReview(event.scene);
+                    } catch { /* Non-protocol script output. */ }
+                };
                 for (let si = 0; si < stageArgLists.length; si++) {
                     const expanded = stageArgLists[si].map((a) => expandTemplate(a, vars));
                     if (project.packId === "nam-drama-muse-v52" && expanded.includes("--stage")) {
                         const stage = expanded[expanded.indexOf("--stage") + 1];
-                        if (stage === "2" && editOnlyRetry) {
+                        if ((stage==="2" || stage==="3") && run.sceneSkips?.some(item=>item.media==="image"))
+                            throw Error("Còn ảnh bắt buộc bị bỏ qua; không quay hoặc ghép phim.");
+                        if (["3","23","all"].includes(stage) && run.sceneSkips?.length) throw Error("Còn cảnh bị bỏ qua; chưa được ghép phim.");
+                        if ((stage==="1" || stage==="2") && run.sceneSkips?.some(item=>item.media===(stage==="1"?"image":"video")) &&
+                            !(await readFile(scriptAbs,"utf8")).includes("SWARM_SKIPPED_SHOTS")) {
+                            throw Error("Runner này chưa hỗ trợ giữ bỏ qua và tiếp tục riêng các cảnh độc lập.");
+                        }
+                        if (stage === "2" && (run.keyframeWork || run.pendingKeyframes)) {
+                            throw Error("Có ảnh sửa đang làm hoặc chờ Gate 1. Chưa thể tạo video.");
+                        }
+                        if (stage === "2" && (editOnlyRetry || (videoWork && !videoWork.targets.length))) {
                             await logStep(st, "QC: dùng lại clip và Whisper, chỉ dựng lại hậu kỳ.");
                             continue;
                         }
@@ -2222,30 +2940,60 @@ async function executeRunLoop(
                             const chat = await resolveMuseConnection(storage, project, agent.id, "chat");
                             scriptEnv.MUSE_API_BASE = buildV1Url(chat.baseUrl, "");
                             scriptEnv.MUSE_API_KEY = chat.apiKey;
+                            scriptEnv.SWARM_MUSE_CHAT_SSE = chat.useMuseSse ? "1" : "0";
                             scriptEnv.SWARM_EDIT_MODEL = chat.model;
                             scriptEnv.SWARM_PRODUCER_DIR = path.resolve(roleDir, agent.folder);
                             scriptEnv.SWARM_PRODUCER_PROFILE = JSON.stringify({name:agent.name,profile:agent.profile,memory:notes[agent.id]});
-                            scriptEnv.SWARM_EDIT_FEEDBACK = extraFeedback || "";
+                            scriptEnv.SWARM_EDIT_FEEDBACK = videoWork?.feedback ?? extraFeedback ?? "";
                         }
                     }
                     const cmdArgs = isPython ? ["-u", scriptAbs, ...expanded] : [scriptAbs, ...expanded];
                     await logStep(st, `Chạy script (${si + 1}/${stageArgLists.length}): ${path.basename(scriptAbs)} ${expanded.join(" ")}`);
-                    await runScriptStreaming(
-                        runnerBin,
-                        cmdArgs,
-                        { cwd: runDir, env: scriptEnv, signal },
-                        (line) => { void logStep(st, line); },
-                    );
+                    const triedDependencies = new Set<string>();
+                    for (;;) {
+                        waitingFrames.clear();
+                        let error: unknown;
+                        try {
+                            await runScriptStreaming(runnerBin,cmdArgs,{cwd:runDir,env:scriptEnv,signal},onMediaLine);
+                        } catch (caught) { error = caught; }
+                        await frameReviews;
+                        await recoveryWrites;
+                        if (pendingAudits) {
+                            const reportPath = path.relative(pDir,frameReport).split(path.sep).join("/");
+                            await addArtifact(st,{kind:"json",label:"scene_qc.json",path:reportPath,url:fileUrl(projectId,reportPath),mimeType:"application/json"});
+                            pendingAudits = 0;
+                        }
+                        if (!error) break;
+                        signal.throwIfAborted();
+                        const locks = waitingFrames.size ? await readFile(frameReport,"utf8").then(raw=>JSON.parse(raw)).catch(()=>null) : null;
+                        const ready = [...waitingFrames].filter(([id,deps])=>!triedDependencies.has(id) &&
+                            deps.every(dep=>locks?.scenes?.some((row:{id:string;status:string})=>row.id===dep && row.status==="locked")));
+                        if (!ready.length) throw error;
+                        for (const [id] of ready) triedDependencies.add(id);
+                        await logStep(st,"Tiếp tục cảnh đã có ảnh trước được duyệt: " + ready.map(([id])=>id).join(", "));
+                    }
                 }
 
                 if (repair) {
-                    await repair.publish();
+                    run.pendingKeyframes = {
+                        stage: path.basename(path.dirname(repair.staged)),
+                        targets: [...new Set([...(run.pendingKeyframes?.targets ?? []), ...recoveredTargets, ...repair.targets])],
+                        regenerated: [...repair.targets],
+                    };
+                    run.keyframeWork = undefined;
+                    await saveRunState(pDir, run);
+                    shotPrompts = undefined;
                     repairShots = undefined;
+                    repairGuidance = undefined;
+                }
+                if (videoWork) {
+                    videoWork.ready = true;
+                    await saveRunState(pDir,run);
                 }
                 // Auto-scan generated artifacts
                 const scanRoots = step.type === "media"
                     ? [path.join(runDir, "02_keyframes")]
-                    : [path.join(runDir, "03_production")];
+                    : [path.join(videoWork ? imageRun : runDir, "03_production")];
                 let foundArtifacts: SwarmArtifact[] = [];
                 for (const root of scanRoots) {
                     foundArtifacts = foundArtifacts.concat(await scanDirArtifacts(pDir, root, projectId));
@@ -2259,14 +3007,14 @@ async function executeRunLoop(
 
                 const finalVid = foundArtifacts.find((a) => a.kind === "video" && /final\.mp4$/i.test(a.label))
                     || foundArtifacts.find((a) => a.kind === "video");
-                if (finalVid && step.type === "script") {
+                if (finalVid && step.type === "script" && !videoWork) {
                     run.finalVideo = finalVid.path;
                     await saveRunState(pDir, run);
                 }
                 st.outputSummary = `Hoàn tất script (${foundArtifacts.length} sản phẩm${finalVid ? `, video: ${finalVid.label}` : ""}).`;
             } else if (step.type === "media") {
                 const { ratio, pixels } = normalizeImageSizeForMuse(step.aspectRatio, step.size);
-                const conn = await resolveMuseConnection(storage, project, agent.id, "image");
+                const conn = admittedConnection ?? await resolveMuseConnection(storage, project, agent.id, "image");
 
                 // Load scenes from sourceStepId blueprint.json
                 let scenes: Array<{ id?: string; imagePrompt?: string; prompt?: string; caption?: string }> = [];
@@ -2390,7 +3138,7 @@ async function executeRunLoop(
             } else if (step.type === "script") {
                 const ratio = step.aspectRatio || "9:16";
                 const maxDur = Math.min(10, Math.max(1, step.maxDuration ?? 8));
-                const conn = await resolveMuseConnection(storage, project, agent.id, "video");
+                const conn = admittedConnection ?? await resolveMuseConnection(storage, project, agent.id, "video");
 
                 let scenes: Array<{ id?: string; duration?: number; videoPrompt?: string; imagePrompt?: string; caption?: string }> = [];
                 const bpPath = path.join(runDir, "blueprint.json");
@@ -2488,7 +3236,7 @@ async function executeRunLoop(
                         }
                         // Poll GET /v1/videos/{id} reading result.url
                         let videoUrl = "";
-                        for (let attempt = 0; attempt < 150; attempt++) {
+                        for (let attempt = 0; attempt < 1200; attempt++) {
                             if (signal.aborted) throw new Error("Cancelled");
                             await new Promise((r) => setTimeout(r, 3000));
                             const poll = await readImageResponse(
@@ -2586,6 +3334,11 @@ async function executeRunLoop(
                 st.outputSummary = `Đã xuất final.mp4 từ ${clipPaths.length} clip.`;
             } else if (step.type === "gate") {
                 st.gateDecision = undefined;
+                const mediaStep=workflow.steps.find(item=>item.id===step.targetStepId);
+                const skipKind=mediaStep?.type==="media"?"image":mediaStep?.type==="script"?"video":undefined;
+                if(skipKind && run.sceneSkips?.some(item=>item.media==="image" || item.media===skipKind)) {
+                    throw Error("Cổng duyệt chưa đủ cảnh bắt buộc vì có cảnh đã bỏ qua. Chưa thể xác nhận phim hoặc thời lượng.");
+                }
                 const shouldPause = run.mode === "gated" && step.pauseInGatedMode !== false;
                 if (shouldPause) {
                     run.status = "waiting_gate";
@@ -2618,20 +3371,29 @@ async function executeRunLoop(
                         }
                         throw new Error(`Gate '${step.id}' bị từ chối: ${decision.feedback || "Đã hết lượt thử lại."}`);
                     }
+                    if (run.pendingKeyframes && (workflow.steps.find(s => s.id === step.targetStepId)?.type === "media" ||
+                        step.id.toLowerCase().includes("keyframe"))) {
+                        await publishKeyframeRepair(runDir, pendingKeyframeDir(), run.pendingKeyframes.targets);
+                        run.pendingKeyframes = undefined;
+                    }
                     await logStep(st, `Đã duyệt Gate '${step.id}'.`);
                     st.outputSummary = "Người dùng đã duyệt.";
                 } else {
                     await logStep(st, `Chế độ Tự động: ${agent.name} đang kiểm duyệt độc lập...`);
-                    const conn = await resolveMuseConnection(storage, project, agent.id, "chat");
+                    const conn = admittedConnection ?? await resolveMuseConnection(storage, project, agent.id, "chat");
                     const targetStep = workflow.steps.find((s) => s.id === step.targetStepId);
                     const isKeyframeGate = targetStep?.type === "media" || step.id.toLowerCase().includes("keyframe");
 
-                    const production = path.join(runDir, "03_production");
                     const v52 = project.packId === "nam-drama-muse-v52" && run.postEngine === "ffmpeg" && !!targetStep?.scriptPath;
+                    const videoCandidate = v52 && !isKeyframeGate ? run.videoRepair : undefined;
+                    if (videoCandidate && !videoCandidate.ready) throw Error("Bản sửa video chưa hoàn tất. Tiếp tục bước dựng trước khi chấm lại.");
+                    const reviewDir = v52 && isKeyframeGate ? pendingKeyframeDir() :
+                        videoCandidate ? videoRepairDir(runDir,videoCandidate.stage) : runDir;
+                    const production = path.join(reviewDir, "03_production");
                     const qcDir = v52 ? path.join(production, "qc_inspect") : runDir;
                     const files = isKeyframeGate
-                        ? [path.join(v52 ? path.join(runDir, "02_keyframes") : runDir, "Check_KFs.jpg")]
-                        : ["QC_FINAL_ALL_CUTS_FULL.jpg", "QC_FINAL_ALL_CUTS_ZOOM.jpg", "QC_TRANSITION_PAIRS.jpg", "QC_SPEAKER_LIPSYNC_STRIP.jpg", "QC_ENDCARD_6FRAMES_STRIP.jpg"]
+                        ? [path.join(v52 ? path.join(reviewDir, "02_keyframes") : runDir, "Check_KFs.jpg")]
+                        : [existsSync(path.join(qcDir,"QC_CLIP_FRAMES.jpg")) ? "QC_CLIP_FRAMES.jpg" : "QC_FINAL_ALL_CUTS_FULL.jpg", "QC_FINAL_ALL_CUTS_ZOOM.jpg", "QC_TRANSITION_PAIRS.jpg", "QC_SPEAKER_LIPSYNC_STRIP.jpg", "QC_ENDCARD_6FRAMES_STRIP.jpg"]
                             .map(name => path.join(qcDir, name)).filter(file => existsSync(file));
                     if (!files.length || (v52 && !isKeyframeGate && files.length !== 5) || !existsSync(files[0])) throw new Error("Thiếu ảnh kiểm định QC.");
                     const images = await Promise.all(files.map(async file => ({
@@ -2641,8 +3403,15 @@ async function executeRunLoop(
                     const machineFail = !!audit && (audit.machine_failures?.length > 0 ||
                         (v52 && audit.machine_status !== "READY_FOR_VISUAL_SIGN_OFF"));
                     const gate = isKeyframeGate ? "gate1" : "gate2";
-                    const bpFile = v52 ? path.join(runDir, "01_blueprint", "episode_blueprint.json") : path.join(runDir, "blueprint.json");
+                    const bpFile = v52 ? path.join(reviewDir, "01_blueprint", "episode_blueprint.json") : path.join(runDir, "blueprint.json");
                     const blueprint = existsSync(bpFile) ? JSON.parse(await readFile(bpFile, "utf8")) : {};
+                    if (isKeyframeGate && v52 && existsSync(bpFile)) {
+                        const duration = fillEpisodeDuration(blueprint);
+                        if (duration !== undefined) {
+                            await saveJson(bpFile, blueprint);
+                            await logStep(st, "Đã bổ sung thời lượng từ các cảnh đã lưu: " + duration + " giây.");
+                        }
+                    }
                     const variety = isKeyframeGate && (v52 || (blueprint.hook_mode && existsSync(path.join(runDir, ".snapshot", "pack", "02_Cong_Cu_Va_Scripts", "variety_ledger_tool.py"))))
                         ? await checkGateVariety(pDir, runDir, resolvePythonBin(storage.directory), signal, bpFile)
                         : undefined;
@@ -2667,8 +3436,21 @@ async function executeRunLoop(
                     const instructions = await rolePrompt(agent, gate) + (variety
                         ? "\nDữ liệu JSON kèm ảnh chứa episode_blueprint.json (lược bỏ prompt dựng hình) và kết quả thực thi variety_ledger_tool.py check. Đối chiếu từng cảnh với action, seat_lock và prop_continuity. Nếu cần sửa ảnh, thêm trường redo_shots là mảng mã cảnh cần vẽ lại, không liệt kê cảnh đạt."
                         : "");
+                    const sceneIds: string[] | undefined = v52 ? blueprint.shots.map((shot: {id:string}) =>
+                        z.string().regex(/^[A-Za-z0-9_-]+$/).parse(shot.id)) : undefined;
+                    const reviewed = new Map(await Promise.all((isKeyframeGate ? sceneIds ?? [] : []).map(async id => {
+                        const file = path.join(reviewDir, "02_keyframes", "kf_" + id + ".jpg");
+                        return [id, createHash("sha256").update(await readFile(file)).digest("hex")] as const;
+                    })));
+                    const clipDigests = new Map(await Promise.all((!isKeyframeGate ? sceneIds ?? [] : []).map(async id => {
+                        const file = path.join(production,"clips_raw",id+"_muse_raw.mp4");
+                        return [id,await mediaDigest(file)] as const;
+                    })));
+                    const finalReviewFile = videoCandidate ? (await readdir(production)).filter(name=>/_final\.mp4$/i.test(name)) : [];
+                    if (videoCandidate && finalReviewFile.length !== 1) throw Error("Gate 2 cần đúng một video đã dựng để chấm.");
+                    const finalReviewHash = finalReviewFile.length ? await mediaDigest(path.join(production,finalReviewFile[0])) : undefined;
                     const report = await requestQcReport(async correction => {
-                        const resp = await httpRequestRaw(
+                        const resp = await requestSwarmChat(
                             "POST",
                             buildV1Url(conn.baseUrl, "/chat/completions"),
                             { "content-type": "application/json", Authorization: `Bearer ${conn.apiKey}` },
@@ -2679,38 +3461,121 @@ async function executeRunLoop(
                                 user: `swarm:${run.runId}:${step.id}:qc:${Date.now()}`,
                                 messages: [
                                     { role: "system", content: instructions +
-                                        '\nChỉ trả JSON {"score":0,"hard_fails":[],"notes":"nêu bằng chứng hình ảnh và cách sửa","verdict":"FAIL"}. Chấm từ 0 đến 100. verdict chỉ nhận "PASS" hoặc "FAIL". Không thêm lời dẫn hoặc Markdown.' + correction },
-                                    { role: "user", content: [{type:"text", text:qcContext}, ...images] },
+                                        '\nChỉ trả JSON {"score":0,"hard_fails":[],"notes":"nêu bằng chứng hình ảnh và cách sửa","verdict":"FAIL"}. Chấm từ 0 đến 100. verdict chỉ nhận "PASS" hoặc "FAIL". Không thêm lời dẫn hoặc Markdown.' + (sceneIds ? ' Thêm scenes: [{"id":"S01","score":95,"checks":[{"lock":"identity","status":"pass","evidence":"chi tiết quan sát"}],"findings":[{"category":"cast","severity":"blocking","evidence":"chi tiết thấy trong ảnh","repair":"yêu cầu sửa","preserve":"chi tiết phải giữ"}]}] cho từng cảnh; findings rỗng nếu đạt. Không coi người ngoài khung là lỗi. redo_shots chỉ chứa các cảnh có lỗi blocking.' : "") + (sceneIds && !isKeyframeGate ? ' Với Gate 2, phân định lỗi cần quay lại clip: category là identity/wardrobe/extra_person/distortion/motion/action/prop_state/camera/source_continuity, hoặc lỗi chỉ cần sửa dựng: transition/audio/timeline. Mỗi lỗi chỉ rõ mã cảnh và bằng chứng trong khung. Không đánh dấu cảnh chỉ vì xuất hiện trong cảnh chuyển.' : "") + (sceneIds ? lockPrompt : "") + correction },
+                                    { role: "user", content: [{type:"text", text:qcContext + (sceneIds ? lockPrompt + correction : "")}, ...images] },
                                 ],
                             }),
                             signal,
-                            120_000,
+                            660_000,conn.useMuseSse,
                         );
                         if (resp.status >= 400) throw new Error("QC API HTTP " + resp.status);
                         return resp.data.toString("utf8");
-                    }, message => logStep(st, message), signal);
-                    const verdict = !machineFail && report.score >= 95 && !report.hard_fails.length && report.verdict === "PASS" ? "PASS" : "FAIL";
+                    }, message => logStep(st, message), signal, sceneIds, !!sceneIds && !isKeyframeGate, !!sceneIds);
+                    const fixes = sceneIds ? planSceneQc(report, sceneIds) : undefined;
+                    const verdict = (!sceneIds || report.scenes!.every(scene=>provenLocks(scene.checks))) && !fixes?.size && !machineFail && report.score >= 95 && !report.hard_fails.length && report.verdict === "PASS" ? "PASS" : "FAIL";
                     const notes = [report.score + "/100", report.notes, ...report.hard_fails.map(f => JSON.stringify(f)),
                         ...(machineFail ? [JSON.stringify(audit.machine_failures || audit.machine_status)] : [])].join(" | ");
                     const reports = path.join(runDir, "04_qc_reports");
                     await mkdir(reports,{recursive:true});
+                    if (isKeyframeGate && sceneIds && report.scenes) {
+                        const sceneFile = path.join(reports, "scene_qc.json");
+                        const saved = await readFile(sceneFile, "utf8").then(raw => JSON.parse(raw)).catch(() => null);
+                        const scenes = await Promise.all(report.scenes.map(async scene => {
+                            const image = path.join(reviewDir, "02_keyframes", "kf_" + scene.id + ".jpg");
+                            const hash = createHash("sha256").update(await readFile(image)).digest("hex");
+                            if (hash !== reviewed.get(scene.id)) throw Error("Ảnh cảnh " + scene.id + " đã đổi trong lúc QC. Chấm lại.");
+                            const prior = saved?.scenes?.find((item:{id:string}) => item.id === scene.id);
+                            const imagePath = path.relative(runDir, image).split(path.sep).join("/");
+                            const changed = prior?.imagePath !== imagePath &&
+                                (run.pendingKeyframes?.regenerated?.includes(scene.id) || prior?.imageSha256 !== hash);
+                            const references = await readFile(image + ".references.json", "utf8").then(raw => JSON.parse(raw)).catch(() => null);
+                            const status = fixes?.has(scene.id) ? "needs_review" : "locked";
+                            const attempts = run.keyframeAttempts?.[scene.id] ?? prior?.attempts ?? 0;
+                            const immutablePriorPath = prior?.imagePath?.startsWith("versions/") ? prior.imagePath : undefined;
+                            const history = prior && changed ? [...(prior.history ?? []), {
+                                version: prior.version, imagePath: immutablePriorPath, score: prior.score, status: prior.status,
+                            }].slice(-10) : prior?.history;
+                            return {...scene, version: hash, imageSha256: hash, imagePath, status, attempts, history,
+                                references: references?.imageSha256 === hash ? references.references : undefined,
+                                localQc: references?.imageSha256 === hash ? references.localQc : undefined};
+                        }));
+                        await saveJson(sceneFile, {schemaVersion:1, scenes});
+                        const sceneRel = path.relative(pDir, sceneFile).split(path.sep).join("/");
+                        await addArtifact(st,{kind:"json",label:"scene_qc.json",path:sceneRel,url:fileUrl(projectId,sceneRel),mimeType:"application/json"});
+                    }
+                    if (!isKeyframeGate && sceneIds && report.scenes) {
+                        const approved = await readFile(path.join(reports,"scene_qc.json"),"utf8").then(raw=>JSON.parse(raw)).catch(()=>null);
+                        const clipTargets = new Set(targetClipRetakes(report.scenes));
+                        const videoFile = path.join(reports,"scene_video_qc.json");
+                        const priorVideo = await readFile(videoFile,"utf8").then(raw=>JSON.parse(raw)).catch(()=>null);
+                        const scenes = await Promise.all(report.scenes.map(async scene => {
+                            const source = "02_keyframes/kf_"+scene.id+".jpg";
+                            const sourceHash = await readFile(path.join(runDir,source))
+                                .then(bytes=>createHash("sha256").update(bytes).digest("hex")).catch(()=>"");
+                            const approval = approved?.scenes?.find((row:{id:string})=>row.id===scene.id);
+                            const verified = !!sourceHash && approval?.status === "locked" && approval.imageSha256 === sourceHash;
+                            const version = clipDigests.get(scene.id)!;
+                            const videoPath = path.relative(runDir,path.join(production,"clips_raw",scene.id+"_muse_raw.mp4")).split(path.sep).join("/");
+                            const previous = priorVideo?.scenes?.find((row:{id:string})=>row.id===scene.id);
+                            const history = previous?.videoPath?.startsWith("versions/") && previous.version !== version
+                                ? [...(previous.history ?? []),{version:previous.version,videoPath:previous.videoPath,score:previous.score,status:previous.status}].slice(-10)
+                                : previous?.history;
+                            return {...scene,version,videoPath,videoSha256:version,history,
+                                sourcePath:verified ? source : undefined,sourceSha256:verified ? sourceHash : undefined,
+                                status:fixes?.has(scene.id) ? "needs_review" : "locked",
+                                attempts:run.videoAttempts?.[scene.id] ?? 0,
+                                retryable:verified && clipTargets.has(scene.id)};
+                        }));
+                        await saveJson(videoFile,{schemaVersion:1,scenes});
+                        const videoRel = path.relative(pDir,videoFile).split(path.sep).join("/");
+                        await addArtifact(st,{kind:"json",label:"scene_video_qc.json",path:videoRel,url:fileUrl(projectId,videoRel),mimeType:"application/json"});
+                    }
                     const file = gate + "_score.json";
                     const rel = path.relative(pDir,path.join(reports,file)).replaceAll("\\","/");
                     await writeFile(path.join(reports,file), JSON.stringify({...report, verdict, machineFail, notes}, null, 2));
                     await addArtifact(st,{kind:"json",label:file,path:rel,url:fileUrl(projectId,rel),mimeType:"application/json"});
                     await logStep(st, verdict + " " + notes);
-                    if (!onlySingleStep && verdict === "FAIL" && step.retryStepId && st.retryCount < (step.maxRetries ?? 2)) {
+                    if (!manualRepair && !onlySingleStep && verdict === "FAIL" && step.retryStepId &&
+                        st.retryCount < (isKeyframeGate && v52 ? Math.min(3, step.maxRetries ?? 3) : step.maxRetries ?? 2)) {
                         const retryIdx = workflow.steps.findIndex((s) => s.id === step.retryStepId);
                         if (retryIdx >= 0) {
                             st.retryCount += 1;
                             if (v52 && isKeyframeGate) {
-                                repairShots = report.redo_shots ?? report.hard_fails.flatMap(item => {
-                                    const id = typeof item === "string" && item.match(/^\s*(S\d+)\s*[:–-]/i);
-                                    return id ? [id[1].toUpperCase()] : [];
-                                });
-                                if (!repairShots.length) throw Error("QC chưa chỉ rõ cảnh cần sửa. " + notes);
+                                const saved = JSON.parse(await readFile(path.join(reports, "scene_qc.json"), "utf8"));
+                                const limit = Math.min(3, step.maxRetries ?? 3);
+                                repairShots = [...(fixes?.keys() ?? [])].filter(id =>
+                                    (saved.scenes.find((scene:{id:string}) => scene.id === id)?.attempts ?? limit) < limit);
+                                repairGuidance = new Map(repairShots.map(id => [id, fixes!.get(id)!]));
+                                if (!repairShots.length) throw Error("QC chưa chỉ rõ cảnh có lỗi bắt buộc. " + notes);
                             }
-                            editOnlyRetry = v52 && !isKeyframeGate;
+                            const clipFailures = v52 && !isKeyframeGate ? targetClipRetakes(report.scenes ?? []) : [];
+                            const clipLimit = Math.min(3,step.maxRetries ?? 3);
+                            const clipTargets = clipFailures.filter(id=>(run.videoAttempts?.[id] ?? 0) < clipLimit);
+                            if (clipFailures.length && !clipTargets.length) throw Error("Các clip lỗi đã hết lượt quay tự động; giữ bản hiện tại để xem xét.");
+                            if (v52 && !isKeyframeGate) {
+                                const approvedGate = await readFile(path.join(reports,"gate1_score.json"),"utf8").then(raw=>JSON.parse(raw)).catch(()=>null);
+                                const approved = await readFile(path.join(reports,"scene_qc.json"),"utf8").then(raw=>JSON.parse(raw)).catch(()=>null);
+                                if (approvedGate?.verdict !== "PASS" || approvedGate.score < 95 || approvedGate.machineFail ||
+                                    !Array.isArray(approvedGate.hard_fails) || approvedGate.hard_fails.length || !Array.isArray(approved?.scenes)) {
+                                    throw Error("Không quay lại khi Gate 1 chưa xác nhận đủ ảnh nguồn.");
+                                }
+                                for (const id of sceneIds!) {
+                                    const source = path.join(runDir,"02_keyframes","kf_"+id+".jpg");
+                                    const record = approved.scenes.find((item:{id:string})=>item.id===id);
+                                    const hash = createHash("sha256").update(await readFile(source)).digest("hex");
+                                    if (record?.status !== "locked" || record.imageSha256 !== hash) throw Error("Ảnh nguồn chưa khóa: "+id);
+                                }
+                                const stage = await stageVideoRepair(runDir,reviewDir,clipTargets,sceneIds!);
+                                run.videoRepair = {stage,step:step.retryStepId!,targets:clipTargets,ready:false,feedback:notes,
+                                    notesByScene:Object.fromEntries(clipTargets.map(id=>[id,(fixes?.get(id)??"").slice(0,4000)]))};
+                                const counts = run.videoAttempts ??= {};
+                                for (const id of clipTargets) counts[id] = (counts[id] ?? 0) + 1;
+                                await saveRunState(pDir,run);
+                                await logStep(st,clipTargets.length ?
+                                    "Chỉ quay lại các clip Gate 2 không đạt: " + clipTargets.join(", ") :
+                                    "Chỉ sửa dựng trong bản thử Gate 2; giữ nguyên các clip đã quay.");
+                            }
+                            editOnlyRetry = v52 && !isKeyframeGate && !clipTargets.length;
                             feedbackByStep.set(step.retryStepId, notes);
                             await logStep(st, `Auto-QC FAIL (${notes}) -> tự động chạy lại '${step.retryStepId}' (lần ${st.retryCount}).`);
                             st.status = "pending";
@@ -2722,7 +3587,67 @@ async function executeRunLoop(
                         st.gateDecision = {decision:"reject",feedback:notes,decidedAt:new Date().toISOString()};
                         throw new Error("QC chưa đạt: " + notes);
                     }
-                    st.gateDecision = { decision: "approve", feedback: notes, decidedAt: new Date().toISOString() };
+                    let approvedChoice: StoredChain | undefined;
+                    let bestIndex: string | undefined;
+                    let retainedIncumbent = false;
+                    if (sceneIds) {
+                        const input=await rankChainInputs(runDir,reviewDir,blueprint,sceneIds,gate);
+                        if (input) {
+                            const media=Object.fromEntries(isKeyframeGate?reviewed:clipDigests);
+                            const final=(!isKeyframeGate ? (await readdir(production)).filter(name=>/_final\.mp4$/i.test(name)) : []);
+                            if(final.length===1) media.final=await mediaDigest(path.join(production,final[0]));
+                            const folder=path.relative(runDir,reviewDir).split(path.sep).join("/");
+                            const archive=path.join(reports,"approved-versions",gate);
+                            await mkdir(archive,{recursive:true});
+                            bestIndex=path.join(archive,"selected.json");
+                            const incumbent=await verifiedIncumbent(runDir,gate,
+                                await readFile(bestIndex,"utf8").then(raw=>JSON.parse(raw)).catch(()=>undefined),sceneIds);
+                            const assessmentPath=path.join(reports,isKeyframeGate?"scene_qc.json":"scene_video_qc.json");
+                            const candidate:StoredChain={input,media,folder,version:provenanceDigest(media),
+                                proof:{...report,verdict,machineFail},
+                                scoreRecord:{...report,verdict,machineFail,notes},
+                                assessment:await readFile(assessmentPath,"utf8").then(raw=>JSON.parse(raw)).catch(()=>undefined)};
+                            const decision=bestCompatibleChain(candidate,incumbent,sceneIds);
+                            if(decision==="ineligible") throw Error("Bản thử chưa có bằng chứng khóa bắt buộc hợp lệ.");
+                            const versionFile=path.join(archive,provenanceDigest([candidate.version,candidate.input,candidate.proof])+".json");
+                            await saveJson(versionFile,candidate);
+                            if(decision==="incumbent" && incumbent) {
+                                retainedIncumbent=true;
+                                approvedChoice=incumbent;
+                                if(candidate.assessment) {
+                                    const result=path.join(reports,isKeyframeGate?"scene_qc_candidate.json":"scene_video_qc_candidate.json");
+                                    await saveJson(result,{...(candidate.assessment as object),publication:"retained_incumbent",
+                                        candidateScore:report.score,selectedScore:incumbent.proof.score});
+                                    const rel=path.relative(pDir,result).split(path.sep).join("/");
+                                    await addArtifact(st,{kind:"json",label:path.basename(result),path:rel,url:fileUrl(projectId,rel),mimeType:"application/json"});
+                                }
+                                await saveJson(path.join(reports,gate+"_score.json"),incumbent.scoreRecord);
+                                if(incumbent.assessment) await saveJson(assessmentPath,incumbent.assessment);
+                                await logStep(st,"Bản thử đạt "+report.score+"/100 nhưng không thay bản đang khóa "+
+                                    incumbent.proof.score+"/100 trên cùng đầu vào.");
+                            } else approvedChoice=candidate;
+                        } else await logStep(st,"Không xếp hạng chéo phiên bản: chưa đủ mã băm tham chiếu của mọi cảnh.");
+                    }
+                    if (isKeyframeGate && v52 && run.pendingKeyframes) {
+                        if(!retainedIncumbent) await publishKeyframeRepair(runDir, pendingKeyframeDir(), run.pendingKeyframes.targets, reviewed);
+                        run.pendingKeyframes = undefined;
+                    }
+                    if (videoCandidate && !retainedIncumbent) {
+                        for (const [id, digest] of clipDigests) {
+                            const current = await mediaDigest(path.join(production,"clips_raw",id+"_muse_raw.mp4"));
+                            if (current !== digest) {
+                                throw Error("Clip " + id + " đã đổi trong lúc QC. Chấm lại trước khi xuất.");
+                            }
+                        }
+                        const final = await publishVideoRepair(runDir, videoCandidate.stage, finalReviewHash);
+                        run.finalVideo = path.relative(pDir,path.join(runDir,final)).split(path.sep).join("/");
+                        run.videoRepair = undefined;
+                    }
+                    if (videoCandidate && retainedIncumbent) run.videoRepair = undefined;
+                    if (approvedChoice && bestIndex && !retainedIncumbent) await saveJson(bestIndex,approvedChoice);
+                    st.gateDecision = { decision: "approve", feedback: retainedIncumbent
+                        ? "Giữ bản đang khóa "+approvedChoice?.proof.score+"/100. Bản thử "+report.score+"/100 không được chọn."
+                        : notes, decidedAt: new Date().toISOString() };
                     st.outputSummary = `${verdict}: ${notes}`;
                 }
             }
@@ -2734,8 +3659,26 @@ async function executeRunLoop(
             await saveRunState(pDir, run);
             emitRunEvent(projectId, run.runId, { type: "step_done", stepId: step.id, run });
 
-            if (onlySingleStep && idx + 1 < run.steps.length && (step.type === "gate" || step.type === "media" || workflow.steps[idx + 1]?.type === "gate")) {
+            if (manualRepair) {
+                if (step.id === manualRepair.gateStep) {
+                    run.manualSceneRepair = undefined;
+                    run.status = "paused";
+                    run.currentStepId = run.steps[idx + 1]?.stepId ?? null;
+                    run.finishedAt = undefined;
+                    await saveRunState(pDir,run);
+                    emitRunEvent(projectId,run.runId,{type:"snapshot",run});
+                    return;
+                }
+                if (step.id !== manualRepair.mediaStep || workflow.steps[idx+1]?.id !== manualRepair.gateStep) {
+                    throw Error("Bước sửa riêng không khớp với Gate tương ứng.");
+                }
+                idx += 1;
+                continue;
+            }
+            if (onlySingleStep && idx + 1 < run.steps.length && (run.steps[idx + 1].status === "pending" ||
+                step.type === "gate" || step.type === "media" || workflow.steps[idx + 1]?.type === "gate")) {
                 run.status = "paused";
+                run.finishedAt = undefined;
                 run.currentStepId = run.steps[idx + 1].stepId;
                 await saveRunState(pDir, run);
                 emitRunEvent(projectId, run.runId, { type: "snapshot", run });
@@ -2754,7 +3697,9 @@ async function executeRunLoop(
     } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         const cancelled = signal.aborted;
-        run.status = cancelled ? "cancelled" : "failed";
+        if(cancelled) delete run.routerWait;
+        const waiting = !cancelled && Boolean(run.routerWait);
+        run.status = cancelled ? "cancelled" : waiting ? "paused" : "failed";
         run.error = msg;
         run.finishedAt = new Date().toISOString();
         const curStep = run.steps.find((s) => s.stepId === run.currentStepId);
@@ -2838,7 +3783,12 @@ async function admitRun(storage: FsStorage, projectId: string, rawInput: unknown
 
     const pDir = projectDir(storage, projectId);
     const episode=body.episodeNumber??Number(body.title.match(/(?:tập|ep(?:isode)?)\s*(\d+)/iu)?.[1]||1);
-    if(detail.packId==="nam-drama-muse-v52")run.referenceEpisode=episode;
+    if(detail.packId==="nam-drama-muse-v52") {
+        run.referenceEpisode=episode;
+        if (run.mode==="auto" && run.postEngine==="ffmpeg" && Object.hasOwn(rawInput as object,"sceneCount")) {
+            run.expectedSceneCount=run.sceneCount;
+        }
+    }
     const locations=(await readBook(pDir)).locations.filter(l=>l.from<=episode && l.until>=episode);
     const runFolder=path.join(pDir,"runs",runId);
     if(locations.length){
@@ -2878,10 +3828,174 @@ export async function getSwarmRun(storage: FsStorage, projectId: string, runId: 
     return run;
 }
 
+export async function verifiedImageNeighbors(runDir:string,ids:string[],target:string) {
+    if(!ids.includes(target)) return false;
+    for(const id of ids) {
+        if(id===target) continue;
+        const file=path.join(runDir,"02_keyframes","kf_"+id+".jpg");
+        const proof=await readFile(file+".references.json","utf8").then(raw=>JSON.parse(raw)).catch(()=>undefined);
+        if(proof?.status!=="attached" || proof.scene!==id || proof.localQc?.status!=="passed" ||
+            !/^[a-f0-9]{64}$/.test(proof.imageSha256??"") || await mediaDigest(file).catch(()=>"")!==proof.imageSha256) return false;
+    }
+    return true;
+}
+
+function operatorMediaDirectory(runDir:string,run:SwarmRunState,kind:SceneMedia) {
+    if(kind==="image") {
+        const stage=run.keyframeWork?.stage??run.pendingKeyframes?.stage;
+        return stage && /^gate1-[a-f0-9-]+$/i.test(stage)?path.join(runDir,"versions",stage,"revised"):runDir;
+    }
+    const stage=run.videoRepair?.stage;
+    return stage?videoRepairDir(runDir,stage):runDir;
+}
+function operatorProofPath(runDir:string,id:string,kind:SceneMedia) {
+    return path.join(runDir,"04_qc_reports","operator-proof",id+"-"+kind+".json");
+}
+async function readOperatorProof(runDir:string,id:string,kind:SceneMedia) {
+    const checked=operatorProofSchema.safeParse(await readFile(operatorProofPath(runDir,id,kind),"utf8")
+        .then(raw=>JSON.parse(raw)).catch(()=>undefined));
+    return checked.success?checked.data:undefined;
+}
+function publicOperatorProof(proof:NonNullable<Awaited<ReturnType<typeof readOperatorProof>>>) {
+    return {status:proof.status,category:proof.category,checkedAt:new Date(proof.observedAt).toISOString(),artifactCount:proof.artifacts?.length};
+}
+
+export async function readSceneRecoveries(runDir:string,run:Pick<SwarmRunState,"sceneRecovery"|"keyframeWork"|"pendingKeyframes"|"videoRepair">,ids:string[]) {
+    const known=new Set(ids);
+    const rows=new Map((run.sceneRecovery??[]).filter(row=>known.has(row.scene)).map(row=>[row.stage+":"+row.scene,row]));
+    const imageStage=run.keyframeWork?.stage??run.pendingKeyframes?.stage;
+    const imageRoot=imageStage && /^gate1-[a-f0-9-]+$/i.test(imageStage)?path.join(runDir,"versions",imageStage,"revised"):runDir;
+    const videoStage=run.videoRepair?.stage;
+    const videoRoot=videoStage && /^gate2-[a-f0-9-]+$/i.test(videoStage)?videoRepairDir(runDir,videoStage):runDir;
+    const sources=[{stage:1 as const,file:path.join(imageRoot,"02_keyframes","stage1_media_state.json")},
+        {stage:2 as const,file:path.join(videoRoot,"03_production","stage2_media_state.json")}];
+    for(const {stage,file} of sources) {
+        const report=await readFile(file,"utf8").then(raw=>JSON.parse(raw)).catch(()=>undefined);
+        if(report?.stage!==stage || !report.scenes || typeof report.scenes!=="object" || Array.isArray(report.scenes)) continue;
+        for(const scene of ids) {
+            const row=report.scenes[scene];
+            if(!row || typeof row!=="object") continue;
+            if(row.status==="ready"){
+                const media=stage===1?path.join(imageRoot,"02_keyframes","kf_"+scene+".jpg"):
+                    path.join(videoRoot,"03_production","clips_raw",scene+"_muse_raw.mp4");
+                const proof=await readFile(media+(stage===1?".references.json":".scene.json"),"utf8")
+                    .then(raw=>JSON.parse(raw)).catch(()=>undefined);
+                const expected=stage===1 && proof?.status==="attached" && proof.scene===scene && proof.localQc?.status==="passed"
+                    ? proof.imageSha256:stage===2 && proof?.status==="artifact_ready"?proof.sha256:undefined;
+                const pending=rows.get(stage+":"+scene);
+                if(pending?.lineage && typeof expected==="string" && /^[a-f0-9]{64}$/.test(expected) &&
+                    await mediaDigest(media).catch(()=>"")===expected) {
+                    const scopeRoot=stage===1?imageRoot:videoRoot;
+                    const bp=await readFile(path.join(scopeRoot,"01_blueprint","episode_blueprint.json"),"utf8")
+                        .then(raw=>JSON.parse(raw)).catch(()=>undefined);
+                    const exact=await readScopedReceipt(scopeRoot,stage===1?"image":"video",bp?.episode_id??"",scene);
+                    const proven=stage===1? proof?.lineage===pending.lineage : exact?.lineage===pending.lineage;
+                    if(proven && (!exact || exact.value.status==="artifact_ready")) rows.delete(stage+":"+scene);
+                }
+                continue;
+            }
+            if(row.status!=="paused_unknown" || row.acceptance!=="unknown") continue;
+            const normalized=row.category==="service"?"provider":row.category;
+            const category=(["account","network","provider","content"] as const).find(category=>category===normalized)??"unknown";
+            rows.set(stage+":"+scene,{stage,scene,status:"paused_unknown",acceptance:"unknown",category});
+        }
+    }
+    for (const {stage} of sources) for(const scene of ids) {
+        const media=stage===1?path.join(imageRoot,"02_keyframes","kf_"+scene+".jpg.raw.jpg.request.json"):
+            path.join(videoRoot,"03_production","clips_raw",scene+"_muse_raw.mp4.scene.json");
+        const intent=await readFile(media,"utf8").then(raw=>JSON.parse(raw)).catch(error=>
+            (error as NodeJS.ErrnoException).code==="ENOENT"?null:{status:"corrupt"});
+        if(intent && intent.status!=="artifact_ready" && !rows.has(stage+":"+scene)) {
+            rows.set(stage+":"+scene,{stage,scene,status:"paused_unknown",acceptance:"unknown",category:"unknown"});
+        }
+    }
+    return [...rows.values()];
+}
+
+function finishedFailedSceneCandidate(run:SwarmRunState) {
+    return run.status==="failed" && !!run.manualSceneRepair && run.currentStepId===run.manualSceneRepair.gateStep &&
+        !run.keyframeWork && (!run.videoRepair || run.videoRepair.ready);
+}
+
 export async function inspectScenes(storage:FsStorage,projectId:string,runId:string){
     const run=await getSwarmRun(storage,projectId,runId);
     const dir=path.join(projectDir(storage,projectId),"runs",runId);
-    return {revision:run.revision??0,scenes:await listScenes(dir)};
+    const scenes=await listScenes(dir);
+    const key=makeRunKey(projectId,runId);
+    const project=await getSwarmProjectDetail(storage,projectId);
+    const frozen=path.join(dir,".snapshot","workflow.json");
+    const wf=existsSync(frozen)?workflowSchema.parse(JSON.parse(await readFile(frozen,"utf8"))):project.workflow;
+    const baseReason=project.packId!=="nam-drama-muse-v52" || run.mode!=="auto" || run.postEngine!=="ffmpeg"
+        ? "Chỉ hỗ trợ Muse V52 tự động dùng FFmpeg."
+        : activeRuns.has(key) || restarting.has(key) || !["completed","failed","paused"].includes(run.status)
+            ? "Lượt chạy chưa rảnh."
+            : (run.manualSceneRepair || run.pendingKeyframes || run.keyframeWork || run.videoRepair) && !finishedFailedSceneCandidate(run)
+                ? "Đang có bản thử cần tiếp tục hoặc duyệt." : undefined;
+    const stepReason=(id:string)=>{
+        const i=wf.steps.findIndex(step=>step.id===id);
+        if(i<0 || !wf.steps[i].scriptPath || wf.steps[i+1]?.type!=="gate" || wf.steps[i+1].targetStepId!==id ||
+            !run.steps.slice(0,i).every(step=>step.status==="completed")) return "Đầu vào hoặc Gate tương ứng chưa sẵn sàng.";
+        return undefined;
+    };
+    let imageReason=baseReason??stepReason("step_keyframes");
+    if(!imageReason && (!existsSync(path.join(dir,"02_keyframes","Check_KFs.jpg")) ||
+        scenes.some(scene=>!existsSync(path.join(dir,"02_keyframes","kf_"+scene.id+".jpg"))))) {
+        imageReason="Cần đủ bộ ảnh để giữ nguyên các cảnh không được chọn.";
+    }
+    let videoReason=baseReason??stepReason("step_produce");
+    if(!videoReason) {
+        try {
+            const gate=JSON.parse(await readFile(path.join(dir,"04_qc_reports","gate1_score.json"),"utf8"));
+            const report=JSON.parse(await readFile(path.join(dir,"04_qc_reports","scene_qc.json"),"utf8"));
+            if(gate.verdict!=="PASS" || gate.score<95 || gate.machineFail || !Array.isArray(gate.hard_fails) || gate.hard_fails.length)
+                throw Error();
+            for(const scene of scenes) {
+                const record=report.scenes.find((row:{id:string})=>row.id===scene.id);
+                const image=await mediaDigest(path.join(dir,"02_keyframes","kf_"+scene.id+".jpg"));
+                if(record?.status!=="locked" || record.imageSha256!==image) throw Error();
+            }
+        } catch {videoReason="Cần đủ ảnh đầu vào đã khóa theo Gate 1.";}
+    }
+    const recoveryRows=await readSceneRecoveries(dir,run,scenes.map(scene=>scene.id));
+    const option=(reason?:string)=>reason?{allowed:false,reason}:{allowed:true};
+    const blueprint=await readFile(path.join(dir,"01_blueprint","episode_blueprint.json"),"utf8")
+        .then(raw=>JSON.parse(raw)).catch(()=>undefined);
+    const output=await Promise.all(scenes.map(async scene=>{
+        const recovery=Object.fromEntries(recoveryRows.filter(row=>row.scene===scene.id)
+            .map(row=>[row.stage===1?"image":"video",{phase:"paused_unknown",acceptance:"unknown",category:row.category}]));
+        const recoveryActions:Partial<Record<SceneMedia,unknown>>={};
+        const skipped:Partial<Record<SceneMedia,unknown>>={};
+        if(project.packId==="nam-drama-muse-v52" && blueprint?.episode_id) for(const kind of ["image","video"] as const) {
+            const skip=run.sceneSkips?.find(row=>row.scene===scene.id && row.media===kind);
+            if(skip) skipped[kind]={reason:skip.reason,decidedAt:skip.decidedAt};
+            const reference=await readScopedReceipt(operatorMediaDirectory(dir,run,kind),kind,blueprint.episode_id,scene.id);
+            const proof=await readOperatorProof(dir,scene.id,kind);
+            const trusted=proof && reference?.lineage===proof.lineage && Date.now()-proof.observedAt<=5*60_000?proof:undefined;
+            const busy=activeRuns.has(key)||restarting.has(key)||!["completed","failed","paused","interrupted"].includes(run.status);
+            const reason=busy?"Lượt chạy chưa rảnh.":undefined;
+            const incompleteVideo=kind==="video" && scenes.some(other=>other.id!==scene.id && !other.bytes);
+            const absentImage=kind==="image" && trusted?.status==="confirmed_not_created" &&
+                !existsSync(path.join(dir,"02_keyframes","kf_"+scene.id+".jpg")) &&
+                await verifiedImageNeighbors(dir,scenes.map(row=>row.id),scene.id);
+            recoveryActions[kind]={
+                reconcile:option(reason??(reference?undefined:"Không có biên nhận gốc đủ bằng chứng để đối soát.")),
+                regenerate:option(reason??(trusted && run.sceneRegenerationClaims?.some(claim=>claim.lineage===trusted.lineage)
+                    ?"Bằng chứng gốc đã dùng cho một lần tạo lại.":!trusted?.canRegenerate?"Chưa có bằng chứng xác nhận không tạo hoặc đã thất bại.":undefined)
+                    ??(kind==="image"?(absentImage?baseReason??stepReason("step_keyframes"):imageReason):videoReason??
+                        (incompleteVideo?"Cần giữ các clip còn lại đã có.":undefined))),
+                skip:option(reason??(skip?"Cảnh này đã được đánh dấu bỏ qua.":undefined)),
+                ...(trusted?{observation:publicOperatorProof(trusted)}:{}),
+            };
+        }
+        return {...scene,...(Object.keys(recovery).length?{recovery}:{}),
+            ...(Object.keys(recoveryActions).length?{recoveryActions}:{}),
+            ...(Object.keys(skipped).length?{skipped}:{}),actions:{
+            repair_image:option(imageReason??(skipped.image?"Ảnh này đã bỏ qua.":recovery.image?"Chưa xác minh yêu cầu ảnh gốc. Không gửi lại.":undefined)),
+            repair_video:option(videoReason??(skipped.video?"Clip này đã bỏ qua.":recovery.video?"Chưa xác minh yêu cầu video gốc. Không gửi lại.":
+                scenes.some(other=>!other.bytes)?"Cần đủ clip gốc.":scene.status==="remote_submitted"?"Clip đang chờ Router.":undefined)),
+        }};
+    }));
+    return {revision:run.revision??0,scenes:output};
 }
 
 export async function reviseScene(storage:FsStorage,projectId:string,runId:string,input:unknown){
@@ -2893,12 +4007,202 @@ export async function reviseScene(storage:FsStorage,projectId:string,runId:strin
         const project=await getSwarmProjectDetail(storage,projectId);
         await requireWorkflowRight(project.workflow,storage.directory);
         const run=await getSwarmRun(storage,projectId,runId);
+        const operatorAction=["reconcile","regenerate","skip"].includes(change.action);
+        const operatorDir=path.join(project.projectDir,"runs",runId,"04_qc_reports","operator-commands");
+        const commandFile=path.join(operatorDir,change.commandId+".json");
+        if(operatorAction) {
+            const receipt=await readFile(commandFile,"utf8").then(raw=>JSON.parse(raw)).catch(()=>undefined);
+            if(receipt) {
+                if(receipt.action!==change.action || receipt.scene!==change.scene || receipt.media!==change.media)
+                    throw Error("CONTROL_CONFLICT");
+                return {ok:true,runId,...(receipt.outcome?{outcome:receipt.outcome}:{})};
+            }
+        }
         if(run.sceneCommands?.includes(change.commandId))return {ok:true,runId};
         if((run.revision??0)!==change.revision)throw new Error("STALE_REVISION");
-        if(project.packId!=="nam-drama-muse-v52" || run.postEngine!=="ffmpeg" || !["completed","failed","paused"].includes(run.status))throw new Error("RUN_NOT_EDITABLE");
+        if(project.packId!=="nam-drama-muse-v52" || run.postEngine!=="ffmpeg" ||
+            !["completed","failed","paused",...(operatorAction?["interrupted"]:[])].includes(run.status)) throw new Error("RUN_NOT_EDITABLE");
+        const operatorIdentity=operatorAction?{action:change.action,scene:change.scene,media:change.media}:undefined;
+        let authorizedRegeneration=false;
+        let regenerationLineage:string|undefined;
+        let confirmedAbsent=false;
+        if(operatorIdentity) {
+            const kind=change.media!;
+            const dir=path.join(project.projectDir,"runs",runId);
+            const blueprint=JSON.parse(await readFile(path.join(dir,"01_blueprint","episode_blueprint.json"),"utf8"));
+            if (!Array.isArray(blueprint.shots) || !blueprint.shots.some((shot:{id:string})=>shot.id===change.scene))
+                throw Error("SCENE_NOT_FOUND");
+            if(change.action==="skip") {
+                const item={scene:change.scene,media:kind,reason:change.reason!,decidedAt:new Date().toISOString()};
+                run.sceneSkips=[...(run.sceneSkips??[]).filter(row=>row.scene!==change.scene||row.media!==kind),item];
+                run.sceneCommands=[...(run.sceneCommands??[]),change.commandId];
+                if(run.status==="completed") {
+                    run.status="paused";
+                    run.finishedAt=undefined;
+                    run.currentStepId=run.steps.find(step=>step.stepId===(kind==="image"?"gate_keyframes":"gate_video_qc"))?.stepId??null;
+                }
+                await saveRunState(project.projectDir,run);
+                await mkdir(operatorDir,{recursive:true});
+                await saveJson(commandFile,{...operatorIdentity,outcome:"skipped"});
+                return {ok:true,runId,outcome:"skipped"};
+            }
+            const reference=await readScopedReceipt(operatorMediaDirectory(dir,run,kind),kind,blueprint.episode_id,change.scene);
+            if(!reference) throw Error("Không có mã, kênh và đích gửi gốc đã xác minh. Không gửi lại hoặc đoán theo mô tả.");
+            const frozen=path.join(dir,".snapshot","workflow.json");
+            const wf=existsSync(frozen)?workflowSchema.parse(JSON.parse(await readFile(frozen,"utf8"))):project.workflow;
+            const step=wf.steps.find(item=>item.id===(kind==="image"?"step_keyframes":"step_produce"));
+            if(!step) throw Error("Không tìm thấy kênh đã gửi tác vụ.");
+            const conn=await resolveMuseConnection(storage,project,step.agentId,kind);
+            const base=buildV1Url(conn.baseUrl,"");
+            const origin=new URL(base);
+            if(!["http:","https:"].includes(origin.protocol) || origin.username || origin.password || origin.search || origin.hash ||
+                !verifyReceiptConnection(reference,base,conn.apiKey)) throw Error("Kênh gốc đã thay đổi. Không tự kiểm tra ở kênh khác.");
+            if(change.action==="reconcile") {
+                const endpoint=base+(kind==="image"?"/images/generations/by-key/current":"/videos/by-key/current");
+                const proof=await reconcileScopedReceipt(kind,reference,async()=>{
+                    const reply=await httpRequestRaw("GET",endpoint,{Authorization:"Bearer "+conn.apiKey,"Idempotency-Key":reference.key},
+                        undefined,AbortSignal.timeout(20_000),15_000);
+            let body:unknown;try{body=JSON.parse(reply.data.toString("utf8"));}catch{}
+                    return {status:reply.status,body};
+                },origin.origin,urls=>quarantineRecoveredMedia({runDir:dir,kind,receipt:reference,urls,origin:origin.origin,
+                    apiKey:conn.apiKey,validate:async (artifact,media)=>{
+                        if(media==="image") {
+                            await execProcess(resolvePythonBin(storage.directory),["-X","utf8","-c",
+                                "from PIL import Image; import sys; im=Image.open(sys.argv[1]); im.verify()",artifact],
+                                path.dirname(artifact),AbortSignal.timeout(15_000));
+                        } else {
+                            const ffmpeg=resolveFfmpegPath(storage.directory);
+                            const probe=await execProcess(resolveFfprobeBin(ffmpeg),["-v","error","-show_entries",
+                                "format=duration:stream=codec_type,width,height","-of","json",artifact],
+                                path.dirname(artifact),AbortSignal.timeout(15_000));
+                            const media=JSON.parse(probe.stdout);
+                            if(!media.streams?.some((stream:{codec_type:string;width:number;height:number})=>
+                                stream.codec_type==="video"&&stream.width>0&&stream.height>0) ||
+                                !Number.isFinite(Number(media.format?.duration)) || Number(media.format.duration)<=0)
+                                throw Error("Recovered clip fails decoder preflight");
+                            await execProcess(ffmpeg,["-v","error","-i",artifact,"-frames:v","1","-f","null","-"],
+                                path.dirname(artifact),AbortSignal.timeout(15_000));
+                        }
+                    }}));
+                const proofFile=operatorProofPath(dir,change.scene,kind);
+                await mkdir(path.dirname(proofFile),{recursive:true});
+                await saveJson(proofFile,proof);
+                await mkdir(operatorDir,{recursive:true});
+                const outcome=publicOperatorProof(proof);
+                await saveJson(commandFile,{...operatorIdentity,outcome});
+                return {ok:true,runId,outcome};
+            }
+            const proof=await readOperatorProof(dir,change.scene,kind);
+            if(run.sceneRegenerationClaims?.some(claim=>claim.lineage===reference.lineage))
+                throw Error("Đã dùng bằng chứng của lần gửi gốc cho một yêu cầu tạo lại. Cần đối soát lần mới.");
+            if(!proof?.canRegenerate || proof.lineage!==reference.lineage || Date.now()-proof.observedAt>5*60_000) {
+                throw Error("Chưa có bằng chứng mới xác nhận tác vụ không tạo hoặc đã thất bại an toàn; không gửi lại.");
+            }
+            // Recheck the same key immediately before a separately confirmed new attempt.
+            const endpoint=base+(kind==="image"?"/images/generations/by-key/current":"/videos/by-key/current");
+            const current=await reconcileScopedReceipt(kind,reference,async()=>{
+                const reply=await httpRequestRaw("GET",endpoint,{Authorization:"Bearer "+conn.apiKey,"Idempotency-Key":reference.key},
+                    undefined,AbortSignal.timeout(20_000),15_000);
+        let body:unknown;try{body=JSON.parse(reply.data.toString("utf8"));}catch{}
+                    return {status:reply.status,body};
+            },origin.origin);
+            await saveJson(operatorProofPath(dir,change.scene,kind),current);
+            if(!current.canRegenerate) throw Error("Router chưa còn xác nhận đủ bằng chứng để tạo lại. Không gửi tác vụ mới.");
+            authorizedRegeneration=true;
+            regenerationLineage=reference.lineage;
+            confirmedAbsent=current.status==="confirmed_not_created";
+            change.action=kind==="image"?"repair_image":"repair_video";
+            change.feedback=change.feedback??change.reason;
+        }
+        if (change.action==="repair_image" || change.action==="repair_video") {
+            const dir=path.join(project.projectDir,"runs",runId);
+            if (finishedFailedSceneCandidate(run)) {
+                // Historical candidate remains on disk; this explicit command starts a clean,
+                // separately charged attempt from the still-live approved media.
+                run.manualSceneRepair=undefined;
+                run.pendingKeyframes=undefined;
+                run.videoRepair=undefined;
+            }
+            if (run.mode!=="auto" || run.manualSceneRepair || run.pendingKeyframes || run.keyframeWork || run.videoRepair) {
+                throw Error("Đang có bản thử cần duyệt hoặc chưa hoàn tất. Tiếp tục bản đó trước khi tạo bản mới.");
+            }
+            const frozen=path.join(dir,".snapshot","workflow.json");
+            const wf=existsSync(frozen)?workflowSchema.parse(JSON.parse(await readFile(frozen,"utf8"))):project.workflow;
+            const kind=change.action==="repair_image"?"image":"video";
+            const mediaIdx=wf.steps.findIndex(st=>st.id===(kind==="image"?"step_keyframes":"step_produce"));
+            const media=wf.steps[mediaIdx], gate=wf.steps[mediaIdx+1];
+            if (mediaIdx<0 || gate?.type!=="gate" || gate.targetStepId!==media.id || !media.scriptPath ||
+                !run.steps.slice(0,mediaIdx).every(st=>st.status==="completed")) throw Error("Bước sửa riêng chưa có đủ đầu vào đã duyệt.");
+            const bp=JSON.parse(await readFile(path.join(dir,"01_blueprint","episode_blueprint.json"),"utf8"));
+            const ids:string[]=z.array(z.string().regex(/^[A-Za-z0-9_-]+$/)).parse(bp.shots.map((shot:{id:string})=>shot.id));
+            if (!ids.includes(change.scene)) throw Error("SCENE_NOT_FOUND");
+            if(!authorizedRegeneration && run.sceneSkips?.some(item=>item.scene===change.scene&&item.media===kind))
+                throw Error("Cảnh này đã bỏ qua. Không chạy lại bằng lối sửa cũ.");
+
+            if (!authorizedRegeneration && (await readSceneRecoveries(dir,run,ids)).some(row=>row.scene===change.scene && row.stage===(kind==="image"?1:2))) {
+                throw Error("Chưa xác minh được kết quả yêu cầu gốc. Kiểm tra lại thay vì gửi mới.");
+            }
+            const confirmedMissingImage=kind==="image" && authorizedRegeneration && confirmedAbsent &&
+                !existsSync(path.join(dir,"02_keyframes","kf_"+change.scene+".jpg")) &&
+                await verifiedImageNeighbors(dir,ids,change.scene);
+            if (kind==="image" && !confirmedMissingImage && (!existsSync(path.join(dir,"02_keyframes","Check_KFs.jpg")) ||
+                ids.some(id=>!existsSync(path.join(dir,"02_keyframes","kf_"+id+".jpg"))))) {
+                throw Error("Cần đủ bộ ảnh đã xác minh để giữ nguyên các cảnh không được chọn.");
+            }
+            if (kind==="video") {
+                const reports=path.join(dir,"04_qc_reports");
+                const gateOne=JSON.parse(await readFile(path.join(reports,"gate1_score.json"),"utf8"));
+                const records=JSON.parse(await readFile(path.join(reports,"scene_qc.json"),"utf8"));
+                if (gateOne.verdict!=="PASS" || gateOne.score<95 || gateOne.machineFail ||
+                    !Array.isArray(gateOne.hard_fails) || gateOne.hard_fails.length) throw Error("Gate 1 chưa đạt.");
+                for(const id of ids) {
+                    const record=records.scenes.find((row:{id:string})=>row.id===id);
+                    const hash=await mediaDigest(path.join(dir,"02_keyframes","kf_"+id+".jpg"));
+                    if(record?.status!=="locked" || record.imageSha256!==hash) throw Error("Ảnh nguồn chưa khóa: "+id);
+                }
+                const stage=await stageVideoRepair(dir,dir,[change.scene],ids,authorizedRegeneration?new Set([change.scene]):undefined);
+                run.videoRepair={stage,step:media.id,targets:[change.scene],ready:false,feedback:change.feedback,
+                    notesByScene:change.feedback ? {[change.scene]:change.feedback}:undefined};
+                const attempts=run.videoAttempts??={};
+                attempts[change.scene]=(attempts[change.scene]??0)+1;
+            }
+            if(authorizedRegeneration && regenerationLineage) {
+                run.sceneRegenerationClaims=[...(run.sceneRegenerationClaims??[]),{
+                    lineage:regenerationLineage,scene:change.scene,media:kind,commandId:change.commandId,
+                }];
+                run.sceneSkips=run.sceneSkips?.filter(row=>row.scene!==change.scene||row.media!==kind);
+                run.sceneRecovery=run.sceneRecovery?.filter(row=>row.scene!==change.scene||row.stage!==(kind==="image"?1:2));
+            }
+            run.manualSceneRepair={kind,id:change.scene,mediaStep:media.id,gateStep:gate.id,feedback:change.feedback??"",confirmedMissingImage};
+            run.sceneCommands=[...(run.sceneCommands??[]),change.commandId];
+            run.status="paused";
+            run.currentStepId=media.id;
+            await saveRunState(project.projectDir,run);
+            if(operatorIdentity) {
+                await mkdir(operatorDir,{recursive:true});
+                await saveJson(commandFile,{...operatorIdentity,outcome:"admitted"});
+            }
+            return await restartStep(storage,projectId,runId,media.id,{downstream:false});
+        }
         const idx=run.steps.findIndex(s=>s.stepId==="step_produce");
         if(idx<0 || !run.steps.slice(0,idx).every(s=>s.status==="completed"))throw new Error("UPSTREAM_NOT_APPROVED");
         const dir=path.join(project.projectDir,"runs",runId);
+        if (change.action === "retake" && run.mode === "auto") {
+            const reports = path.join(dir,"04_qc_reports");
+            const gate = await readFile(path.join(reports,"gate1_score.json"),"utf8").then(raw=>JSON.parse(raw)).catch(()=>null);
+            const reviewed = await readFile(path.join(reports,"scene_qc.json"),"utf8").then(raw=>JSON.parse(raw)).catch(()=>null);
+            const scene = reviewed?.scenes?.find((item:{id:string})=>item.id === change.scene);
+            const frame = path.join(dir,"02_keyframes","kf_"+change.scene+".jpg");
+            const hash = await readFile(frame).then(bytes=>createHash("sha256").update(bytes).digest("hex")).catch(()=>"");
+            if (gate?.verdict !== "PASS" || gate.machineFail || gate.hard_fails?.length ||
+                scene?.status !== "locked" || !hash || hash !== scene.imageSha256) {
+                throw Error("Ảnh nguồn chưa có duyệt Gate 1 khớp với phiên bản hiện tại. Chấm lại Gate 1 trước khi quay lại cảnh.");
+            }
+        }
+        if(run.sceneSkips?.some(row=>row.scene===change.scene&&row.media==="video")) throw Error("Clip này đã bỏ qua.");
+        if((await readSceneRecoveries(dir,run,[change.scene])).some(row=>row.stage===2)) {
+            throw Error("Chưa xác minh yêu cầu video gốc; không thay đổi bản video hoặc gửi lại.");
+        }
         await chooseScene(dir,change);
         run.sceneCommands=[...(run.sceneCommands??[]),change.commandId];
         run.status="paused";
@@ -2956,22 +4260,31 @@ async function restartStep(
     projectId: string,
     runId: string,
     stepId: string,
-    options?: { restoreDecision?: {decision:"approve"|"reject";feedback?:string}; downstream?: boolean; feedback?: string; editedContent?: string; skipCurrent?: boolean },
+    options?: { restoreDecision?: {decision:"approve"|"reject";feedback?:string}; downstream?: boolean; feedback?: string; editedContent?: string; skipCurrent?: boolean; shotPrompts?: Record<string,string> },
 ) {
     const key = makeRunKey(projectId, runId);
     if (activeRuns.has(key)) throw new Error("Run đang chạy; hãy hủy hoặc chờ hoàn tất trước khi chạy lại bước.");
     const detail = await getSwarmProjectDetail(storage, projectId);
     const run = await getSwarmRun(storage, projectId, runId);
+    if(run.routerWait)
+        throw Error("Hãy hủy lượt chờ Router trước khi sửa đầu vào hoặc chọn bước khác.");
     const frozen=path.join(projectDir(storage,projectId),"runs",runId,".snapshot","workflow.json");
     if (existsSync(frozen)) detail.workflow=workflowSchema.parse(JSON.parse(await readFile(frozen,"utf8")));
     await requireWorkflowRight(detail.workflow,storage.directory);
     const startIdx = detail.workflow.steps.findIndex((s) => s.id === stepId);
+    if (run.manualSceneRepair && stepId!==run.manualSceneRepair.mediaStep && stepId!==run.manualSceneRepair.gateStep) {
+        throw Error("Hãy tiếp tục đúng bước sửa một cảnh đang chờ.");
+    }
     if (startIdx < 0) throw new Error(`Không tìm thấy bước '${stepId}'.`);
 
     if (options?.restoreDecision && (run.status!=="waiting_gate" || run.currentStepId!==stepId)) throw new Error("Gate đã đổi");
     const downstream = options?.downstream ?? true;
     const pDir = projectDir(storage, projectId);
     const stepDef = detail.workflow.steps[startIdx];
+    if (options?.shotPrompts && (stepDef.type !== "media" || !stepDef.scriptPath || options.editedContent !== undefined ||
+        !Object.keys(options.shotPrompts).length || run.steps.some(s=>s.type==="script" && s.status!=="pending"))) {
+        throw Error("Chỉ sửa riêng ảnh trước khi bắt đầu quay video.");
+    }
     const stepState = run.steps[startIdx];
     const feedbackMap = new Map<string, string>();
     if (options?.feedback?.trim()) {
@@ -3026,8 +4339,56 @@ async function restartStep(
         gateResolvers: new Map(),
     };
     activeRuns.set(key, ctrl);
-    void executeRunLoop(storage, projectId, run, detail.workflow, loopStartIdx, !downstream, feedbackMap,options?.restoreDecision);
+    void executeRunLoop(storage, projectId, run, detail.workflow, loopStartIdx, !downstream, feedbackMap,options?.restoreDecision,options?.shotPrompts);
     return { ok: true, runId, stepId, downstream };
+}
+
+const routerWaitWorkers=new WeakSet<FsStorage>();
+export async function resumeRouterWaitingRuns(storage:FsStorage) {
+    if(existsSync(path.join(storage.directory,"swarms",".pause")))return;
+    const {projects}=await listSwarmProjects(storage);
+    const pending:{projectId:string;runId:string;wait:RouterWait}[]=[];
+    const now=Date.now();
+    for(const project of projects){
+        const pDir=projectDir(storage,project.id);
+        const entries=await readdir(path.join(pDir,"runs"),{withFileTypes:true}).catch(()=>[]);
+        for(const entry of entries){
+            if(!entry.isDirectory()||!isSafeId(entry.name))continue;
+            const run=await getSwarmRun(storage,project.id,entry.name).catch(()=>undefined);
+            const wait=run?.routerWait;
+            if(!run||run.status!=="paused"||!wait||wait.version!==1||wait.pollAt>now||wait.stepId!==run.currentStepId)continue;
+            pending.push({projectId:project.id,runId:run.runId,wait});
+        }
+    }
+    let launched=0;
+    for(const {projectId,runId,wait} of pending.sort((left,right)=>left.wait.pollAt-right.wait.pollAt)){
+        if(launched>=3)break;
+        const key=makeRunKey(projectId,runId);
+        if(activeRuns.has(key)||restarting.has(key)||controlLocks.has(key))continue;
+        const frozen=path.join(projectDir(storage,projectId),"runs",runId,".snapshot","workflow.json");
+        const workflow=await readFile(frozen,"utf8").then(raw=>workflowSchema.parse(JSON.parse(raw))).catch(()=>undefined);
+        if(!workflow)continue;
+        const index=workflow.steps.findIndex(step=>step.id===wait.stepId);
+        if(index<0)continue;
+        try{await requireWorkflowRight(workflow,storage.directory);}catch{continue;}
+        const current=await getSwarmRun(storage,projectId,runId).catch(()=>undefined);
+        if(!current||current.status!=="paused"||current.routerWait?.ticket!==wait.ticket
+          ||activeRuns.has(key)||restarting.has(key)||controlLocks.has(key))continue;
+        launched++;
+        activeRuns.set(key,{controller:new AbortController(),listeners:new Set(),gateResolvers:new Map()});
+        void executeRunLoop(storage,projectId,current,workflow,index,wait.onlySingleStep,new Map(wait.feedback),
+            wait.restored,wait.shotPrompts,wait);
+    }
+}
+function startRouterWaitWorker(storage:FsStorage){
+    if(routerWaitWorkers.has(storage))return;
+    routerWaitWorkers.add(storage);
+    let busy=false;
+    setInterval(()=>{
+        if(busy)return;
+        busy=true;
+        void resumeRouterWaitingRuns(storage).catch(()=>{}).finally(()=>{busy=false;});
+    },10000).unref();
 }
 
 const controlLocks=new Set<string>();
@@ -3051,6 +4412,7 @@ export async function controlProduction(storage:FsStorage,raw:unknown){
         }else if(action==="cancel"){
             if(ctrl)ctrl.controller.abort();
             else if(["paused","interrupted","waiting_gate"].includes(run.status)){
+                delete run.routerWait;
                 run.status="cancelled";
                 await saveRunState(projectDir(storage,projectId),run);
             }else throw new Error("NOT_ACTIVE");
@@ -3074,6 +4436,7 @@ export function cancelSwarmRun(projectId: string, runId: string) {
 // ---- Express Mount ----
 
 export function mountSwarmWorkflow(app: Express, storage?: FsStorage): void {
+    if(storage)startRouterWaitWorker(storage);
     const requireStorage = (res: Response): FsStorage | null => {
         if (!storage) {
             res.status(503).json({ ok: false, error: { code: "STORAGE_UNAVAILABLE", message: "Storage not initialized." } });
@@ -3441,6 +4804,7 @@ export function mountSwarmWorkflow(app: Express, storage?: FsStorage): void {
                 feedback: z.string().optional(),
                 editedContent: z.string().optional(),
                 skipCurrent: z.boolean().optional(),
+                shotPrompts: z.record(z.string().regex(/^[A-Za-z0-9_-]+$/),z.string().trim().min(1).max(8000)).optional(),
             }).parse(req.body ?? {});
             res.json(await rerunSwarmStep(st, req.params.projectId, req.params.runId, req.params.stepId, body));
         } catch (error) {
@@ -3490,7 +4854,15 @@ export function mountSwarmWorkflow(app: Express, storage?: FsStorage): void {
         ctrl.pause=true;
         res.json({ok:true});
     });
-    app.post("/api/swarm/projects/:projectId/runs/:runId/cancel", (req, res) => {
-        res.json(cancelSwarmRun(req.params.projectId, req.params.runId));
+    app.post("/api/swarm/projects/:projectId/runs/:runId/cancel", async (req, res) => {
+        const result=cancelSwarmRun(req.params.projectId,req.params.runId);
+        if(result.cancelled||!storage){res.json(result);return;}
+        const run=await getSwarmRun(storage,req.params.projectId,req.params.runId).catch(()=>undefined);
+        if(!run?.routerWait||run.status!=="paused"){res.json(result);return;}
+        try{
+            await controlProduction(storage,{projectId:req.params.projectId,runId:run.runId,
+                revision:run.revision??0,commandId:randomUUID(),action:"cancel"});
+            res.json({...result,cancelled:true});
+        }catch{res.status(409).json({error:"RUN_CHANGED"});}
     });
 }

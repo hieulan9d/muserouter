@@ -14,9 +14,19 @@ from ..accounts.model import Account
 from ..accounts.pool import AccountPool, Lease
 from ..drivers.base import ChatRequest, ImageRequest, MediaResult, MuseDriver, VideoRequest
 from ..errors import UpstreamError, UpstreamRefused, UpstreamTimeout
+
 from .events import EventBus, current_job_id
 from .request_log import note_account
 from .resources import ResourceController
+
+# Only failures proving the generation was not accepted can move to another
+# account. A disconnect after clicking Send is not such proof.
+_MEDIA_SAFE_FAILOVER = frozenset({
+    "media_preflight_connection", "upstream_auth_failed",
+    "upstream_proxy_failed", "upstream_quota_exhausted",
+})
+
+from .tasks import note_media_phase
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -89,6 +99,7 @@ class Gateway:
 
     def _note_leased(self, account: Account) -> None:
         note_account(account.id)
+        note_media_phase(accountId=account.id, phase="leased", remoteRef=None, principalProof=None)
         if self.events is not None and (job_id := current_job_id.get()):
             self.events.update_job(
                 job_id,
@@ -112,7 +123,8 @@ class Gateway:
                       kind: str | None = None) -> bool:
         # With no other account to switch to, a retry would only replace the real
         # error with "no usable account in pool".
-        return (exc.retryable and attempt < self.max_failover
+        return ((kind not in ("image", "video") or exc.code in _MEDIA_SAFE_FAILOVER)
+                and exc.retryable and attempt < self.max_failover
                 and self.pool.has_alternative(tried, kind))
 
     async def chat_stream(self, req: ChatRequest) -> AsyncIterator[str]:
@@ -152,26 +164,33 @@ class Gateway:
                     lease.fail(exc)
                     tried.append(lease.account.id)
                     if not self._should_retry(exc, attempt, tried, kind):
+                        if kind == "video" and (
+                            exc.code in {"video_workspace_stalled", "video_wait_expired"}
+                            or (exc.code not in _MEDIA_SAFE_FAILOVER and exc.retryable)
+                        ):
+                            raise UpstreamTimeout(
+                                "Chưa xác minh được kết quả tạo video. Kiểm tra lịch sử trước khi gửi lại.",
+                                code="media_submission_unknown",
+                            ) from exc
                         raise
                     log.warning("call failed on %s (%s), failing over", lease.account.id, exc)
         message = "unreachable"
         raise AssertionError(message)
 
     async def generate_image(self, req: ImageRequest) -> list[MediaResult]:
-        # Only replay a request known not to have reached the image generator.
-        limit = min(2, max(0, self.max_failover))
+        # Keep the same job and exclude each failing account for its entire lifetime.
+        limit = max(0, self.max_failover)
         tried: list[str] = []
         for attempt in range(limit + 1):
             if req.cancel and req.cancel.is_set():
                 raise asyncio.CancelledError
             try:
-                async with self._lease(tried, None) as lease:
+                async with self._lease(tried, None, "image") as lease:
                     try:
                         result = await self.driver.generate_image(lease.account, req)
                     except UpstreamError as exc:
                         lease.fail(exc)
-                        if exc.code in {"upstream_auth_failed", "upstream_proxy_failed", "upstream_quota_exhausted"}:
-                            tried.append(lease.account.id)
+                        tried.append(lease.account.id)
                         raise
                 if not result or any(not item.data for item in result):
                     raise UpstreamRefused("Muse AI không trả về tệp ảnh.", code="image_not_generated")
@@ -180,17 +199,27 @@ class Gateway:
                 raise
             except (UpstreamError, ConnectionError, TimeoutError) as exc:
                 if isinstance(exc, UpstreamError) and exc.code == "media_preflight_connection":
-                    if not exc.retryable or attempt >= limit:
+                    if not exc.retryable or attempt >= (limit if self.pool.all() else min(2, limit)):
+                        raise
+                    if self.pool.all() and not self.pool.has_alternative(tried, "image"):
                         raise
                     log.warning("Lỗi kết nối trước khi gửi ảnh, thử lại %d/%d", attempt + 1, limit)
-                    await asyncio.sleep(0.5 * 2**attempt)
+                    await asyncio.sleep(min(2.0, 0.5 * 2**attempt))
                     continue
+                if isinstance(exc, UpstreamTimeout) and exc.code in {"image_workspace_stalled", "image_wait_expired"}:
+                    raise UpstreamTimeout(
+                        "Chưa xác minh được kết quả tạo ảnh. Kiểm tra lịch sử trước khi gửi lại.",
+                        code="media_submission_unknown",
+                    ) from exc
                 if isinstance(exc, (UpstreamTimeout, TimeoutError)):
-                    raise UpstreamTimeout("Hết thời gian chờ ảnh. Kiểm tra lịch sử trước khi gửi lại.") from exc
+                    raise UpstreamTimeout(
+                        "Hết thời gian chờ ảnh. Kiểm tra lịch sử trước khi gửi lại.",
+                        code="media_submission_unknown",
+                    ) from exc
                 if isinstance(exc, UpstreamError) and exc.code in {
                     "upstream_auth_failed", "upstream_proxy_failed", "upstream_quota_exhausted",
                 }:
-                    if attempt < limit and self._should_retry(exc, attempt, tried):
+                    if attempt < limit and self._should_retry(exc, attempt, tried, "image"):
                         continue
                     message = {
                         "upstream_auth_failed": "Muse AI không xác thực được tài khoản.",
@@ -201,10 +230,10 @@ class Gateway:
                 if isinstance(exc, UpstreamError) and exc.code != "upstream_error":
                     raise
                 if isinstance(exc, ConnectionError):
-                    raise UpstreamError("Mất kết nối khi tạo ảnh. Kiểm tra lịch sử trước khi gửi lại.",
-                                        code="image_connection_failed") from exc
+                    raise UpstreamTimeout("Mất kết nối khi tạo ảnh. Kiểm tra lịch sử trước khi gửi lại.",
+                                          code="media_submission_unknown") from exc
                 raise UpstreamError("Tạo hoặc nhận ảnh thất bại. Kiểm tra lịch sử trước khi gửi lại.",
-                                    code="image_generation_failed") from exc
+                                    code="media_submission_unknown") from exc
         raise AssertionError("unreachable")
 
     async def generate_video(self, req: VideoRequest) -> MediaResult:

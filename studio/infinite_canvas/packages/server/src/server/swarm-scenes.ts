@@ -1,4 +1,5 @@
-import {existsSync} from "node:fs";
+import {createReadStream,existsSync} from "node:fs";
+import {createHash} from "node:crypto";
 import {copyFile,mkdir,readFile,readdir,rename,stat} from "node:fs/promises";
 import path from "node:path";
 import {z} from "zod";
@@ -7,7 +8,18 @@ import {saveJson} from "./swarm-snapshot.js";
 export const sceneChange=z.object({
     commandId:z.string().uuid(),revision:z.number().int().nonnegative(),
     scene:z.string().regex(/^[\w-]+$/),version:z.number().int().positive().optional(),
-    action:z.enum(["select","retake"]),
+    action:z.enum(["select","retake","repair_image","repair_video","reconcile","regenerate","skip"]),
+    media:z.enum(["image","video"]).optional(),
+    confirmed:z.literal(true).optional(),
+    reason:z.string().trim().min(1).max(1000).optional(),
+    feedback:z.string().trim().max(5000).optional(),
+}).superRefine((change,ctx)=>{
+    if (["reconcile","regenerate","skip"].includes(change.action) && !change.media)
+        ctx.addIssue({code:"custom",path:["media"],message:"Choose the exact scene media."});
+    if (["regenerate","skip"].includes(change.action) && (!change.confirmed || !change.reason))
+        ctx.addIssue({code:"custom",path:["confirmed"],message:"Confirmation and reason are required."});
+    if((change.action==="repair_video" || change.action==="regenerate" && change.media==="video") && (change.feedback?.length??0)>4000)
+        ctx.addIssue({code:"custom",path:["feedback"],message:"Video repair feedback is limited to 4000 characters."});
 });
 const related=["",".scene.json",".whisper.json"];
 async function versions(dir:string){
@@ -33,6 +45,7 @@ export async function listScenes(runDir:string){
 }
 
 export async function chooseScene(runDir:string,change:z.infer<typeof sceneChange>){
+    if (change.action!=="select" && change.action!=="retake") throw Error("UNSUPPORTED_SELECTION");
     const scene=(await listScenes(runDir)).find(s=>s.id===change.scene);
     if(!scene)throw new Error("SCENE_NOT_FOUND");
     const prod=path.join(runDir,"03_production");
@@ -41,7 +54,17 @@ export async function chooseScene(runDir:string,change:z.infer<typeof sceneChang
     const archive=path.join(dir,"v"+scene.selected);
     const saved=await versions(dir);
     if (change.action==="select" && (!change.version || !saved.includes(change.version)))throw new Error("VERSION_NOT_FOUND");
-    if (change.action==="retake" && scene.status==="remote_submitted")throw new Error("REMOTE_ACTIVE");
+    const intent=await readFile(file+".scene.json","utf8").then(raw=>JSON.parse(raw)).catch(error=>{
+        if ((error as NodeJS.ErrnoException).code==="ENOENT") return undefined;
+        throw new Error("MEDIA_RECEIPT_UNVERIFIED");
+    });
+    if(intent) {
+        if(intent.status!=="artifact_ready" || typeof intent.sha256!=="string" || !/^[a-f0-9]{64}$/.test(intent.sha256))
+            throw new Error("REMOTE_RESULT_UNSETTLED");
+        const digest=createHash("sha256");
+        for await(const chunk of createReadStream(file)) digest.update(chunk);
+        if(digest.digest("hex")!==intent.sha256) throw Error("MEDIA_RECEIPT_UNVERIFIED");
+    }
     await mkdir(dir,{recursive:true});
     if(!existsSync(archive) && scene.bytes){
         const pending=path.join(dir,"save-"+change.commandId);

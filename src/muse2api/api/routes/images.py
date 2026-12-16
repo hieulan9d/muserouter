@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import base64
 import mimetypes
 import time
@@ -19,7 +20,7 @@ from ...drivers.base import ImageRequest, InputImage, ProgressCallback
 from ...errors import InvalidRequest, Muse2APIError, NotFound
 from ...services.container import Services
 from ...services.events import current_job_id
-from ...services.tasks import Task
+from ...services.tasks import Task, note_media_phase
 from ..deps import get_services, public_base, require_api_key, submission_key
 from ..schemas import ImageGenerationRequest
 
@@ -43,6 +44,8 @@ def _task_view(task: Task) -> dict[str, Any]:
         "model": task.request.get("model"),
         "result": task.result,
         "error": task.error,
+        **({"execution": {key: task.execution[key] for key in ("state", "attempt", "delayMs", "recovery")
+                          if key in task.execution}} if task.execution else {}),
     }
 
 
@@ -64,6 +67,7 @@ async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
     request.state.total_tokens = total_tokens
     if body.async_:
         return _submit(body, refs, request, svc, total_tokens=total_tokens)
+    svc.pool.require_ready("image")
     meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
                              "n": body.n, "references": len(refs)}
     task = svc.tasks.start_sync("image", meta)
@@ -78,7 +82,8 @@ async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
     )
     try:
         async with svc.resources.slot("image"):
-            resp, task_result = await _run_media(body, refs, public_base(request), svc, job_id=task.id)
+            with svc.tasks.track_phase(task):
+                resp, task_result = await _run_media(body, refs, public_base(request), svc, job_id=task.id)
     except asyncio.CancelledError:
         svc.events.finish_job(task.id, status="failed", error="cancelled")
         await svc.tasks.finish_sync(task, cancelled=True)
@@ -115,7 +120,11 @@ def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Reque
     async def runner(progress: ProgressCallback) -> dict[str, Any]:
         job_id = job_id_holder[0]
         try:
-            resp, task_result = await _run_media(body, refs, base, svc, job_id=job_id)
+            def on_progress(pct: int) -> None:
+                progress(pct)
+                svc.events.update_job(job_id, stage="generating", progress=pct)
+
+            resp, task_result = await _run_media(body, refs, base, svc, job_id=job_id, on_progress=on_progress)
         except BaseException as exc:
             svc.events.finish_job(
                 job_id,
@@ -140,6 +149,7 @@ def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Reque
     if key and (existing := svc.tasks.find_by_key("image", key)):
         request.state.task_id = existing.id
         return _task_view(existing)
+    svc.pool.require_ready("image")
     task = svc.tasks.submit("image", meta, runner, idempotency_key=key)
     job_id_holder.append(task.id)
     svc.events.start_job(
@@ -154,13 +164,14 @@ def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Reque
 
 
 async def _run_media(body: ImageGenerationRequest, refs: list[InputImage], base: str,
-                     svc: Services, *, job_id: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+                     svc: Services, *, job_id: str | None = None,
+                     on_progress: ProgressCallback | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Generate images, save media copies for task history, and return ``(api_response, task_result)``."""
     spec = resolve_model(body.model, "image")
     transparent = body.background == "transparent"
     prompt = f"{body.prompt.rstrip('. ')}. {_CUTOUT_HINT}" if transparent else body.prompt
     req = ImageRequest(prompt=prompt, model=spec.id, size=body.size, n=body.n,
-                       reference_images=refs, timeout=svc.settings.image_timeout)
+                       reference_images=refs, timeout=svc.settings.image_timeout, on_progress=on_progress)
     tok = current_job_id.set(job_id) if job_id else None
     try:
         results = await svc.gateway.generate_image(req)
@@ -176,6 +187,8 @@ async def _run_media(body: ImageGenerationRequest, refs: list[InputImage], base:
     task_items: list[dict[str, Any]] = []
     for r in results:
         name = await asyncio.to_thread(svc.media.save, r.data, r.mime, prefix="img")
+        note_media_phase(localArtifact={"routerResultId": name, "kind": "image", "mime": r.mime,
+                                       "sha256": hashlib.sha256(r.data).hexdigest(), "size": len(r.data)})
         url = f"{base}/v1/media/{name}"
         task_items.append({"revised_prompt": r.revised_prompt, "url": url, "mime": r.mime})
         if body.response_format == "b64_json":
@@ -271,5 +284,17 @@ async def get_image_task(task_id: str, request: Request,
     if task is None or task.kind != "image":
         message = f"image task '{task_id}' not found"
         raise NotFound(message)
+    request.state.model = task.request.get("model")
+    return _task_view(task)
+
+
+@router.get("/v1/images/generations/by-key/current")
+async def lookup_image_submission(
+    request: Request, svc: Annotated[Services, Depends(get_services)]
+) -> dict[str, Any]:
+    """Read only. A missing scoped key is not proof the provider never accepted it."""
+    task = svc.tasks.find_by_key("image", submission_key(request))
+    if task is None or task.kind != "image":
+        raise NotFound("submission not found")
     request.state.model = task.request.get("model")
     return _task_view(task)

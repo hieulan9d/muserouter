@@ -111,6 +111,7 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
 
     @_asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        from .accounts.readiness import run_probes
         await services.pool.load()
         await services.tasks.load()
         await services.keys.load()
@@ -122,6 +123,11 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
             if acc.enabled and acc.status != AccountStatus.INVALID:
                 services.driver.prewarm(acc)
         housekeeping = asyncio.create_task(_housekeeping(services))
+        probes = None
+        if callable(getattr(services.driver,"probe_readiness",None)):
+            services.pool.readiness_enabled = True
+            services.pool.readiness_scope = services.driver.readiness_scope
+            probes = asyncio.create_task(run_probes(services))
         keepalive = None
         if settings.keepalive_enabled and services.driver.capabilities.renew_session:
             keepalive = asyncio.create_task(
@@ -133,7 +139,7 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
             yield
         finally:
             await services.license.stop_loop()
-            for bg in (keepalive, housekeeping):
+            for bg in (probes, keepalive, housekeeping):
                 if bg:
                     bg.cancel()
                     with contextlib.suppress(asyncio.CancelledError):

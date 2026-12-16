@@ -85,3 +85,33 @@ def test_retry_before_send_then_success(client, auth, monkeypatch):
     response = client.post("/v1/images/generations", headers=auth, json={"prompt": "a portrait"})
     assert response.status_code == 200
     assert len(attempts) == 2
+
+
+def test_async_image_reports_progress_before_done(client, auth, monkeypatch):
+    import asyncio
+    import threading
+
+    sent = threading.Event()
+    resume = threading.Event()
+    gateway = client.app.state.services.gateway
+    original = gateway.generate_image
+
+    async def capture(req):
+        req.on_progress(37)
+        req.on_progress(4)  # A fresh upstream attempt starts below the previous one.
+        sent.set()
+        await asyncio.to_thread(resume.wait, 3)
+        return await original(req)
+
+    monkeypatch.setattr(gateway, "generate_image", capture)
+    route = "/v1/images/generations"
+    job = client.post(route, headers=auth, json={"prompt": "a fox", "async": True}).json()
+    try:
+        assert sent.wait(2)
+        pending = client.get(route + "/" + job["id"], headers=auth).json()
+        assert pending["status"] == "running"
+        assert pending["progress"] == 37
+        active = client.app.state.services.events.active_jobs[job["id"]]
+        assert active["progress"] == pending["progress"]
+    finally:
+        resume.set()

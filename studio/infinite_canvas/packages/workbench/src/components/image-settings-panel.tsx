@@ -18,8 +18,8 @@ export const imageQualityOptions = [
 ];
 const DIMENSION_STEP = 16;
 
-export const imageAspectOptions = mediaRatioOptions.map((item) => ({ value: item.value, label: item.value === "auto" ? "Tự động" : item.value }));
-export const imageScaleOptions = mediaScaleOptions.map((value) => ({ value, label: value === "auto" ? "Tự động" : value }));
+export const imageAspectOptions = mediaRatioOptions.map((item) => ({ value: item.value, label: item.value }));
+export const imageScaleOptions = mediaScaleOptions.map((value) => ({ value, label: value }));
 
 type ImageSettingsPanelProps = {
     config: AiConfig;

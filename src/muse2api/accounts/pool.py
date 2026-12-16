@@ -185,6 +185,9 @@ def _asynccontextmanager(
     return helper
 
 
+from .readiness import FRESH_SECONDS, Readiness, account_scope
+
+
 class AccountPool:
     def __init__(
         self,
@@ -203,6 +206,72 @@ class AccountPool:
         self._accounts: dict[str, Account] = {}
         self._inflight: dict[str, int] = defaultdict(int)
         self._cond = asyncio.Condition()
+        self.readiness_enabled = False
+        self.readiness_scope = account_scope
+        self._readiness: dict[str, Readiness] = {}
+        self._probing: set[str] = set()
+
+    def readiness(self, account: Account) -> Readiness:
+        item = self._readiness.get(account.id)
+        return item if item is not None and item.account is account and item.scope == self.readiness_scope(account) else Readiness()
+
+    def _eligible(self, account: Account, now: float) -> bool:
+        if not self.readiness_enabled:
+            return True
+        row = self.readiness(account)
+        return (row.state == "eligible"
+                and row.checked_monotonic is not None and time.monotonic()-row.checked_monotonic < FRESH_SECONDS)
+
+    def availability(self, kind: str | None = None) -> dict:
+        now=time.time()
+        blocked=self._kind_blocked(kind, now)
+        eligible=[a for a in self.all() if a.id not in blocked and a.enabled and a.is_available(now) and self._eligible(a,now)]
+        if eligible or not self.readiness_enabled:
+            return {"state":"ready"}
+        rows=[self.readiness(a) for a in self.all() if a.enabled]
+        fresh=[r for r in rows if r.checked_monotonic is not None and time.monotonic()-r.checked_monotonic < FRESH_SECONDS]
+        definitive=not rows or (len(rows)==len(fresh) and all(r.state in ("signed_out","challenge") for r in fresh))
+        reasons={r.reason for r in fresh if r.reason}
+        reason="account" if definitive else (next(iter(reasons)) if len(reasons)==1 else "unknown")
+        due=[r.next_monotonic for r in rows if r.next_monotonic is not None]
+        return {"state":"unavailable" if definitive else "unknown", "reason":reason,
+                "retry_after_seconds":max(5,round(min(due)-time.monotonic())) if due else 5}
+
+    def require_ready(self, kind: str | None = None) -> None:
+        if self.readiness_enabled and self.availability(kind)["state"] != "ready":
+            from ..errors import AccountUnavailable
+            raise AccountUnavailable(category=str(self.availability(kind).get("reason") or "unknown"))
+
+    @_asynccontextmanager
+    async def reserve_probe(self, account: Account) -> AsyncIterator[bool]:
+        async with self._cond:
+            row=self.readiness(account)
+            allowed=(account.enabled and self._accounts.get(account.id) is account
+                     and not self._probing and not any(self._inflight.values())
+                     and (row.next_monotonic is None or row.next_monotonic <= time.monotonic()))
+            if allowed:
+                self._probing.add(account.id)
+        try:
+            yield allowed
+        finally:
+            if allowed:
+                async with self._cond:
+                    self._probing.discard(account.id)
+                    self._cond.notify_all()
+
+    async def record_readiness(self, account: Account, state: str, reason: str | None, scope: str, evidence: dict | None = None) -> None:
+        async with self._cond:
+            if self._accounts.get(account.id) is not account or self.readiness_scope(account)!=scope:
+                return
+            prior=self.readiness(account)
+            now=time.time()
+            failures=0 if state=="eligible" else prior.failures+1
+            delay=240 if not failures else min(240,15*2**min(failures-1,4))
+            mono=time.monotonic()
+            due=now+delay
+            recovered=now if state=="eligible" and prior.failures else prior.last_recovered_at
+            self._readiness[account.id]=Readiness(state,reason,now,due,recovered,failures,account,scope,evidence or {},mono,mono+delay)
+            self._cond.notify_all()
 
     # ---- lifecycle / CRUD ----
     async def load(self) -> None:
@@ -236,7 +305,9 @@ class AccountPool:
         now = time.time()
         return {
             "total": len(self._accounts),
-            "available": sum(1 for a in self._accounts.values() if a.is_available(now)),
+            "available":sum(1 for a in self._accounts.values() if a.is_available(now) and self._eligible(a,now)),
+            "configured_available":sum(1 for a in self._accounts.values() if a.is_available(now)),
+            "verified_available":sum(1 for a in self._accounts.values() if self.readiness_enabled and a.is_available(now) and self._eligible(a,now)),
             "invalid": sum(1 for a in self._accounts.values() if a.status == AccountStatus.INVALID),
             "inflight": sum(self._inflight.values()),
         }
@@ -264,22 +335,22 @@ class AccountPool:
         busy = False
         back_at: float | None = None
         for acc in self._accounts.values():
-            if acc.id in excluded or not acc.enabled or acc.status == AccountStatus.INVALID:
+            if acc.id in excluded or not acc.enabled or acc.status == AccountStatus.INVALID or not self._eligible(acc, now):
                 continue
             if not acc.is_available(now):  # cooling down
                 back_at = acc.cooldown_until if back_at is None else min(back_at, acc.cooldown_until)
                 continue
-            if self._inflight[acc.id] >= self.max_concurrency:
+            if acc.id in self._probing or self._inflight[acc.id] >= self.max_concurrency:
                 busy = True
                 continue
             free.append(acc)
         return free, busy, back_at
 
     def has_alternative(self, exclude: Iterable[str], kind: str | None = None) -> bool:
-        """Whether an enabled, valid account exists outside ``exclude`` (busy or cooling counts)
-        that is not blocked for ``kind``."""
-        excluded = set(exclude) | self._kind_blocked(kind, time.time())
-        return any(a.id not in excluded and a.enabled and a.status != AccountStatus.INVALID
+        """Busy accounts can free up, but do not route retries to cooling accounts."""
+        now = time.time()
+        excluded = set(exclude) | self._kind_blocked(kind, now)
+        return any(a.id not in excluded and a.is_available(now) and self._eligible(a,now)
                    for a in self._accounts.values())
 
     def _reserve(self, free: list[Account], hint: str | None) -> Account:
@@ -333,28 +404,33 @@ class AccountPool:
         await self.persist()
 
     def _apply_result(self, acc: Account, error: BaseException | None) -> None:
+        now = time.time()
         if error is None:
             acc.success_count += 1
+            # A sibling request may have started before this account was quarantined.
+            if acc.status == AccountStatus.INVALID or acc.cooldown_until > now:
+                return
             acc.last_error = None
             if acc.status == AccountStatus.COOLING:
                 acc.status = AccountStatus.ACTIVE
+                acc.cooldown_until = 0.0
             return
         acc.fail_count += 1
+        if acc.status == AccountStatus.INVALID:
+            return
         acc.last_error = str(error)[:500]
         if isinstance(error, UpstreamAuthError):
             acc.status = AccountStatus.INVALID
             log.warning("account %s marked invalid: %s", acc.id, error)
         elif isinstance(error, UpstreamQuotaError):
             acc.status = AccountStatus.COOLING
-            acc.cooldown_until = time.time() + max(self.cooldown, 3600)
+            acc.cooldown_until = max(acc.cooldown_until, now + max(self.cooldown, 3600))
             log.warning("account %s out of quota, cooling down", acc.id)
-        elif isinstance(error, UpstreamTimeout):
-            # muse.ai being slow says nothing about the account; cooling it down
-            # would only fail the other requests running on it in parallel.
-            pass
-        elif getattr(error, "retryable", False):
+        elif isinstance(error, (UpstreamTimeout, TimeoutError, ConnectionError)) or getattr(error, "retryable", False):
             acc.status = AccountStatus.COOLING
-            acc.cooldown_until = time.time() + self.cooldown
+            acc.cooldown_until = max(acc.cooldown_until, now + self.cooldown)
+            log.warning("Account %s cooling for %.0fs (%s)", acc.id, acc.cooldown_until - now,
+                        getattr(error, "code", type(error).__name__))
 
     @_asynccontextmanager
     async def lease(
@@ -382,7 +458,7 @@ class AccountPool:
             if acc is None:
                 message = f"account '{account_id}' not found"
                 raise NotFound(message)
-            if self._inflight[acc.id] >= self.max_concurrency:
+            if acc.id in self._probing or self._inflight[acc.id] >= self.max_concurrency:
                 message = "the account is busy with other requests, try again later"
                 raise Conflict(message)
             self._inflight[acc.id] += 1

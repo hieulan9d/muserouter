@@ -1,3 +1,4 @@
+import type { ModelTaskRecovery } from "@infinite-canvas/shared/model-http";
 export interface SwarmPricing {
     type: "free" | "paid";
     priceVnd?: number;
@@ -513,12 +514,43 @@ export function productionBook(projectId:string,command?:Record<string,unknown>)
         command?{method:"POST",body:JSON.stringify(command)}:{});
 }
 
+export type SceneMedia = "image" | "video";
+export type SceneRecoveryAction = "reconcile" | "regenerate" | "skip";
+type SceneCapability = {allowed:boolean;reason?:string};
+export interface SceneObservation {
+    status:"processing"|"provider_succeeded_pending_artifact"|"confirmed_success"|"confirmed_not_created"|"confirmed_failed"|"unknown";
+    checkedAt:string;
+    category?:ModelTaskRecovery["category"];
+}
+type SceneRecoveryCapabilities = Record<SceneRecoveryAction,SceneCapability> & {observation?:SceneObservation};
 export interface SceneInventory {
     revision:number;
-    scenes:Array<{id:string;versions:number[];selected:number;bytes:number;status:string}>;
+    scenes:Array<{id:string;versions:number[];selected:number;bytes:number;status:string;
+        recovery?:Partial<Record<SceneMedia,ModelTaskRecovery>>;
+        recoveryActions?:Partial<Record<SceneMedia,SceneRecoveryCapabilities>>;
+        skipped?:Partial<Record<SceneMedia,{reason:string;decidedAt:string}>>;
+        actions?:Partial<Record<"repair_image"|"repair_video",{allowed:boolean;reason?:string}>>}>;
 }
-export function inspectScenes(project:string,run:string,change?:Record<string,unknown>){
-    return apiJson<SceneInventory>("/api/swarm/projects/"+encodeURIComponent(project)+"/runs/"+encodeURIComponent(run)+"/scenes",change?{method:"POST",body:JSON.stringify(change)}:{});
+export type SwarmSceneAction = "select" | "retake" | "repair_image" | "repair_video" | SceneRecoveryAction;
+export interface SwarmSceneChange {
+    commandId:string; revision:number; scene:string; action:SwarmSceneAction; version?:number; feedback?:string; media?:SceneMedia; confirmed?:true; reason?:string;
+}
+function scenesUrl(project:string,run:string){
+    return "/api/swarm/projects/"+encodeURIComponent(project)+"/runs/"+encodeURIComponent(run)+"/scenes";
+}
+export function inspectScenes(project:string,run:string){
+    return apiJson<SceneInventory>(scenesUrl(project,run));
+}
+export async function changeSwarmScene(project:string,run:string,change:SwarmSceneChange){
+    if ((change.action==="reconcile" || change.action==="regenerate" || change.action==="skip") && !change.media)
+        throw Error("Chưa chọn loại kết quả của cảnh.");
+    if ((change.action==="regenerate" || change.action==="skip") && (!change.confirmed || !change.reason?.trim()))
+        throw Error("Cần xác nhận và nhập lý do.");
+    if (change.action==="repair_video" && (change.feedback?.trim().length??0)>4000)
+        throw Error("Ghi chú quay lại video tối đa 4.000 ký tự.");
+    const result=await apiJson<{ok?:boolean;runId?:string;outcome?:SceneObservation|"skipped"|"admitted"}>(scenesUrl(project,run),{method:"POST",body:JSON.stringify(change)});
+    if (!result?.ok || result.runId!==run) throw Error("Không nhận được xác nhận đúng lượt chạy.");
+    return result;
 }
 
 export function askDirector(projectId:string,message:string,history:string[]){

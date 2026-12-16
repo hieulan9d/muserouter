@@ -259,7 +259,7 @@ export function createFilmmakingTools(options: FilmmakingToolsOptions = {}): Too
                     body: JSON.stringify(body),
                     signal: abortSignal,
                 });
-                let extra: Record<string, unknown> | void;
+                let extra: Record<string, unknown> | void = undefined;
                 if (result.storageKey) {
                     extra = await options.onMovieRendered?.(result, {
                         source: "hyperframes",
@@ -319,7 +319,7 @@ export function createFilmmakingTools(options: FilmmakingToolsOptions = {}): Too
                         },
                     });
                 }
-                return { ok: true, ...data };
+                return data;
             } catch (error) {
                 return { ok: false, error: error instanceof Error ? error.message : String(error) };
             }
@@ -347,7 +347,7 @@ export function createFilmmakingTools(options: FilmmakingToolsOptions = {}): Too
                         signal: abortSignal,
                     },
                 );
-                let extra: Record<string, unknown> | void;
+                let extra: Record<string, unknown> | void = undefined;
                 if (result.storageKey) {
                     extra = await options.onMovieRendered?.(result, {
                         source: "hyperframes",

@@ -38,7 +38,8 @@ async def test_live_job_survives_pruning_and_is_interrupted_on_restart(tmp_path)
     await manager.shutdown()
     reopened = TaskManager(path, max_kept=1)
     await reopened.load()
-    assert [t.id for t in reopened.list()] == [live.id]
+    assert {t.id for t in reopened.list()} == {job.id, live.id}
+    assert reopened.get(live.id).execution["state"] == "paused_unknown"
     assert reopened.get(live.id).error["code"] == "interrupted"
     await reopened.shutdown()
 

@@ -103,7 +103,12 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
     const [projectQuery,setProjectQuery]=useState("");
     const [loadingList, setLoadingList] = useState(true);
     const [selectedId, setSelectedId] = useState<string | null>(null);
-    const [project, setProject] = useState<SwarmProject | null>(null);
+    const [loadedProject, setProject] = useState<SwarmProject | null>(null);
+    const project = loadedProject?.id === selectedId ? loadedProject : null;
+    const [projectError, setProjectError] = useState<string>();
+    const projectRequest = useRef(0);
+    const currentProject = useRef(selectedId);
+    currentProject.current = selectedId;
 
     // Create project modal
     const [createOpen, setCreateOpen] = useState(false);
@@ -132,7 +137,8 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
 
     // Active run & SSE
     const [activeRunId, setActiveRunId] = useState<string | null>(null);
-    const [run, setRun] = useState<SwarmRun | null>(null);
+    const [loadedRun, setRun] = useState<SwarmRun | null>(null);
+    const run = loadedRun?.projectId === selectedId && loadedRun.runId === activeRunId ? loadedRun : null;
     const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
     const [gateFeedback, setGateFeedback] = useState<Record<string, string>>({});
     const [gateBusy, setGateBusy] = useState<string | null>(null);
@@ -176,19 +182,27 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
     }, [createPackParam, searchParams, setSearchParams]);
 
     const loadSelectedProject = useCallback(async (id: string) => {
+        if (id !== currentProject.current) return;
+        const ticket = ++projectRequest.current;
+        setProjectError(undefined);
         try {
             const res = await fetchSwarmProject(id);
             const proj = (res.project ?? res) as SwarmProject;
+            if (ticket !== projectRequest.current || id !== currentProject.current) return;
+            if (proj.id !== id) throw new Error("Sai mã dự án");
             setProject(proj);
             const latestRun = proj.runs?.[0]?.runId ?? null;
             setActiveRunId((prev) => (prev && proj.runs?.some((r) => r.runId === prev) ? prev : latestRun));
         } catch (err) {
+            if (ticket !== projectRequest.current || id !== currentProject.current) return;
+            setProjectError(id);
             toast.error(`Không tải được dự án: ${err instanceof Error ? err.message : String(err)}`, workbenchMessageOptions.error);
         }
     }, []);
 
     useEffect(() => {
         if (!selectedId) {
+            ++projectRequest.current;
             setProject(null);
             setActiveRunId(null);
             setRun(null);
@@ -198,34 +212,43 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
     }, [selectedId, loadSelectedProject]);
 
     const runRequest=useRef(0);
+    const currentRun = useRef(activeRunId);
+    currentRun.current = activeRunId;
     const loadRun = useCallback(async (projId: string, runId: string) => {
+        if (projId !== currentProject.current || runId !== currentRun.current) return;
         try {
             const ticket=++runRequest.current;
             const res = await fetchSwarmRun(projId, runId);
-            if(ticket!==runRequest.current)return;
+            if(ticket!==runRequest.current || projId!==currentProject.current || runId!==currentRun.current)return;
             const r = (res.run ?? res) as SwarmRun;
+            if (r.projectId !== projId || r.runId !== runId) throw new Error("Sai lượt chạy");
             setStale(false);
-            setRun(current=>current?.runId===runId && (current.revision??0)>(r.revision??0)?current:r);
+            setRun(current=>current?.projectId===projId && current.runId===runId && (current.revision??0)>(r.revision??0)?current:r);
         } catch {
             setStale(true);
         }
     }, []);
 
-    // Refresh persisted portraits after media preparation, including partial failures.
+    const mediaUpdates = run?.steps.find(s=>s.stepId==="step_keyframes")?.logs
+        ?.filter(line=>/Đã lưu chân dung|Dùng lại chân dung|references\.json/.test(line)).length;
     useEffect(()=>{
         if(!selectedId||!run||run.runId!==activeRunId)return;
+        const ticket=projectRequest.current;
         let current=true;
         void fetchSwarmProject(selectedId).then(res=>{
             if(!current)return;
             const updated=(res.project??res) as SwarmProject;
+            if(updated.id!==selectedId || ticket!==projectRequest.current)return;
             setProject(prev=>prev?.id===selectedId?{...prev,projectData:updated.projectData,inputs:updated.inputs}:prev);
         }).catch(()=>setStale(true));
         return ()=>{current=false};
-    },[selectedId,activeRunId,run?.currentStepId,run?.status]);
+    },[selectedId,activeRunId,run?.currentStepId,run?.status,mediaUpdates]);
 
+    const hasActiveRun = !!project?.runs?.some(item=>item.runId===activeRunId);
     // SSE subscription + polling fallback for active run
     useEffect(() => {
-        if (!selectedId || !activeRunId) {
+        if (!selectedId || !activeRunId || !hasActiveRun) {
+            ++runRequest.current;
             setRun(null);
             return;
         }
@@ -262,10 +285,11 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
         }, 4000);
 
         return () => {
+            ++runRequest.current;
             es?.close();
             window.clearInterval(timer);
         };
-    }, [selectedId, activeRunId, loadRun]);
+    }, [selectedId, activeRunId, hasActiveRun, loadRun]);
 
     const handlePickSaveFolder = async () => {
         setPickingFolder(true);
@@ -320,7 +344,7 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
         if (!project || project.mode === mode) return;
         try {
             await updateSwarmProject(project.id, { mode });
-            setProject({ ...project, mode });
+            setProject(prev => prev?.id === project.id ? {...prev, mode} : prev);
             toast.success(`Đã chuyển chế độ sang ${mode === "auto" ? "Tự động 100%" : "Duyệt tại Gate"}`, workbenchMessageOptions.success);
         } catch (err) {
             toast.error(`Cập nhật thất bại: ${err instanceof Error ? err.message : String(err)}`, workbenchMessageOptions.error);
@@ -338,7 +362,7 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
         setSavingConfig(true);
         try {
             await updateSwarmProject(project.id, { museOverrides: overridesDraft });
-            setProject({ ...project, museOverrides: overridesDraft });
+            setProject(prev => prev?.id === project.id ? {...prev, museOverrides: overridesDraft} : prev);
             toast.success("Đã lưu cấu hình API Muse theo từng Agent", workbenchMessageOptions.success);
             setConfigOpen(false);
         } catch (err) {
@@ -403,7 +427,7 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
             const createdRunId = res.runId ?? res.run?.runId ?? null;
             toast.success("Đã khởi chạy quy trình Đa Agent", workbenchMessageOptions.success);
             await loadSelectedProject(project.id);
-            if (createdRunId) setActiveRunId(createdRunId);
+            if (createdRunId && currentProject.current===project.id) setActiveRunId(createdRunId);
         } catch (err) {
             toast.error(`Khởi chạy thất bại: ${err instanceof Error ? err.message : String(err)}`, workbenchMessageOptions.error);
         } finally {
@@ -604,7 +628,11 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
 
             {/* Main Workspace */}
             <main className="thin-scrollbar min-h-0 flex-1 overflow-y-auto">
-                {!project ? (
+                {!project && selectedId ? (
+                    <div className="flex items-center gap-3 p-6 text-sm" role="status">
+                        {projectError===selectedId ? <>Không đọc được dự án. <Button variant="outline" onClick={()=>void loadSelectedProject(selectedId)}>Thử lại</Button></> : "Đang tải hồ sơ dự án…"}
+                    </div>
+                ) : !project ? (
                     <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
                         <Workflow className="size-10 text-muted-foreground" />
                         <h2 className="text-base font-semibold">Chọn hoặc tạo dự án Đa Agent</h2>
@@ -689,6 +717,7 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
                         {/* Top Row: Project Data (Characters & Sample Videos) + New Run Form */}
                         <div className={panel==="cast"?"block":"grid grid-cols-1 gap-5 lg:grid-cols-12"}>
                             <ProjectDataPanel key={project.id} request={referenceRequest?.id===project.id?referenceRequest:undefined} clearRequest={()=>setReferenceRequest(undefined)}
+                                run={run?.projectId===project.id && run.runId===activeRunId ? run : undefined}
                                 project={project}
                                 onRefresh={() => loadSelectedProject(project.id)}
                                 onPreviewImage={(url) => setLightboxUrl(url)}
@@ -801,7 +830,7 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
                             <Button className="ml-3" disabled={!!rerunningStepId} onClick={()=>void control(run.status==="paused"?"resume":"recover")}>Khôi phục và tiếp tục</Button>
                         </section>}
                         {run?.projectId===project.id && run.postEngine==="ffmpeg" && project.packId==="nam-drama-muse-v52" &&
-                            <Scenes key={run.runId} run={run} refresh={()=>loadRun(project.id,run.runId)}/>}
+                            <Scenes key={project.id+":"+run.runId} run={run} refresh={()=>loadRun(project.id,run.runId)}/>}
                         {/* Pinned Final Video Hero Card */}
                         {run && finalVideoPath ? (
                             <section className="overflow-hidden rounded-2xl border border-emerald-500/40 bg-card shadow-sm">
@@ -986,7 +1015,9 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
                                             {step.status === "failed" ? (
                                                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
                                                     <div className="min-w-0 flex-1 space-y-0.5">
-                                                        <p className="font-medium">Bước này bị lỗi — bạn có thể sửa ghi chú rồi bấm “Chạy lại từ bước này” để tiếp tục mà không cần chạy lại từ bước 1.</p>
+                                                        <p className="font-medium">{step.stepId==="gate_keyframes" && step.error?.startsWith("QC chưa đạt:")
+                                                            ? "Gate 1 chưa duyệt ảnh đầu vào. Xem lỗi từng cảnh trước khi chạy lại. Các lượt tạo mới có thể tốn phí."
+                                                            : "Bước này bị lỗi — bạn có thể sửa ghi chú rồi bấm “Chạy lại từ bước này” để tiếp tục mà không cần chạy lại từ bước 1."}</p>
                                                         {step.error ? <p className="opacity-90">{step.error}</p> : null}
                                                     </div>
                                                     <div className="flex shrink-0 items-center gap-1.5">

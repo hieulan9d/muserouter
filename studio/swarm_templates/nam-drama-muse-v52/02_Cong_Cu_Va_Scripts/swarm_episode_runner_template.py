@@ -20,7 +20,10 @@ vai trò trong Swarm:
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import math
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import re
@@ -45,7 +48,7 @@ DEFAULT_QC_GATE = os.path.join(SCRIPT_DIR, "video_qc_gate.py")
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from muse_driver import muse_gen_keyframe, muse_gen_video, probe_clip
+from muse_driver import MAX_IMAGE_REFERENCES, checkpoint, muse_gen_keyframe, muse_gen_video, probe_clip
 from safe_zone_9x16 import audit_rgba_overlay_safe_zone, is_box_safe_9x16
 
 W, H, FPS, SR = 1080, 1920, 30, 48000
@@ -142,40 +145,136 @@ def _resolve_font(assets_dir: str, bold: bool = False) -> str | None:
     return None
 
 
-def _resolve_cast_refs(shot: dict, cast_dir: str, default_cast_ids: list[str]) -> list[str]:
-    refs: list[str] = []
-    cast_ids = shot.get("cast_ids") or ([shot["speaker"]] if shot.get("speaker") else default_cast_ids)
-    manifest=os.path.join(cast_dir,"cast.json")
-    if os.path.isfile(manifest):
-        with open(manifest,encoding="utf8") as stream:
-            cast=json.load(stream)
-        if cast and shot.get("cast_ids")==[]:
-            return []
-        names={str(cid).casefold() for cid in cast_ids}
-        chosen=[c for c in cast if c["id"].casefold() in names or c["name"].casefold() in names]
-        if chosen:
-            for angle in range(3):
-                for c in chosen:
-                    if len(c["files"])>angle:
-                        refs.append(os.path.join(cast_dir,os.path.basename(c["files"][angle])))
-            return refs[:4]
-    if shot.get("ref_paths"):
-        return [os.path.join(cast_dir,os.path.basename(name)) for name in shot["ref_paths"][:4] if os.path.isfile(os.path.join(cast_dir,os.path.basename(name)))]
-    for cid in cast_ids:
-        if not cid or not re.fullmatch(r"[\w -]+",str(cid)) or str(cid).upper() in ("NONE", "NARRATOR", "SILENT"):
-            continue
-        for suffix in ("2panel", "face", "body"):
-            cand = os.path.join(cast_dir, f"{cid}_{suffix}.jpg")
-            if os.path.exists(cand):
-                refs.append(cand)
-                break
-    if not refs and cast_dir and os.path.isdir(cast_dir):
-        for fname in sorted(os.listdir(cast_dir)):
-            if fname.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
-                refs.append(os.path.join(cast_dir, fname))
-                if len(refs) >= 4:
-                    break
-    return refs[:4]
+def _run_root(episode_dir):
+    return Path(os.environ.get("SWARM_QC_RUN_DIR") or episode_dir).resolve()
+
+
+def _scene_records(root):
+    report = root / "04_qc_reports" / "scene_qc.json"
+    rows = json.loads(report.read_text(encoding="utf8"))["scenes"]
+    records = {item["id"]: item for item in rows}
+    if len(records) != len(rows):
+        raise ValueError("Duplicate approvals in scene_qc.json")
+    return records
+
+
+def _verified_frame(root, sid, record, current=None):
+    if not record or record.get("status") != "locked":
+        raise ValueError(f"{sid}: waiting for approved keyframe")
+    rel = record.get("imagePath") or f"02_keyframes/kf_{sid}.jpg"
+    source = (current or root / rel).resolve()
+    if not source.is_relative_to(root) or source.name != f"kf_{sid}.jpg":
+        raise ValueError(f"{sid}: invalid reference path")
+    if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != record.get("imageSha256"):
+        raise ValueError(f"{sid}: missing or stale approved keyframe")
+    return source
+
+
+def _plan_references(shot, cast_dir, bp, episode_dir):
+    """Explicit identities only. Reserve one slot per required input before extra views."""
+    sid = shot["id"]
+    root = _run_root(episode_dir)
+    directory = Path(cast_dir).resolve()
+    required, optional = [], []
+    cast_ids = shot.get("cast_ids")
+    if cast_ids is None:
+        cast_ids = [shot["speaker"]] if shot.get("speaker") else bp.get("cast_ids", [])
+    if not isinstance(cast_ids, list):
+        raise ValueError(f"{sid}: cast_ids must be an array")
+    ids = list(dict.fromkeys(str(v).strip() for v in cast_ids
+                            if str(v).strip().upper() not in ("NONE", "NARRATOR", "SILENT")))
+    manifest = directory / "cast.json"
+    cast = json.loads(manifest.read_text(encoding="utf8")) if manifest.is_file() else []
+    if cast and ids:
+        selected = []
+        for value in ids:
+            matches = [c for c in cast if value.casefold() in (str(c["id"]).casefold(), str(c["name"]).casefold())]
+            if len(matches) != 1 or not matches[0].get("files"):
+                raise ValueError(f"{sid}: missing or ambiguous portrait for {value}")
+            if matches[0] not in selected:
+                selected.append(matches[0])
+        for angle in range(3):
+            for person in cast:
+                if person in selected and len(person["files"]) > angle:
+                    entry = (person["id"], directory / Path(person["files"][angle]).name, None)
+                    (optional if angle else required).append(entry)
+    elif not cast and shot.get("ref_paths") and shot.get("cast_ids") != []:
+        # Explicit files have no inferred identity; never pick files by directory order.
+        for name in shot["ref_paths"]:
+            required.append(("file:" + Path(name).name, directory / Path(name).name, None))
+        if len(required) < len(ids):
+            raise ValueError(f"{sid}: missing explicit portraits")
+    elif ids:
+        for value in ids:
+            if not re.fullmatch(r"[\w -]+", value):
+                raise ValueError(f"{sid}: invalid cast id")
+            file = next((directory / f"{value}_{tag}.jpg" for tag in ("2panel", "face", "body")
+                         if (directory / f"{value}_{tag}.jpg").is_file()), None)
+            if not file:
+                raise ValueError(f"{sid}: missing portrait for {value}")
+            required.append((value, file, None))
+    portrait_count = len(required) if cast and ids else 0
+    if shot.get("continuity_wait"):
+        raise ValueError(f"{sid}: waiting for approved continuity references")
+    if shot.get("location_image") and shot.get("continuity_replace_location") is not True:
+        name = Path(shot["location_image"]).name
+        required.append(("location:" + str(shot.get("location_id") or name), directory / "locations" / name,
+                         shot.get("continuity_master_sha256")))
+    continuity = shot.get("continuity_refs", [])
+    if not isinstance(continuity, list) or (shot.get("continuity_replace_location") and not continuity):
+        raise ValueError(f"{sid}: missing continuity references")
+    for ref in continuity:
+        if (not isinstance(ref, dict) or not isinstance(ref.get("id"), str) or not ref["id"].strip()
+                or not isinstance(ref.get("path"), str) or Path(ref["path"]).is_absolute()
+                or not re.fullmatch(r"[a-f0-9]{64}", str(ref.get("sha256", "")))):
+            raise ValueError(f"{sid}: invalid approved reference")
+        required.append((ref["id"], root / ref["path"], ref["sha256"]))
+    deps = shot.get("depends_on", [])
+    if isinstance(deps, str):
+        deps = [deps]
+    if not isinstance(deps, list) or not all(isinstance(i, str) for i in deps):
+        raise ValueError(f"{sid}: invalid dependencies")
+    if deps:
+        prior = [s["id"] for s in bp["shots"]]
+        if any(dep not in prior[:prior.index(sid)] for dep in deps):
+            raise ValueError(f"{sid}: depends_on must select earlier shots")
+        try:
+            records = _scene_records(root)
+            for dep in dict.fromkeys(deps):
+                source = _verified_frame(root, dep, records.get(dep))
+                required.append(("scene:" + dep, source, records[dep]["imageSha256"]))
+        except (FileNotFoundError, KeyError, ValueError) as exc:
+            print(json.dumps(dict(event="frame_waiting_dependency", scene=sid,
+                                  status="waiting", dependencies=deps)), flush=True)
+            raise ValueError(f"{sid}: waiting for approved dependency; missing or stale input") from exc
+    overflow = len(required) - MAX_IMAGE_REFERENCES
+    combine = overflow + 1 if overflow > 0 and shot.get("continuity_cast_sheet") is True else 0
+    if overflow > 0 and not 2 <= combine <= min(4, portrait_count):
+        raise ValueError(f"{sid}: too many mandatory references (max {MAX_IMAGE_REFERENCES})")
+    paths, info = [], []
+    from PIL import Image
+    for rid, file, digest in required + optional[:max(0, MAX_IMAGE_REFERENCES - len(required))]:
+        file = file.resolve()
+        if not file.is_relative_to(root if digest else directory):
+            raise ValueError(f"{sid}: invalid reference path")
+        if not file.is_file():
+            raise FileNotFoundError(f"{sid}: missing reference {rid}: {file.name}")
+        with Image.open(file) as image:
+            image.verify()
+        entry = {"id": rid}
+        if file.is_relative_to(root):
+            entry["path"] = file.relative_to(root).as_posix()
+        if digest:
+            if hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+                raise ValueError(f"{sid}: stale approved reference: {rid}")
+            entry["sourceSha256"] = digest
+        paths.append(str(file))
+        info.append(entry)
+    if combine:
+        originals = [{**m, "order": n + 1} for n, m in enumerate(info[:combine])]
+        paths = [tuple(paths[:combine]), *paths[combine:]]
+        info = [{"id": "cast-sheet", "sources": originals}, *info[combine:]]
+    return paths, info
 
 
 def _build_kf_prompt(bp: dict, shot: dict) -> str:
@@ -187,7 +286,7 @@ def _build_kf_prompt(bp: dict, shot: dict) -> str:
         f"Photorealistic vertical 9:16 cinema frame, {shot.get('shot_size', 'MS')}, "
         f"{shot.get('camera_angle', 'eye-level')}, eyeline: {shot.get('eyeline', 'natural')}. "
         f"Setting: {setting}. Seat lock: {seat_lock}. Action: {shot.get('action', '')}. "
-        f"Reveal prop: {bp.get('reveal_prop', '')}. "
+        f"Visible prop: {shot.get('reveal_prop', '')}. "
         "Kodak Vision3 500T 2383 film texture, lifted #16151C shadows, ZERO black bars, ZERO text, ZERO watermarks."
     )
 
@@ -216,14 +315,91 @@ def _build_video_prompt(bp: dict, shot: dict) -> str:
     return base + "Natural foley only, STRICT SILENCE LOCK (0% speech), NO background music, NO text, NO watermark."
 
 
+def _skipped_shots(shots):
+    requested = json.loads(os.environ.get("SWARM_SKIPPED_SHOTS", "{}"))
+    valid = {shot["id"] for shot in shots}
+    if not isinstance(requested, dict) or set(requested) - {"image", "video"}:
+        raise ValueError("Invalid skipped media map")
+    for ids in requested.values():
+        if (not isinstance(ids, list) or not all(isinstance(s, str) and s in valid for s in ids)
+                or len(ids) != len(set(ids))):
+            raise ValueError("Invalid skipped media scene")
+    return set(requested.get("image", [])), set(requested.get("video", []))
+
+
+def _media_batch(stage, directory, shots, worker, workers, skipped=()):
+    """Collect every independent job even if the first result is on hold.
+
+    Only per-shot driver receipts authorize GET/resume; this manifest is a
+    completion barrier and never itself grants permission to submit.
+    """
+    marker = str(Path(directory) / f"stage{stage}_media_state.json")
+    states = {shot["id"]: {"status": "skipped" if shot["id"] in skipped else "pending"} for shot in shots}
+    if not shots or len(states) != len(shots):
+        raise ValueError("Invalid or duplicate media shot list")
+    batch = {"stage": stage, "status": "in_progress", "scenes": states}
+    checkpoint(marker, batch)
+    results, errors = {}, {}
+    for sid in skipped:
+        if sid in states:
+            errors[sid] = RuntimeError(f"{sid}: explicitly skipped; incomplete media")
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        tasks = {pool.submit(worker, shot): shot["id"] for shot in shots if shot["id"] not in skipped}
+        for future in as_completed(tasks):
+            sid = tasks[future]
+            try:
+                scene, result = future.result()
+                if scene != sid:
+                    raise ValueError("Unexpected scene output")
+                results[sid] = result
+                states[sid] = {"status": "ready"}
+            except Exception as exc:
+                errors[sid] = exc
+                receipt = (Path(directory) / f"kf_{sid}.jpg.raw.jpg.request.json" if stage == 1 else
+                           Path(directory) / "clips_raw" / f"{sid}_muse_raw.mp4.scene.json")
+                try:
+                    saved = json.loads(receipt.read_text(encoding="utf8"))
+                except (OSError, ValueError):
+                    saved = {}
+                phase = saved.get("status") if isinstance(saved, dict) else None
+                if phase in {"submitting", "submission_unknown", "submitted", "remote_submitted",
+                             "retry_wait", "needs_review", "repair_review"} or hasattr(exc, "category"):
+                    category = getattr(exc, "category", "network" if isinstance(exc, OSError) else "unknown")
+                    if category not in {"network", "service", "account", "content", "reconciliation_required"}:
+                        category = "unknown"
+                    states[sid] = dict(status="paused_unknown", acceptance="unknown", category=category)
+                    print(json.dumps(dict(event="scene_recovery", stage=stage, scene=sid, **states[sid])), flush=True)
+                else:
+                    states[sid] = {"status": "needs_review"}
+                    if stage == 2:
+                        print(json.dumps(dict(event="scene_failed", scene=sid, error=type(exc).__name__)), flush=True)
+            checkpoint(marker, batch)
+    if errors:
+        batch["status"] = "blocked"
+        checkpoint(marker, batch)
+        failed = [sid for sid in states if sid in errors]
+        if stage == 1 and len(failed) == 1:
+            raise errors[failed[0]]
+        raise RuntimeError("Incomplete media; review scenes: " + ", ".join(failed))
+    batch["status"] = "media_ready" if stage == 2 else "complete"
+    checkpoint(marker, batch)
+    return results, batch
+
+
+def _require_finished_batch(directory, stage):
+    marker = Path(directory) / f"stage{stage}_media_state.json"
+    if marker.exists() and json.loads(marker.read_text(encoding="utf8")).get("status") != "complete":
+        raise RuntimeError(f"Stage {stage} incomplete; reconcile pending scenes first")
+
+
 def run_stage1_keyframes(episode_dir: str, bp: dict, cast_dir: str, assets_dir: str, max_workers: int = 5) -> str:
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
     kf_dir = os.path.join(episode_dir, "02_keyframes")
     os.makedirs(kf_dir, exist_ok=True)
     ep_id = bp["episode_id"]
-    default_cast = bp.get("cast_ids") or []
     shots = bp["shots"]
+    skipped, _ = _skipped_shots(shots)
 
     def _gen(shot: dict) -> tuple[str, str]:
         sid = shot["id"]
@@ -235,17 +411,75 @@ def run_stage1_keyframes(episode_dir: str, bp: dict, cast_dir: str, assets_dir: 
                 return sid, out_jpg
             except OSError:
                 os.replace(out_jpg,out_jpg+f".invalid-{time.time_ns()}")
-        refs = _resolve_cast_refs(shot, cast_dir, default_cast)
-        location=os.path.join(cast_dir,"locations",os.path.basename(str(shot.get("location_image") or "")))
-        if os.path.isfile(location):
-            refs=refs[:3]+[location]
+        deps = shot.get("depends_on", [])
+        deps = [deps] if isinstance(deps, str) else deps
+        if isinstance(deps, list) and any(isinstance(dep, str) and dep in skipped for dep in deps):
+            print(json.dumps(dict(event="frame_waiting_dependency", scene=sid,
+                                  status="waiting", dependencies=deps)), flush=True)
+            raise ValueError(f"{sid}: waiting for skipped image dependency")
+        refs, meta = _plan_references(shot, cast_dir, bp, episode_dir)
         prompt = _build_kf_prompt(bp, shot)
+        continuity = shot.get("continuity_prompt")
+        if isinstance(continuity, str) and continuity.strip():
+            prompt += "\n" + continuity.strip()
+        for reference in meta:
+            if reference.get("sources"):
+                ordered = ", ".join("P" + str(s["order"]) + "=" + s["id"] for s in reference["sources"])
+                prompt += "\nCast identity reference sheet only, not framing. " + ordered + ". Do not render labels."
         raw_jpg = out_jpg + ".raw.jpg"
-        muse_gen_keyframe(f"{ep_id}_{sid}", prompt, refs, raw_jpg, retries=6)
+        muse_gen_keyframe(f"{ep_id}_{sid}", prompt, refs, raw_jpg, retries=6, reference_info=meta)
         im = Image.open(raw_jpg).convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
         im = im.filter(ImageFilter.UnsharpMask(radius=1.05, percent=60, threshold=2))
         im.save(out_jpg+".partial",format="JPEG",quality=94)
-        os.replace(out_jpg+".partial",out_jpg)
+        intent = Path(raw_jpg + ".request.json")
+        submission = json.loads(intent.read_text(encoding="utf8")) if intent.is_file() else {}
+        partial = Path(out_jpg + ".partial")
+        try:
+            with Image.open(partial) as candidate:
+                candidate.load()
+                if candidate.format != "JPEG" or candidate.size != (W, H) or W * 16 != H * 9:
+                    raise ValueError(f"{sid}: invalid keyframe dimensions")
+            # Technical checks only. Visual and story approval is still Gate 1.
+            if "references" in submission:
+                records = submission["references"]
+                if (submission.get("status") != "artifact_ready" or submission.get("scene") != f"{ep_id}_{sid}"
+                        or submission.get("rawSha256") != hashlib.sha256(Path(raw_jpg).read_bytes()).hexdigest()
+                        or not isinstance(records, list) or len(records) != len(meta)):
+                    raise ValueError(f"{sid}: invalid media receipt")
+                for index, (record, info, file) in enumerate(zip(records, meta, refs), 1):
+                    if (record.get("id") != info["id"] or record.get("order") != index
+                            or not re.fullmatch(r"[a-f0-9]{64}", str(record.get("sha256", "")))
+                            or (not isinstance(file, tuple) and record.get("sourceSha256")
+                                != hashlib.sha256(Path(file).read_bytes()).hexdigest())
+                            or (isinstance(file, tuple) and (
+                                len(record.get("sources", [])) != len(file) or any(
+                                source.get("id") != expected["id"] or source.get("order") != expected["order"]
+                                or source.get("sourceSha256") != hashlib.sha256(Path(original).read_bytes()).hexdigest()
+                                for source, expected, original in zip(record["sources"], info["sources"], file))))):
+                        raise ValueError(f"{sid}: stale reference receipt")
+                pins = [submission.get(field) for field in ("scene", "key", "credentialScope", "endpointHash")]
+                lineage = {}
+                if (pins[0] == f"{ep_id}_{sid}"
+                        and isinstance(pins[1], str) and pins[1]
+                        and all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                                for value in pins[2:])):
+                    encoded = json.dumps(["image", *pins], ensure_ascii=False, separators=(",", ":")).encode("utf8")
+                    lineage["lineage"] = hashlib.sha256(encoded).hexdigest()
+                checkpoint(out_jpg + ".references.json", {
+                    **lineage, "status": "attached", "scene": sid, "references": records,
+                    "imageSha256": hashlib.sha256(partial.read_bytes()).hexdigest(),
+                    "localQc": {"status": "passed", "width": W, "height": H,
+                                "checks": ["decode", "dimensions", "rawSha256", "referenceReceipt"]},
+                })
+            elif os.environ.get("SWARM_QC_RUN_DIR"):
+                raise ValueError(f"{sid}: no verified attachment receipt; review required")
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            print(json.dumps(dict(event="frame_local_qc", scene=sid, status="needs_review",
+                                  reason=str(exc)[:160])), flush=True)
+            raise
+        os.replace(partial, out_jpg)
+        print(json.dumps(dict(event="frame_local_qc", scene=sid,
+                              status="passed" if "references" in submission else "unknown")), flush=True)
         if os.path.exists(raw_jpg):
             os.remove(raw_jpg)
         if os.path.exists(raw_jpg+".request.json"):
@@ -253,8 +487,7 @@ def run_stage1_keyframes(episode_dir: str, bp: dict, cast_dir: str, assets_dir: 
         return sid, out_jpg
 
     workers = max(1, min(MAX_MUSE_STREAMS, int(max_workers)))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = dict(pool.map(_gen, shots))
+    results, _ = _media_batch(1, kf_dir, shots, _gen, workers, skipped)
 
     cols = 5 if len(shots) >= 5 else max(1, len(shots))
     rows = max(1, (len(shots) + cols - 1) // cols)
@@ -306,32 +539,105 @@ def run_stage2_shoot_and_whisper(episode_dir: str, bp: dict, max_workers: int = 
     ep_id = bp["episode_id"]
     shots = bp["shots"]
 
+    skipped_images, skipped_videos = _skipped_shots(shots)
+    if skipped_images:
+        raise ValueError("Stage 1 incomplete; some source images explicitly skipped")
+    _require_finished_batch(kf_dir, 1)
+    # Check all approved source images before the first paid video submission.
+    root = _run_root(episode_dir)
+    report_dir = root / "04_qc_reports"
+    approved = {}
+    if os.environ.get("SWARM_QC_RUN_DIR") or (report_dir / "scene_qc.json").exists():
+        gate = json.loads((report_dir / "gate1_score.json").read_text(encoding="utf8"))
+        if (gate.get("verdict") != "PASS" or gate.get("hard_fails") != [] or gate.get("machineFail")
+                or type(gate.get("score")) not in (int, float) or not 95 <= gate["score"] <= 100):
+            raise ValueError("Gate 1 has not passed")
+        approved = _scene_records(root)
+        if set(approved) != {s["id"] for s in shots}:
+            raise ValueError("Gate 1 scene list does not match the blueprint")
+    from PIL import Image
+    plans = {}
+    for shot in shots:
+        sid = shot["id"]
+        if sid in skipped_videos:
+            continue
+        frame = Path(kf_dir) / f"kf_{sid}.jpg"
+        if approved:
+            _verified_frame(root, sid, approved[sid], frame)
+            refs = approved[sid].get("references") or []
+            for ref in [original for entry in refs for original in (entry.get("sources") or [entry])]:
+                if not ref.get("path") or not ref.get("sourceSha256"):
+                    continue  # Legacy render: do not invent a link to a source.
+                source = (root / ref["path"]).resolve()
+                if (not source.is_relative_to(root) or not source.is_file()
+                        or hashlib.sha256(source.read_bytes()).hexdigest() != ref["sourceSha256"]):
+                    raise ValueError(f"{sid}: changed reference; repeat Gate 1 for this shot")
+        with Image.open(frame) as source:
+            source.verify()
+        raw = float(shot.get("dur", 6))
+        if not math.isfinite(raw) or raw <= 0:
+            raise ValueError(f"{sid}: invalid duration")
+        duration = max(1, min(10, round(raw)))
+        plans[sid] = (str(frame), duration, approved.get(sid, {}).get("imageSha256"))
+
+    selected = shots
+    notes = json.loads(os.environ.get("SWARM_RETAKE_NOTES", "{}"))
+    if not isinstance(notes, dict) or any(not isinstance(n, str) or not n.strip() or len(n) > 4000
+                                           for n in notes.values()):
+        raise ValueError("Invalid retake notes")
+
+    def clip_prompt(shot, note=None):
+        base = _build_video_prompt(bp, shot)
+        return base + "\nValidated repair (preserve other approved details): " + note if note else base
+
+    if "SWARM_RETAKE_SHOTS" in os.environ:
+        targets = json.loads(os.environ["SWARM_RETAKE_SHOTS"])
+        if (not approved or not isinstance(targets, list) or not targets
+                or not all(isinstance(s, str) and s in {shot["id"] for shot in shots} for s in targets)
+                or len(targets) != len(set(targets))):
+            raise ValueError("Invalid or unapproved retake list")
+        if not set(notes) <= set(targets):
+            raise ValueError("Retake notes contain unselected scenes")
+        selected = [s for s in shots if s["id"] in targets]
+        # Do not dispatch unselected clips, even if a cached clip was moved,
+        # the workflow is interrupted, or its prompt/approved source changed.
+        for shot in shots:
+            sid = shot["id"]
+            if sid in targets or sid in skipped_videos:
+                continue
+            file = Path(clips_dir) / f"{sid}_muse_raw.mp4"
+            receipt = Path(str(file) + ".scene.json")
+            if not file.is_file() or not receipt.is_file():
+                raise ValueError(f"{sid}: missing unaffected clip or receipt")
+            state = json.loads(receipt.read_text(encoding="utf8"))
+            frame, duration, _ = plans[sid]
+            signature = hashlib.sha256(json.dumps([clip_prompt(shot, state.get("repairNote")), duration]).encode()
+                                       + Path(frame).read_bytes()).hexdigest()
+            if (state.get("status") != "artifact_ready" or state.get("signature") != signature
+                    or state.get("sha256") != hashlib.sha256(file.read_bytes()).hexdigest()):
+                raise ValueError(f"{sid}: stale unaffected clip; review required")
+
+    elif notes:
+        raise ValueError("Retake notes require selected scenes")
+
     def _shoot(shot: dict) -> tuple[str, dict]:
         sid = shot["id"]
-        kf_p = os.path.join(kf_dir, f"kf_{sid}.jpg")
-        if not os.path.exists(kf_p):
-            raise FileNotFoundError(f"Thiếu keyframe đầu vào từ Stage 1: {kf_p}")
+        kf_p, dur, digest = plans[sid]
         mp4_p = os.path.join(clips_dir, f"{sid}_muse_raw.mp4")
-        vprompt = _build_video_prompt(bp, shot)
-        dur = int(max(5, min(10, round(float(shot.get("dur", 6))))))
-        return sid, muse_gen_video(f"{ep_id}_{sid}", vprompt, kf_p, dur, mp4_p)
+        note = notes.get(sid)
+        if not note and not os.environ.get("SWARM_RETAKE_SHOTS"):
+            receipt = Path(mp4_p + ".scene.json")
+            if receipt.is_file():
+                note = json.loads(receipt.read_text(encoding="utf8")).get("repairNote")
+        return sid, muse_gen_video(f"{ep_id}_{sid}", clip_prompt(shot, note), kf_p, dur, mp4_p,
+                                   approved_sha256=digest, repair_note=note)
 
     workers = max(1, min(MAX_MUSE_STREAMS, int(max_workers)))
-    print(f"=== STAGE 2: QUAY {len(shots)} CLIP MUSE ({workers} LUỒNG SONG SONG, TỐI ĐA 5) ===", flush=True)
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        tasks=[(s["id"],pool.submit(_shoot,s)) for s in shots]
-        failures=[]
-        for sid, future in tasks:
-            try:
-                future.result()
-            except Exception as error:
-                failures.append(sid)
-                print(json.dumps(dict(event="scene_failed",scene=sid,error=str(error)[:250]),ensure_ascii=False),flush=True)
-        if failures:
-            raise RuntimeError("Cần kiểm tra các cảnh: "+", ".join(failures))
+    print(f"=== STAGE 2: QUAY {len(selected)} CLIP MUSE ({workers} LUỒNG SONG SONG, TỐI ĐA 5) ===", flush=True)
+    selected_ids = {shot["id"] for shot in selected}
+    selected = selected + [shot for shot in shots if shot["id"] in skipped_videos - selected_ids]
+    _, batch = _media_batch(2, prod_dir, selected, _shoot, workers, skipped_videos)
 
-    import hashlib
-    from muse_driver import checkpoint
     wm = None
     forensic: dict[str, dict] = {}
     for shot in shots:
@@ -350,8 +656,6 @@ def run_stage2_shoot_and_whisper(episode_dir: str, bp: dict, max_workers: int = 
         has_speech = bool(str(shot.get("dialogue") or "").strip())
         words: list[dict] = []
         if has_speech:
-            vprompt = _build_video_prompt(bp, shot)
-            dur = int(max(5, min(10, round(float(shot.get("dur", 6))))))
             if wm is None:
                 wm = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4)
             segs, _ = wm.transcribe(
@@ -387,6 +691,8 @@ def run_stage2_shoot_and_whisper(episode_dir: str, bp: dict, max_workers: int = 
 
     forensic_path = os.path.join(prod_dir, "forensic_whisper.json")
     checkpoint(forensic_path,forensic)
+    batch["status"] = "complete"
+    checkpoint(os.path.join(prod_dir, "stage2_media_state.json"), batch)
     return forensic
 
 
@@ -596,6 +902,59 @@ def render_cta_overlay_png(question_vi: str, out_png: str, assets_dir: str, is_s
     return out_png
 
 
+def clip_frame_sheet(ffmpeg_bin, clips_dir, shots, qc_dir):
+    """Contact sheet for Gate 2; a motion sample is evidence, not automatic approval."""
+    from PIL import Image, ImageChops, ImageDraw, ImageStat
+    w, h = 216, 384
+    sheet = Image.new("RGB", (4 * w, len(shots) * (h + 26)), (20, 19, 26))
+    draw = ImageDraw.Draw(sheet)
+    size = w * h * 3
+    for row, shot in enumerate(shots):
+        sid = shot["id"]
+        clip = os.path.join(clips_dir, f"{sid}_muse_raw.mp4")
+        # The stream is limited to 10s by Muse. Preserve first and last source
+        # frames, not just the last full second; use small grayscale deltas for motion.
+        command = [ffmpeg_bin, "-nostdin", "-v", "error", "-i", clip, "-an", "-vf",
+                   f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
+                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-frames:v", "650", "pipe:1"]
+        first = last = peak = previous = middle = None
+        maximum, count = -1, 0
+        # Count decoded frames rather than assuming the source is constant-rate.
+        with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
+            while True:
+                data = proc.stdout.read(size)
+                if not data:
+                    break
+                if len(data) != size:
+                    proc.kill()
+                    raise ValueError(f"{sid}: truncated frame")
+                frame = Image.frombytes("RGB", (w, h), data)
+                if first is None:
+                    first = frame
+                tiny = frame.convert("L").resize((40, 72))
+                if previous is not None:
+                    delta = ImageStat.Stat(ImageChops.difference(previous, tiny)).mean[0]
+                    if delta > maximum:
+                        maximum, peak = delta, frame
+                previous, last = tiny, frame
+                count += 1
+            if proc.wait() or not count or count >= 650:
+                raise ValueError(f"{sid}: incomplete video frame review")
+        middle_bytes = subprocess.check_output([ffmpeg_bin, "-nostdin", "-v", "error", "-i", clip,
+                                               "-vf", f"select=eq(n\\,{count // 2}),scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
+                                               "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+        middle = Image.frombytes("RGB", (w, h), middle_bytes)
+        y = row * (h + 26)
+        for col, (label, image) in enumerate((("start", first), ("middle", middle), ("end", last),
+                                             ("motion", peak or middle))):
+            draw.text((col * w + 5, y + 5), f"{sid} {label}", fill="white")
+            sheet.paste(image, (col * w, y + 26))
+    target = os.path.join(qc_dir, "QC_CLIP_FRAMES.jpg")
+    sheet.save(target + ".partial", format="JPEG", quality=90)
+    os.replace(target + ".partial", target)
+    return target
+
+
 def run_stage3_assemble_and_inspect(
     episode_dir: str,
     bp: dict,
@@ -603,6 +962,9 @@ def run_stage3_assemble_and_inspect(
     assets_dir: str,
     qc_gate_py: str,
 ) -> dict:
+    if any(_skipped_shots(bp["shots"])):
+        raise RuntimeError("Stage 3 blocked: not all media was selected")
+    _require_finished_batch(Path(episode_dir) / "03_production", 2)
     import numpy as np
     import soundfile as sf
     from PIL import Image, ImageDraw
@@ -854,6 +1216,7 @@ def run_stage3_assemble_and_inspect(
     print(f"=== QC INSPECT RC={r_qc.returncode} ===\n{r_qc.stdout}", flush=True)
 
     # Xuất bảng QC_TRANSITION_PAIRS.jpg và QC_ENDCARD_6FRAMES_STRIP.jpg
+    clip_frame_sheet(ffmpeg_bin, clips_dir, bp["shots"], qc_dir)
     trans_p = os.path.join(qc_dir, "QC_TRANSITION_PAIRS.jpg")
     pairs = []
     for i in range(len(segments) - 1):

@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
-import requests
+from muse_driver import muse_chat_text
 from PIL import Image, ImageDraw
 
 PACK = Path(__file__).resolve().parents[1]
@@ -121,14 +121,9 @@ Mỗi segment một cut theo thứ tự, BRIDGE chỉ cần id. start/end tính 
     messages = [{"role":"system","content":system},{"role":"user","content":[
         {"type":"text","text":prompt+json.dumps(context,ensure_ascii=False)},*images]}]
     for attempt in range(2):
-        r = requests.post(os.environ["MUSE_API_BASE"].rstrip("/")+"/chat/completions",
-            headers={"Authorization":"Bearer "+os.environ["MUSE_API_KEY"]},
-            json={"model":os.getenv("SWARM_EDIT_MODEL","muse-chat"),"messages":messages,
-                  "temperature":.25,"stream":False,"user":"producer-"+prod.parent.name+str(attempt)},
-            timeout=(10,180),allow_redirects=False)
-        if r.status_code != 200:
-            raise RuntimeError(f"Producer API HTTP {r.status_code}")
-        content = r.json()["choices"][0]["message"]["content"]
+        content = muse_chat_text(os.environ["MUSE_API_BASE"], os.environ["MUSE_API_KEY"],
+            {"model":os.getenv("SWARM_EDIT_MODEL","muse-chat"),"messages":messages,
+             "temperature":.25,"user":"producer-"+prod.parent.name+str(attempt)}, timeout=180)
         try:
             plan = json.loads(content[content.index("{"):content.rindex("}")+1])
             segments = validate(plan,base,forensic,sfx,bgm)

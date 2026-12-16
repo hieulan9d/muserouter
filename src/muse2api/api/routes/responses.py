@@ -269,6 +269,7 @@ async def create_response(body: ResponseRequest, request: Request,
                           svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any] | StreamingResponse:
     request.state.model = body.model  # logged even if it does not resolve
     spec = resolve_model(body.model, "chat")
+    svc.pool.require_ready("chat")
     request.state.model = body.model or spec.id
     flat = flatten_messages(_to_messages(body))
     if not flat.text and not flat.images:

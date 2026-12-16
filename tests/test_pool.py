@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from muse2api.accounts import Account, AccountPool, AccountStatus, JsonAccountStore
-from muse2api.drivers.base import ChatRequest
+from muse2api.drivers.base import ChatRequest, ImageRequest, VideoRequest
 from muse2api.drivers.mock import MockDriver
 from muse2api.errors import NoAccountAvailable, UpstreamAuthError, UpstreamError
 from muse2api.services.gateway import Gateway
@@ -113,7 +113,7 @@ async def test_acquire_fails_fast_when_cooldown_outlasts_timeout(tmp_path: Path)
     assert time.monotonic() - started < 0.1
 
 
-async def test_timeout_does_not_cool_the_account(tmp_path: Path):
+async def test_timeout_temporarily_cools_the_account(tmp_path: Path):
     from muse2api.errors import UpstreamTimeout
 
     pool = await _pool(tmp_path, n=1)
@@ -121,8 +121,61 @@ async def test_timeout_does_not_cool_the_account(tmp_path: Path):
         async with pool.lease():
             raise UpstreamTimeout("video generation timed out")
     acc = pool.get("a0")
-    assert acc.status == AccountStatus.ACTIVE and acc.fail_count == 1  # type: ignore[attr-defined]
+    assert acc and acc.status == AccountStatus.COOLING and acc.fail_count == 1
+    assert acc.enabled and not acc.is_available() and not pool.has_alternative([])
+    acc.cooldown_until = time.time() - 1
     assert (await pool.acquire()).id == "a0"
+
+
+@pytest.mark.parametrize("kind", ["image", "video"])
+async def test_media_switch_and_late_success(tmp_path: Path, kind: str):
+    from muse2api.errors import UpstreamTimeout
+    from muse2api.accounts.keepalive import renew_account
+
+    pool = await _pool(tmp_path, n=3, cooldown=300)
+    seen = []
+
+    class Flaky(MockDriver):
+        async def attempt(self, account, req):
+            seen.append(account.id)
+            if len(seen) < 3:
+                raise UpstreamTimeout("offline", code="media_preflight_connection")
+            return await getattr(super(), "generate_" + kind)(account, req)
+
+        generate_image = attempt
+        generate_video = attempt
+
+    gw = Gateway(pool, Flaky(delay=0))
+    if kind == "image":
+        assert await gw.generate_image(ImageRequest(prompt="test", model="m"))
+    else:
+        assert await gw.generate_video(VideoRequest(prompt="test", model="m"))
+    assert len(set(seen)) == 3 and pool.stats()["available"] == 1
+    assert (await pool.acquire()).id == seen[-1]
+    first = pool.get(seen[0])
+    assert first
+    until = first.cooldown_until
+    pool._apply_result(first, None)
+    await renew_account(pool, gw.driver, first.id, automatic=True)
+    assert not first.is_available() and first.cooldown_until == until
+    again = AccountPool(JsonAccountStore(tmp_path / "acc.json"))
+    await again.load()
+    assert again.stats()["available"] == 1
+
+
+async def test_busy_image_not_duplicated(tmp_path: Path):
+    from muse2api.errors import UpstreamTimeout
+
+    class Busy(MockDriver):
+        async def generate_image(self, account, req):
+            failure = UpstreamTimeout("generating", code="image_wait_expired")
+            failure.retryable = False
+            raise failure
+
+    pool = await _pool(tmp_path)
+    with pytest.raises(UpstreamTimeout):
+        await Gateway(pool, Busy()).generate_image(ImageRequest(prompt="test", model="m"))
+    assert pool.stats()["available"] == 1
 
 
 async def test_other_upstream_errors_still_cool_down(tmp_path: Path):

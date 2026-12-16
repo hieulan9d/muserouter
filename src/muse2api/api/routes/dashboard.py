@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from fastapi import APIRouter
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 router = APIRouter(tags=["dashboard"])
 
@@ -20,6 +20,11 @@ _PAGE = Path(__file__).resolve().parents[2] / "web" / "dashboard.html"
 @lru_cache(maxsize=1)
 def _html() -> str:
     return _PAGE.read_text(encoding="utf-8")
+
+
+@router.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+async def dashboard_entry() -> RedirectResponse:
+    return RedirectResponse("/dashboard", status_code=307, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)

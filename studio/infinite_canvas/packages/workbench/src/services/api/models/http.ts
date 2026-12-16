@@ -76,6 +76,10 @@ async function waitForChange(task: ModelTask, signal?: AbortSignal) {
     try { return await promise; } finally { signal?.removeEventListener("abort", abort); }
 }
 
+export function hasUnsettledSubmission(task: Pick<ModelTask,"recovery">) {
+    return task.recovery?.acceptance==="unknown" || task.recovery?.phase==="paused_unknown" || task.recovery?.phase==="reconciling";
+}
+
 const tasks: NonNullable<ModelAdapter["tasks"]> = {
     read(taskId, signal) {
         return readTaskResponse(`/api/models/task/${encodeURIComponent(taskId)}`, { signal });
@@ -98,6 +102,7 @@ const tasks: NonNullable<ModelAdapter["tasks"]> = {
             }
             if (snapshot.status === "completed") return snapshot;
             if (snapshot.status !== "running") {
+                if (hasUnsettledSubmission(snapshot)) throw new ModelExecutionError("MODEL_TASK_PAUSED","Chưa xác minh kết quả gửi. Giữ mã tác vụ cũ để đối soát; chưa tạo lại.");
                 if (snapshot.status === "failed" || snapshot.status === "interrupted" || snapshot.status === "cancelled") onTerminalFailure?.(snapshot);
                 throw new ModelExecutionError(snapshot.code!, snapshot.message);
             }

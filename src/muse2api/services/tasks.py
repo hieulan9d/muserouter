@@ -11,7 +11,9 @@ import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+import re
+from contextvars import ContextVar
 from enum import Enum
 from itertools import islice
 from pathlib import Path
@@ -25,6 +27,18 @@ if TYPE_CHECKING:
     from .resources import ResourceController
 
 log = logging.getLogger(__name__)
+
+media_phase: ContextVar[Callable[..., None] | None] = ContextVar("media_phase", default=None)
+
+
+def note_media_phase(**fields) -> None:
+    if callback := media_phase.get():
+        callback(**fields)
+
+
+# Adapter must verify expected provider principal before making an authenticated lookup.
+Reconciler = Callable[[str, str, str, str], Awaitable[dict[str, Any] | None]]
+
 
 Runner = Callable[[Callable[[int], None]], Awaitable[dict[str, Any]]]
 
@@ -45,6 +59,7 @@ class Task(BaseModel):
     created_at: float = Field(default_factory=time.time)
     updated_at: float = Field(default_factory=time.time)
     request: dict[str, Any] = Field(default_factory=dict)
+    execution: dict[str, Any] = Field(default_factory=dict)
     result: dict[str, Any] | None = None
     error: dict[str, Any] | None = None
 
@@ -56,10 +71,13 @@ class Task(BaseModel):
 class TaskManager:
     def __init__(self, path: Path, *, max_kept: int = 500,
                  resources: ResourceController | None = None,
+                 reconcile: Reconciler | None = None,
                  on_finish: Callable[[Task], Awaitable[None]] | None = None) -> None:
         self.path = path
         self.max_kept = max_kept
         self.resources = resources
+        self.reconcile = reconcile
+        self._recovery_worker: asyncio.Task[None] | None = None
         # Runs in the task's own context, so it still sees the submitting request's state.
         self.on_finish = on_finish
         self._tasks: dict[str, Task] = {}
@@ -92,12 +110,34 @@ class TaskManager:
                        (task.id, task.model_dump_json()))
 
     @staticmethod
+    def _normalize_outcome(task: Task) -> None:
+        if task.kind not in ("image", "video"):
+            return
+        if task.status == TaskStatus.SUCCEEDED:
+            task.execution.update(state="completed")
+        elif (task.status == TaskStatus.CANCELLED or
+              (task.execution.get("phase") == "dispatching" and
+               task.execution.get("state") != "confirmed_failure")) or (task.error or {}).get("code") in (
+            "media_submission_unknown", "interrupted", "image_partial"
+        ):
+            task.error = {**(task.error or {"code": "cancelled", "message": "cancelled"}),
+                          "providerCode": (task.error or {}).get("providerCode", (task.error or {}).get("code")),
+                          "code": (task.error or {}).get("code") if (task.error or {}).get("code") in
+                          ("interrupted", "media_submission_unknown") else "media_submission_unknown",
+                          "category": "reconciliation_required", "retryable": False, "acceptance": "unknown"}
+            task.execution.update(state="paused_unknown",
+                                  recovery="manual_redacted" if task.execution.get("recovery") == "manual_redacted" else
+                                  "scheduled_lookup" if all(task.execution.get(k) for k in
+                                  ("remoteRef", "principalProof", "accountId")) else "manual_unmatchable")
+
+    @staticmethod
     def _interrupt(task: Task) -> bool:
         if task.finished:
             return False
         task.status = TaskStatus.FAILED
         task.error = {"message": "interrupted by server restart", "code": "interrupted"}
         task.updated_at = time.time()
+        TaskManager._normalize_outcome(task)
         return True
 
     def _open(self) -> sqlite3.Connection:
@@ -129,6 +169,11 @@ class TaskManager:
                 if self._interrupt(task):
                     interrupted.append(task.id)
                     db.execute("UPDATE tasks SET body=? WHERE id=?", (task.model_dump_json(), task.id))
+                elif task.finished and (task.error or task.status == TaskStatus.CANCELLED):
+                    old_execution = dict(task.execution)
+                    self._normalize_outcome(task)
+                    if task.execution != old_execution:
+                        db.execute("UPDATE tasks SET body=? WHERE id=?", (task.model_dump_json(), task.id))
                 self._tasks[task.id] = task
                 if digest:
                     self._keys[digest] = task.id
@@ -138,6 +183,73 @@ class TaskManager:
                 self._finished.pop(task_id)
                 self._finished[task_id] = None
         self._trim()
+        if self.reconcile and self._recovery_worker is None:
+            self._recovery_worker = asyncio.create_task(self._run_reconciliation())
+
+    async def _run_reconciliation(self) -> None:
+        while True:
+            await self.reconcile_due()
+            await asyncio.sleep(5)
+
+    async def reconcile_due(self) -> None:
+        """Use original account and verified reference only; never submit work."""
+        if self.reconcile is None:
+            return
+        now = time.time()
+        candidates = [task for task in self._tasks.values() if
+                      task.execution.get("state") == "paused_unknown" and
+                      task.execution.get("accountId") and task.execution.get("remoteRef") and
+                      task.execution.get("principalProof") and
+                      task.execution.get("attempt", 0) < 4 and task.execution.get("nextAt", 0) <= now]
+        for task in sorted(candidates, key=lambda t: t.execution.get("nextAt", 0))[:3]:
+            execution = task.execution
+            attempt = execution.get("attempt", 0) + 1
+            delay = (10, 30, 120, 300)[attempt - 1]
+            self._note_phase(task, attempt=attempt, delayMs=delay * 1000, nextAt=time.time() + delay)
+            try:
+                outcome = await asyncio.wait_for(self.reconcile(
+                    execution["accountId"], task.kind, execution["remoteRef"], execution["principalProof"]), timeout=8)
+            except Exception:
+                continue
+            # The trusted adapter must return exact identity on every positive look-up.
+            if not isinstance(outcome, dict) or any(outcome.get(k) != v for k, v in (
+                ("accountId", execution["accountId"]), ("kind", task.kind), ("remoteRef", execution["remoteRef"]),
+                ("principalProof", execution["principalProof"])
+            )):
+                continue
+            if outcome.get("status") == "completed" and self._valid_recovery_result(task.kind, outcome.get("result")):
+                task.status = TaskStatus.SUCCEEDED
+                task.progress, task.result, task.error = 100, outcome["result"], None
+                await self._complete(task)
+            elif outcome.get("status") in ("confirmed_not_accepted", "provider_terminal_failure"):
+                task.status = TaskStatus.FAILED
+                task.error = {"code": outcome["status"], "category": "confirmed_failure",
+                              "message": "Provider reconciled this exact submission", "retryable": True,
+                              "acceptance": "not_accepted" if outcome["status"] == "confirmed_not_accepted" else "terminal_failure"}
+                self._note_phase(task, state="confirmed_failure")
+                await self._complete(task)
+
+    @staticmethod
+    def _valid_recovery_result(kind: str, result) -> bool:
+        def valid_media(item):
+            return (isinstance(item, dict) and isinstance(item.get("url"), str) and
+                    re.fullmatch(r"/v1/media/[A-Za-z0-9_-]+\.(?:" + suffix + r")", item["url"], re.ASCII))
+
+        suffix = "mp4|webm" if kind == "video" else "png|jpe?g|webp"
+        if not isinstance(result, dict):
+            return False
+        if kind == "video":
+            return bool(valid_media(result))
+        rows = result.get("data")
+        return bool(isinstance(rows, list) and rows and all(valid_media(row) for row in rows))
+
+    @contextmanager
+    def track_phase(self, task: Task):
+        token = media_phase.set(lambda **fields: self._note_phase(task, **fields))
+        try:
+            yield
+        finally:
+            media_phase.reset(token)
 
     def _delete(self, ids: set[str]) -> None:
         if not ids:
@@ -150,9 +262,11 @@ class TaskManager:
         self._keys = {k: v for k, v in self._keys.items() if v not in ids}
 
     def _trim(self) -> None:
-        excess = len(self._finished) - self.max_kept
+        # Keep ambiguous records and their scopes: hiding them is not proof of nonacceptance.
+        closed = [tid for tid in self._finished if self._tasks[tid].execution.get("state") != "paused_unknown"]
+        excess = len(closed) - self.max_kept
         if excess > 0:
-            self._delete(set(islice(self._finished, excess)))
+            self._delete(set(islice(closed, excess)))
 
     def _insert(self, task: Task, digest: str | None = None) -> None:
         with self._lock, self._open() as db:
@@ -162,7 +276,21 @@ class TaskManager:
         if digest:
             self._keys[digest] = task.id
 
+    def _note_phase(self, task: Task, **fields) -> None:
+        if fields.get("phase") == "dispatching" and "dispatchAt" in fields:
+            audit = task.execution.get("dispatchHistory", [])
+            evidence = {"accountId": task.execution.get("accountId"),
+                        **{k: fields[k] for k in ("dispatchAt", "dispatchPrompt", "inputDigests", "inputDigest")
+                           if k in fields}}
+            task.execution["dispatchHistory"] = [*audit[-15:], evidence]
+        if artifact := fields.pop("localArtifact", None):
+            task.execution.setdefault("localArtifacts", []).append(artifact)
+        task.execution.update(fields)
+        with self._lock, self._open() as db:
+            db.execute("UPDATE tasks SET body=? WHERE id=?", (task.model_dump_json(), task.id))
+
     async def _complete(self, task: Task) -> None:
+        self._normalize_outcome(task)
         task.updated_at = time.time()
         with self._lock, self._open() as db:
             db.execute("UPDATE tasks SET body=? WHERE id=?", (task.model_dump_json(), task.id))
@@ -230,9 +358,11 @@ class TaskManager:
             task.updated_at = time.time()
 
         self._unstarted.remove(task.id)
+        token = media_phase.set(lambda **fields: self._note_phase(task, **fields))
         try:
             async with self.resources.slot(task.kind) if self.resources else nullcontext():
                 task.status = TaskStatus.RUNNING
+                self._note_phase(task, state="running")
                 task.result = await runner(progress)
             task.status = TaskStatus.SUCCEEDED
             task.progress = 100
@@ -246,13 +376,27 @@ class TaskManager:
             task.status = TaskStatus.FAILED
             task.error = {"message": str(exc), "code": "internal_error"}
         finally:
+            media_phase.reset(token)
             self._running.pop(task.id, None)
             await self._complete(task)
 
     def clear(self, *, failed_only: bool = False) -> int:
         """Forget finished tasks; queued and running ones always stay."""
+        # Explicit history cleanup removes forensic content but keeps the
+        # scoped digest and local task ID. Retiring that tombstone could turn an
+        # old repost into a fresh paid submission.
+        for task in self._tasks.values():
+            if task.execution.get("state") != "paused_unknown" or (failed_only and task.status != TaskStatus.FAILED):
+                continue
+            task.request = {k: v for k, v in task.request.items() if k == "model"}
+            task.execution = {"state": "paused_unknown", "recovery": "manual_redacted"}
+            if task.error:
+                task.error = {k: v for k, v in task.error.items()
+                              if k in ("code", "category", "retryable", "acceptance")}
+                task.error["message"] = "Prior submission remains unresolved; diagnostic data cleared"
+            self._note_phase(task)
         gone = {t.id for t in self._tasks.values()
-                if t.finished and (not failed_only or t.status == TaskStatus.FAILED)}
+                if t.finished and t.execution.get("state") != "paused_unknown" and (not failed_only or t.status == TaskStatus.FAILED)}
         self._delete(gone)
         return len(gone)
 
@@ -269,6 +413,10 @@ class TaskManager:
         return True
 
     async def shutdown(self) -> None:
+        if self._recovery_worker:
+            self._recovery_worker.cancel()
+            await asyncio.gather(self._recovery_worker, return_exceptions=True)
+            self._recovery_worker = None
         running = list(self._running.values())
         for task_id in list(self._running):
             await self.cancel(task_id)
