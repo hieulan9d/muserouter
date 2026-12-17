@@ -14,6 +14,7 @@ export function createBrowserChannels(): ChannelAdapter {
             await store.setItem("channels", channels);
             return channels;
         },
+        verifiedMuseModels: (channel, group, signal) => fetchChannelModels(channel.baseUrl, group.apiKey, "openai", network.url, signal, true),
         listModels: (channel, group, format, signal) => fetchChannelModels(channel.baseUrl, group.apiKey, format, network.url, signal),
     };
 }

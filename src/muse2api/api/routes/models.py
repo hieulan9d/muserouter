@@ -1,10 +1,12 @@
 import time
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 
-from ...core.models import ALIASES, MODELS
-from ..deps import require_api_key
+from ...core.models import ALIASES, IMAGE_V2, MEDIA_V2, MODELS, V2_RATIOS
+from ...core.video_duration import MAX_SECONDS, MIN_SECONDS
+from ...services.container import Services
+from ..deps import get_services, require_api_key
 
 router = APIRouter(tags=["models"], dependencies=[Depends(require_api_key)])
 
@@ -12,11 +14,29 @@ _CREATED = int(time.time())
 
 
 @router.get("/v1/models")
-async def list_models() -> dict[str, Any]:
+async def list_models(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    """V2 catalogue is not authorization: exact inputs are checked again at dispatch."""
     data: list[dict[str, Any]] = [
         {"id": m.id, "object": "model", "created": _CREATED, "owned_by": m.owned_by, "kind": m.kind}
         for m in MODELS.values()
     ]
+    for item in data:
+        model = item["id"]
+        if model not in MEDIA_V2:
+            continue
+        image = model == IMAGE_V2
+        mock = svc.driver.name == "mock" and not svc.driver.requires_account
+        available = svc.gateway.media_available(model)
+        item.update(
+            available=available, verification="mock" if mock else "verified" if available else "unverified",
+            contract={"scope": "router_ceilings_not_provider_grants",
+                      "preflight": True, "uploaded_files": True, "authenticated_result": True,
+                      "ratios": V2_RATIOS, "max_images": 10, "requires_exact_combination": True,
+                      **({"n": 1} if image else {"min_seconds": MIN_SECONDS, "max_seconds": MAX_SECONDS,
+                                                 "allow_auto": True,
+                                                 "max_videos": 5, "max_audios": 5}),
+                      **({"max_total_files": 10} if mock else {})},
+        )
     data += [
         {"id": alias, "object": "model", "created": _CREATED, "owned_by": "muse",
          "kind": MODELS[target].kind, "alias_of": target}

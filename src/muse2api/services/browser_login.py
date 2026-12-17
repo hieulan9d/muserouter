@@ -167,6 +167,12 @@ class BrowserLoginManager:
         self._devtools_timeout = devtools_timeout
         self._jobs: dict[str, LoginJob] = {}
         self._active_job_id: str | None = None
+        self._pool.login_pending = self.is_reauthenticating
+
+    def is_reauthenticating(self, account_id: str) -> bool:
+        """Read-only guard for the exact slot being signed in by the owner."""
+        job = self._jobs.get(self._active_job_id) if self._active_job_id else None
+        return bool(job and job.status == LoginStatus.WAITING and job.account_id == account_id)
 
     def get(self, job_id: str) -> LoginJob | None:
         return self._jobs.get(job_id)

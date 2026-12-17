@@ -48,7 +48,8 @@ DEFAULT_QC_GATE = os.path.join(SCRIPT_DIR, "video_qc_gate.py")
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from muse_driver import MAX_IMAGE_REFERENCES, checkpoint, muse_gen_keyframe, muse_gen_video, probe_clip
+from muse_driver import (MAX_IMAGE_REFERENCES, IMAGE_V2, VIDEO_V2, checkpoint, media_model, muse_gen_keyframe,
+                         muse_gen_video, probe_clip, video_seconds, video_signature, _role)
 from safe_zone_9x16 import audit_rgba_overlay_safe_zone, is_box_safe_9x16
 
 W, H, FPS, SR = 1080, 1920, 30, 48000
@@ -247,13 +248,14 @@ def _plan_references(shot, cast_dir, bp, episode_dir):
             print(json.dumps(dict(event="frame_waiting_dependency", scene=sid,
                                   status="waiting", dependencies=deps)), flush=True)
             raise ValueError(f"{sid}: waiting for approved dependency; missing or stale input") from exc
-    overflow = len(required) - MAX_IMAGE_REFERENCES
+    limit = 10 if media_model("image") == IMAGE_V2 else MAX_IMAGE_REFERENCES
+    overflow = len(required) - limit
     combine = overflow + 1 if overflow > 0 and shot.get("continuity_cast_sheet") is True else 0
     if overflow > 0 and not 2 <= combine <= min(4, portrait_count):
-        raise ValueError(f"{sid}: too many mandatory references (max {MAX_IMAGE_REFERENCES})")
+        raise ValueError(f"{sid}: too many mandatory references (max {limit})")
     paths, info = [], []
     from PIL import Image
-    for rid, file, digest in required + optional[:max(0, MAX_IMAGE_REFERENCES - len(required))]:
+    for rid, file, digest in required + optional[:max(0, limit - len(required))]:
         file = file.resolve()
         if not file.is_relative_to(root if digest else directory):
             raise ValueError(f"{sid}: invalid reference path")
@@ -408,8 +410,19 @@ def run_stage1_keyframes(episode_dir: str, bp: dict, cast_dir: str, assets_dir: 
             try:
                 with Image.open(out_jpg) as existing:
                     existing.load()
+                if media_model("image") == IMAGE_V2:
+                    try:
+                        stored = json.loads(Path(out_jpg+".references.json").read_text(encoding="utf8"))
+                    except OSError as e:
+                        raise ValueError(f"{sid}: missing V2 proof; no resubmission") from e
+                    proof = stored.get("v2Proof") or {}
+                    if (proof.get("model") != IMAGE_V2 or proof.get("verification") != "verified"
+                            or stored.get("imageSha256") != hashlib.sha256(Path(out_jpg).read_bytes()).hexdigest()):
+                        raise ValueError(f"{sid}: saved keyframe lacks V2 proof; no resubmission")
                 return sid, out_jpg
             except OSError:
+                if media_model("image") == IMAGE_V2:
+                    raise ValueError(f"{sid}: unreadable cached V2 keyframe; review required")
                 os.replace(out_jpg,out_jpg+f".invalid-{time.time_ns()}")
         deps = shot.get("depends_on", [])
         deps = [deps] if isinstance(deps, str) else deps
@@ -467,6 +480,7 @@ def run_stage1_keyframes(episode_dir: str, bp: dict, cast_dir: str, assets_dir: 
                     lineage["lineage"] = hashlib.sha256(encoded).hexdigest()
                 checkpoint(out_jpg + ".references.json", {
                     **lineage, "status": "attached", "scene": sid, "references": records,
+                    **({"v2Proof":submission["v2Proof"]} if "v2Proof" in submission else {}),
                     "imageSha256": hashlib.sha256(partial.read_bytes()).hexdigest(),
                     "localQc": {"status": "passed", "width": W, "height": H,
                                 "checks": ["decode", "dimensions", "rawSha256", "referenceReceipt"]},
@@ -527,6 +541,104 @@ def has_internal_repeat(words: list[dict]) -> tuple[bool, float | None]:
     return False, None
 
 
+def _v52_scene_media(episode_dir, bp):
+    """From an explicit sealed project policy. The Blueprint only declares cast/speaker."""
+    snapshot = _run_root(episode_dir) / ".snapshot"
+    policy = snapshot / "inputs" / "v52-audio.json"
+    if not policy.is_file():
+        return {}
+    raw = policy.read_bytes()
+    if len(raw) > 128*1024:
+        raise ValueError("Oversized V52 project profile")
+    profile = json.loads(raw)
+    rows = [row for row in profile.get("library",[]) if row.get("scenes")]
+    modes = [row for row in profile.get("shot_modes",[]) if row.get("mode")!="storyboard"]
+    if not rows and not modes:
+        return {}
+    if media_model("video")!=VIDEO_V2:
+        raise ValueError("Bound references and production modes require Muse Video 2")
+    seals=json.loads((snapshot/"snapshot.json").read_text(encoding="utf8"))["files"]
+    seals={key.replace(chr(92),"/"):value for key,value in seals.items()}
+
+    def verified(rel,limit):
+        file=snapshot/rel
+        if (file.resolve()!=file or not file.is_file() or file.stat().st_size>limit
+                or hashlib.sha256(file.read_bytes()).hexdigest()!=seals.get(rel)):
+            raise ValueError("Missing or changed frozen media in V52")
+        return file
+
+    verified("inputs/v52-audio.json",128*1024)
+    scenes={s["id"]:s for s in bp["shots"]}
+    plan={}
+    roster = json.loads(verified("inputs/cast.json", 1024*1024).read_text(encoding="utf8")) if rows else []
+
+    def actor(label):
+        key=str(label or "").strip().casefold()
+        matches=[c["id"] for c in roster if key and key in (str(c["id"]).casefold(),str(c["name"]).casefold())]
+        return matches[0] if len(matches)==1 else None
+
+    def item(sid):
+        if not isinstance(sid,str) or not re.fullmatch("[A-Za-z0-9_-]{1,80}",sid) or sid not in scenes:
+            raise ValueError("Media profile scene does not exist in the Blueprint")
+        return plan.setdefault(sid,dict(storyboard=True,refs=[]))
+
+    for row in rows:
+        kind,sha256=row.get("kind"),row.get("sha256")
+        source_actor=actor(row.get("character"))
+        if (kind not in ("voice","performance") or row.get("authorized") is not True or not source_actor
+                or not re.fullmatch("[a-f0-9]{64}",str(sha256)) or not isinstance(row["scenes"],list)):
+            raise ValueError("Invalid scoped media profile entry")
+        file=verified("inputs/mix_"+sha256+(".wav" if kind=="voice" else ".mp4"),
+                      (20 if kind=="voice" else 50)*1024*1024)
+        if seals["inputs/"+file.name]!=sha256:
+            raise ValueError("Frozen media SHA differs from the assigned original")
+        for sid in row["scenes"]:
+            p=item(sid)
+            shot=scenes[sid]
+            if kind=="voice":
+                valid=bool(str(shot.get("dialogue") or "").strip()) and actor(shot.get("speaker"))==source_actor
+            else:
+                valid=(isinstance(shot.get("cast_ids"),list) and
+                       source_actor in {actor(name) for name in shot["cast_ids"]})
+            if not valid:
+                raise ValueError(f"{sid}: assigned sample is not the approved speaker or visible cast")
+            if any(r["sha256"]==sha256 or (kind=="voice" and r["role"]=="voice") for r in p["refs"]):
+                raise ValueError(f"{sid}: conflicting scene sample assignment")
+            p["refs"].append(dict(kind="audio" if kind=="voice" else "video",role=kind,
+                                  name=("Voice_" if kind=="voice" else "Act_")+sha256[:12],
+                                  sha256=sha256,path=str(file)))
+    used=set()
+    for row in modes:
+        sid,mode=row["scene"],row["mode"]
+        p=item(sid)
+        previous=row.get("previous")
+        if sid in used or mode not in ("storyboard","direct","continuation","hybrid"):
+            raise ValueError("Invalid or duplicate V52 scene mode")
+        used.add(sid)
+        p["storyboard"]=mode in ("storyboard","hybrid")
+        if mode=="continuation" and not previous:
+            raise ValueError(f"{sid}: continuation requires a previously reviewed V2 clip")
+        if previous:
+            if mode not in ("continuation","hybrid"):
+                raise ValueError("Prior clip does not match the scene mode")
+            links=json.loads(verified("v52-links/links.json",128*1024).read_text(encoding="utf8"))
+            link=links.get(sid)
+            file=verified("v52-links/"+sid+".mp4",50*1024*1024)
+            if (not link or link["sha256"]!=seals["v52-links/"+sid+".mp4"]
+                    or link["runId"]!=previous["runId"] or link["scene"]!=previous["scene"]):
+                raise ValueError(f"{sid}: continuation link differs from its approved receipt")
+            p["refs"].append(dict(kind="video",role="previous_video",name="ApprovedPrevious",sha256=link["sha256"],path=str(file)))
+    for p in plan.values():
+        p["refs"].sort(key=lambda r:{"performance":0,"voice":1,"previous_video":2}[r["role"]])
+    return plan
+
+
+def _v52_scene_pins(images, scene_media):
+    return ([{"role":ref["role"],"sha256":ref["sha256"]} for ref in images] +
+            [{k:ref[k] for k in ("kind","role","name","sha256")} for ref in scene_media.get("refs",[])] +
+            ([] if scene_media.get("storyboard",True) else [{"storyboard":False}]))
+
+
 def run_stage2_shoot_and_whisper(episode_dir: str, bp: dict, max_workers: int = 5) -> dict:
     sys.modules.setdefault("torch", None)
     from faster_whisper import WhisperModel
@@ -556,7 +668,11 @@ def run_stage2_shoot_and_whisper(episode_dir: str, bp: dict, max_workers: int = 
         if set(approved) != {s["id"] for s in shots}:
             raise ValueError("Gate 1 scene list does not match the blueprint")
     from PIL import Image
-    plans = {}
+    plans, extra_images = {}, {}
+    scene_media = _v52_scene_media(episode_dir,bp)
+    is_v2 = media_model("video") == VIDEO_V2
+    if is_v2 and not approved:
+        raise ValueError("Muse Video 2 requires approved Gate 1 source frames")
     for shot in shots:
         sid = shot["id"]
         if sid in skipped_videos:
@@ -577,7 +693,28 @@ def run_stage2_shoot_and_whisper(episode_dir: str, bp: dict, max_workers: int = 
         raw = float(shot.get("dur", 6))
         if not math.isfinite(raw) or raw <= 0:
             raise ValueError(f"{sid}: invalid duration")
-        duration = max(1, min(10, round(raw)))
+        duration = video_seconds(shot.get("dur", 10)) if is_v2 else video_seconds(raw)
+        if is_v2:
+            checks = approved[sid].get("checks") or []
+            needed = {"identity","wardrobe","placement","environment","props","action"}
+            if (len(checks) != len(needed) or {c["lock"] for c in checks} != needed
+                    or any(c.get("status") not in ("pass","not_applicable")
+                           or not isinstance(c.get("evidence"),str) or not c["evidence"].strip() for c in checks)):
+                raise ValueError(f"{sid}: missing Gate 1 lock proof")
+            # The still is always the first frame. Only reuse exact source images
+            # already signed off in the Gate 1 record; never read paths from model text.
+            extra = []
+            for ref in refs:
+                if (ref.get("sources") or not ref.get("sourceSha256") or not ref.get("path")
+                        or not re.fullmatch("[a-f0-9]{64}",str(ref.get("sha256","")))):
+                    raise ValueError(f"{sid}: cannot replay a legacy or composite reference in V2")
+                extra.append(dict(path=str((root/ref["path"]).resolve()),role=_role(ref),sha256=ref["sha256"]))
+            mode = scene_media.get(sid,{})
+            if len(extra) + int(mode.get("storyboard",True)) > 10:
+                raise ValueError(f"{sid}: frame plus references exceeds 10; no files dropped")
+            if not mode.get("storyboard",True) and not extra:
+                raise ValueError(f"{sid}: Direct/Continuation requires the approved image references")
+            extra_images[sid] = extra
         plans[sid] = (str(frame), duration, approved.get(sid, {}).get("imageSha256"))
 
     selected = shots
@@ -588,6 +725,13 @@ def run_stage2_shoot_and_whisper(episode_dir: str, bp: dict, max_workers: int = 
 
     def clip_prompt(shot, note=None):
         base = _build_video_prompt(bp, shot)
+        media = scene_media.get(shot["id"],{}).get("refs",[])
+        if media:
+            for ref in media:
+                usage = {"voice":"Only use this sample as voice reference for the designated speaker",
+                         "performance":"Use as performance reference; retain the approved character identities",
+                         "previous_video":"Continue from the approved preceding clip; preserve positions and props"}[ref["role"]]
+                base += "\n" + usage + ": @" + ref["name"] + "."
         return base + "\nValidated repair (preserve other approved details): " + note if note else base
 
     if "SWARM_RETAKE_SHOTS" in os.environ:
@@ -611,8 +755,8 @@ def run_stage2_shoot_and_whisper(episode_dir: str, bp: dict, max_workers: int = 
                 raise ValueError(f"{sid}: missing unaffected clip or receipt")
             state = json.loads(receipt.read_text(encoding="utf8"))
             frame, duration, _ = plans[sid]
-            signature = hashlib.sha256(json.dumps([clip_prompt(shot, state.get("repairNote")), duration]).encode()
-                                       + Path(frame).read_bytes()).hexdigest()
+            pins = _v52_scene_pins(extra_images.get(sid,[]), scene_media.get(sid,{}))
+            signature = video_signature(clip_prompt(shot,state.get("repairNote")),duration,Path(frame).read_bytes(),pins)
             if (state.get("status") != "artifact_ready" or state.get("signature") != signature
                     or state.get("sha256") != hashlib.sha256(file.read_bytes()).hexdigest()):
                 raise ValueError(f"{sid}: stale unaffected clip; review required")
@@ -630,7 +774,10 @@ def run_stage2_shoot_and_whisper(episode_dir: str, bp: dict, max_workers: int = 
             if receipt.is_file():
                 note = json.loads(receipt.read_text(encoding="utf8")).get("repairNote")
         return sid, muse_gen_video(f"{ep_id}_{sid}", clip_prompt(shot, note), kf_p, dur, mp4_p,
-                                   approved_sha256=digest, repair_note=note)
+                                   approved_sha256=digest, repair_note=note,
+                                   **({"extra_images":extra_images[sid],
+                                       "media_refs":scene_media.get(sid,{}).get("refs",[]),
+                                       "storyboard":scene_media.get(sid,{}).get("storyboard",True)} if is_v2 else {}))
 
     workers = max(1, min(MAX_MUSE_STREAMS, int(max_workers)))
     print(f"=== STAGE 2: QUAY {len(selected)} CLIP MUSE ({workers} LUỒNG SONG SONG, TỐI ĐA 5) ===", flush=True)
@@ -840,7 +987,8 @@ def build_hook_and_story_plan(bp: dict, forensic: dict) -> list[dict]:
             continue
         is_last = idx == len(shots) - 1
         has_speech = bool(str(shot.get("dialogue") or "").strip())
-        target_min = max(3.6, min(8.5, float(shot.get("dur", 5.5)) - 0.8))
+        ceiling = 30 if media_model("video") == VIDEO_V2 else 8.5
+        target_min = max(3.6, min(ceiling, float(shot.get("dur", 5.5)) - 0.8))
         ss, dur = _calc_win(sid, target_min, pad_pre=0.35, pad_post=0.80 if is_last else 0.65)
         seg = {
             "id": f"{sid}_story",
@@ -903,56 +1051,210 @@ def render_cta_overlay_png(question_vi: str, out_png: str, assets_dir: str, is_s
 
 
 def clip_frame_sheet(ffmpeg_bin, clips_dir, shots, qc_dir):
-    """Contact sheet for Gate 2; a motion sample is evidence, not automatic approval."""
+    """Gate 2 source evidence. Sample by presentation time, including VFR and the final frame."""
+    import bisect
     from PIL import Image, ImageChops, ImageDraw, ImageStat
+
     w, h = 216, 384
-    sheet = Image.new("RGB", (4 * w, len(shots) * (h + 26)), (20, 19, 26))
-    draw = ImageDraw.Draw(sheet)
     size = w * h * 3
-    for row, shot in enumerate(shots):
+    rows, evidence = [], []
+    for shot in shots:
         sid = shot["id"]
-        clip = os.path.join(clips_dir, f"{sid}_muse_raw.mp4")
-        # The stream is limited to 10s by Muse. Preserve first and last source
-        # frames, not just the last full second; use small grayscale deltas for motion.
-        command = [ffmpeg_bin, "-nostdin", "-v", "error", "-i", clip, "-an", "-vf",
+        clip = Path(clips_dir) / f"{sid}_muse_raw.mp4"
+        # Bound the same decoder budget as legacy, scaled over up to three 10s windows.
+        limit = 3 * 650
+        probe = subprocess.check_output([
+            resolve_ffprobe(), "-v", "error", "-select_streams", "v:0",
+            "-read_intervals", f"%+#{limit}", "-show_entries", "frame=best_effort_timestamp_time",
+            "-of", "json", str(clip),
+        ])
+        times = [float(frame["best_effort_timestamp_time"]) for frame in json.loads(probe)["frames"]]
+        if not times or len(times) >= limit or not all(math.isfinite(t) for t in times) or times != sorted(times):
+            raise ValueError(f"{sid}: invalid frame timeline")
+        times = [t - times[0] for t in times]
+        span = times[-1]
+        windows = min(3, max(1, math.ceil(span / 10)))
+        selected = {0, len(times)-1}
+        groups = []
+        for n in range(windows):
+            start = bisect.bisect_left(times, span * n / windows)
+            end = bisect.bisect_left(times, span * (n + 1) / windows) - 1 if n+1 < windows else len(times)-1
+            if end < start:
+                raise ValueError(f"{sid}: empty review window")
+            middle = min(end, bisect.bisect_left(times, (times[start]+times[end])/2))
+            groups.append([("start", start), ("middle", middle), ("end", end)])
+            selected.update([start, middle, end])
+        actions = shot.get("action_times_sec", [])
+        if (not isinstance(actions, list) or len(actions) > min(4*windows,len(times))
+                or any(type(t) not in (float, int) or not math.isfinite(t) or t < 0 or t > span for t in actions)):
+            raise ValueError(f"{sid}: invalid action_times_sec")
+        action_frames = sorted({bisect.bisect_left(times,t) for t in actions})
+        selected.update(action_frames)
+        # Store only sampled frames and one running peak per window, never the RGB stream.
+        command = [ffmpeg_bin, "-nostdin", "-v", "error", "-i", str(clip), "-map", "0:v:0", "-an", "-vf",
                    f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
-                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-frames:v", "650", "pipe:1"]
-        first = last = peak = previous = middle = None
-        maximum, count = -1, 0
-        # Count decoded frames rather than assuming the source is constant-rate.
+                   "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                   "-frames:v", str(limit), "pipe:1"]
+        peaks, frames = {}, {}
+        previous, count, group = None, 0, 0
         with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
             while True:
                 data = proc.stdout.read(size)
                 if not data:
                     break
-                if len(data) != size:
+                if len(data) != size or count >= len(times):
                     proc.kill()
-                    raise ValueError(f"{sid}: truncated frame")
+                    raise ValueError(f"{sid}: inconsistent frame count")
                 frame = Image.frombytes("RGB", (w, h), data)
-                if first is None:
-                    first = frame
+                if count in selected:
+                    frames[count] = frame
+                if count > groups[group][-1][1]:
+                    group += 1
                 tiny = frame.convert("L").resize((40, 72))
-                if previous is not None:
-                    delta = ImageStat.Stat(ImageChops.difference(previous, tiny)).mean[0]
-                    if delta > maximum:
-                        maximum, peak = delta, frame
-                previous, last = tiny, frame
+                delta = ImageStat.Stat(ImageChops.difference(previous, tiny)).mean[0] if previous else 0
+                if group not in peaks or delta > peaks[group][0]:
+                    peaks[group] = (delta,count,frame)
+                previous = tiny
                 count += 1
-            if proc.wait() or not count or count >= 650:
+            if proc.wait() or count != len(times):
                 raise ValueError(f"{sid}: incomplete video frame review")
-        middle_bytes = subprocess.check_output([ffmpeg_bin, "-nostdin", "-v", "error", "-i", clip,
-                                               "-vf", f"select=eq(n\\,{count // 2}),scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
-                                               "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
-        middle = Image.frombytes("RGB", (w, h), middle_bytes)
+        for group, samples in enumerate(groups):
+            _, index, peak_frame = peaks[group]
+            frames[index] = peak_frame
+            samples.append(("motion",index))
+        for i in range(0, len(action_frames), 4):
+            groups.append([("action",j) for j in action_frames[i:i+4]])
+        hasher = hashlib.sha256()
+        with clip.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024*1024), b""):
+                hasher.update(chunk)
+        digest = hasher.hexdigest()
+        for samples in groups:
+            rows.append((sid,[(label,times[index],frames[index]) for label,index in samples]))
+            evidence.append({"scene":sid, "sha256":digest, "frames":[
+                {"sample":label, "index":index, "seconds":round(times[index],6)} for label,index in samples
+            ]})
+    sheet = Image.new("RGB", (4*w, len(rows)*(h+26)), (20,19,26))
+    draw = ImageDraw.Draw(sheet)
+    for row, (sid, samples) in enumerate(rows):
         y = row * (h + 26)
-        for col, (label, image) in enumerate((("start", first), ("middle", middle), ("end", last),
-                                             ("motion", peak or middle))):
-            draw.text((col * w + 5, y + 5), f"{sid} {label}", fill="white")
-            sheet.paste(image, (col * w, y + 26))
+        for col, (label, seconds, image) in enumerate(samples):
+            draw.text((col*w+5, y+5), f"{sid} {label} {seconds:.2f}s", fill="white")
+            sheet.paste(image, (col*w,y+26))
     target = os.path.join(qc_dir, "QC_CLIP_FRAMES.jpg")
     sheet.save(target + ".partial", format="JPEG", quality=90)
     os.replace(target + ".partial", target)
+    checkpoint(os.path.join(qc_dir, "QC_CLIP_FRAMES.json"), {
+        "schemaVersion":1, "rows":evidence, "sheetSha256":hashlib.sha256(Path(target).read_bytes()).hexdigest(),
+    })
     return target
+
+
+def _audio_profile(episode_dir, bp):
+    """Only user inputs in the sealed run, never paths/URLs from model replies."""
+    import wave
+    inputs = _run_root(episode_dir) / ".snapshot" / "inputs"
+    profile = inputs / "v52-audio.json"
+    if not profile.exists():
+        return dict(mode="hybrid", show_cta=True, tracks=[])
+    if profile.resolve() != profile or profile.stat().st_size > 128 * 1024:
+        raise ValueError("Invalid local audio profile")
+    data = json.loads(profile.read_text(encoding="utf8"))
+    # Reference-only media is never loaded as dialogue, mixed, or sent by this stage.
+    if isinstance(data, dict):
+        data.pop("library", None)
+        data.pop("shot_modes", None)
+    if (not isinstance(data, dict) or set(data) != {"schemaVersion", "mode", "show_cta", "tracks"}
+            or type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1
+            or data["mode"] not in ("hybrid", "recorded", "muse") or type(data["show_cta"]) is not bool
+            or not isinstance(data["tracks"], list) or len(data["tracks"]) > 48
+            or (data["mode"] == "muse" and data["tracks"])):
+        raise ValueError("Invalid local audio profile or Muse-only mode with local files")
+    scenes = {s["id"]: s for s in bp["shots"]}
+    spoken = {sid for sid, s in scenes.items() if str(s.get("dialogue") or "").strip()}
+    slots, dialogue = set(), set()
+    for track in data["tracks"]:
+        if not isinstance(track, dict) or track.get("kind") not in ("music", "dialogue", "sfx"):
+            raise ValueError("Unsupported original track (not a voice sample)")
+        kind = track["kind"]
+        fields = {"kind", "sha256", "offset_sec", "db"}
+        if kind != "music":
+            fields.add("scene")
+        if kind == "dialogue":
+            fields.update(["character", "line"])
+        if set(track) != fields or not re.fullmatch("[0-9a-f]{64}", str(track["sha256"])):
+            raise ValueError("Track requires a SHA-256 original, not a path")
+        for key, low, high in (("db", -60, 6), ("offset_sec", 0, 120)):
+            value = track[key]
+            if type(value) not in (int, float) or not low <= value <= high:
+                raise ValueError("Invalid audio " + key)
+        sid = track.get("scene")
+        if kind != "music" and (not isinstance(sid, str) or sid not in scenes):
+            raise ValueError("Audio scene not in this episode")
+        slot = (kind, sid, track["offset_sec"] if kind == "sfx" else None)
+        if slot in slots:
+            raise ValueError("Duplicate original track")
+        slots.add(slot)
+        if kind == "dialogue":
+            if (sid not in spoken or not isinstance(track["character"], str) or not track["character"].strip()
+                    or track["character"] != scenes[sid].get("speaker") or track["line"] != scenes[sid]["dialogue"]):
+                raise ValueError("Original line or speaker does not match approved scene: " + sid)
+            dialogue.add(sid)
+        source = inputs / ("mix_" + track["sha256"] + ".wav")
+        if (source.resolve() != source or not source.is_file() or source.stat().st_size > 32 * 1024 * 1024
+                or hashlib.sha256(source.read_bytes()).hexdigest() != track["sha256"]):
+            raise ValueError("Missing or changed original audio")
+        with wave.open(str(source), "rb") as pcm:
+            duration = pcm.getnframes() / pcm.getframerate()
+            if (pcm.getnchannels() not in (1, 2) or not 8000 <= pcm.getframerate() <= 96000
+                    or not 0.05 <= duration <= 120 or pcm.getcomptype() != "NONE"
+                    or len(pcm.readframes(pcm.getnframes())) != pcm.getnframes()*pcm.getnchannels()*pcm.getsampwidth()):
+                raise ValueError("Original must be a complete mono/stereo PCM WAV, 0.05 to 120s")
+        if sid and duration + track["offset_sec"] > float(scenes[sid]["dur"]) + .001:
+            raise ValueError("Original exceeds source scene: " + sid)
+        track.update(wav=str(source), seconds=duration)
+    if data["mode"] == "recorded" and spoken != dialogue:
+        raise ValueError("Recorded mode requires each spoken line")
+    return data
+
+
+def _audio_cues(profile, segments, duration):
+    """Bind to an actual edit; never cut a line or play a duplicated hook twice."""
+    cues = []
+    for track in profile["tracks"]:
+        at = track["offset_sec"]
+        if track["kind"] == "music":
+            if at >= duration:
+                raise ValueError("Music starts after the film")
+        else:
+            takes = [seg for seg in segments if seg["src"] == track["scene"]]
+            if len(takes) > 1:
+                takes = [s for s in takes if s["id"].endswith("_story")]
+            if len(takes) != 1 or at + track["seconds"] > takes[0]["exact_dur"] + .001:
+                raise ValueError("Edit would lose original audio on " + track["scene"])
+            at += takes[0]["t_start"]
+            if at + track["seconds"] > duration + .001:
+                raise ValueError("Audio outside encoded timeline")
+        cues.append(dict(track, at=round(at, 5)))
+    return cues
+
+
+def _inspect_master(ffmpeg, mp4):
+    # Separate from identity/dialogue evidence. A peak at/above 0 dBFS or silence
+    # is a review flag, not an invented content verdict or authority to regenerate.
+    result = subprocess.run(
+        [ffmpeg, "-nostdin", "-nostats", "-hide_banner", "-xerror", "-i", mp4,
+         "-map", "0:v:0", "-map", "0:a:0", "-vf", "blackdetect=d=0.2:pix_th=0.06",
+         "-af", "silencedetect=n=-55dB:d=1,astats=metadata=0:reset=0", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf8", errors="replace", timeout=240, check=True)
+    peaks = re.findall(r"Peak level dB: ([-+.\d]+|-inf)", result.stderr)
+    if not peaks:
+        raise ValueError("Cannot measure final audio peak")
+    peak = max(map(float, peaks))
+    return dict(decoded=True, peakDbFS=peak if math.isfinite(peak) else None,
+                clippingRisk=peak >= 0, silent=not math.isfinite(peak),
+                silenceStarts=list(map(float, re.findall(r"silence_start: ([-.\d]+)", result.stderr))),
+                blackStarts=list(map(float, re.findall(r"black_start:([-.\d]+)", result.stderr))))
 
 
 def run_stage3_assemble_and_inspect(
@@ -1031,9 +1333,10 @@ def run_stage3_assemble_and_inspect(
             return np.zeros((n_samples, 2), dtype=np.float32)
         return np.tile(base, ((n_samples // len(base)) + 2, 1))[:n_samples].astype(np.float32)
 
+    mix = _audio_profile(episode_dir, bp)
     part_info = bp.get("part_info") or {}
     is_split_p1 = bool(part_info.get("is_split")) and int(part_info.get("part", 1)) < int(part_info.get("total_parts", 1))
-    cta_png = render_cta_overlay_png(bp.get("cta_question", ""), os.path.join(build_dir, "cta_x540.png"), assets_dir, is_split_part1=is_split_p1)
+    cta_png = render_cta_overlay_png(bp.get("cta_question", ""), os.path.join(build_dir, "cta_x540.png"), assets_dir, is_split_part1=is_split_p1) if mix["show_cta"] else None
 
     from producer_edit import plan_edit
     segments, edit, sfx, bgm = plan_edit(prod_dir, assets_dir, bp, forensic,
@@ -1075,7 +1378,7 @@ def run_stage3_assemble_and_inspect(
             if seg.get("fo", 0.0) > 0:
                 fades.append(f"fade=t=out:st={max(0.0, dur - seg['fo']):.2f}:d={seg['fo']:.2f}:color=#1E1D26")
 
-            if seg.get("is_cta"):
+            if cta_png and seg.get("is_cta"):
                 pf = ("," + ",".join(fades)) if fades else ""
                 fc = f"[0:v]{base_vf}[bg];[1:v]format=rgba[ov];[bg][ov]overlay=0:0:enable='gte(t,0.22)'{pf},format=yuv420p[vout]"
                 subprocess.run(
@@ -1119,13 +1422,18 @@ def run_stage3_assemble_and_inspect(
     with open(cuts_json, "w", encoding="utf-8") as f:
         json.dump(cuts_manifest, f, ensure_ascii=False, indent=2)
 
+    cues = _audio_cues(mix, segments, total_dur)
+    local_lines = {c["scene"] for c in cues if c["kind"] == "dialogue"}
+    local_fx = {c["scene"] for c in cues if c["kind"] == "sfx"}
+    local_music = any(c["kind"] == "music" for c in cues)
+    muse_only = mix["mode"] == "muse"
     # Mix âm thanh 4 bus: Thoại + Room Tone + SFX + BGM ducking
     dlg_bus = np.zeros((total_samples, 2), dtype=np.float32)
     sfx_bus = np.zeros((total_samples, 2), dtype=np.float32)
     bgm_bus = np.zeros((total_samples, 2), dtype=np.float32)
 
     for seg in segments:
-        if seg["src"] == "BRIDGE":
+        if seg["src"] == "BRIDGE" or seg["src"] in local_lines:
             continue
         src_mp4 = os.path.join(clips_dir, f"{seg['src']}_muse_raw.mp4")
         src_total = float(forensic[seg["src"]]["raw_dur"])
@@ -1141,12 +1449,17 @@ def run_stage3_assemble_and_inspect(
     room_bus = np.column_stack([np.convolve(pink[:, 0], kernel, mode="same"), np.convolve(pink[:, 1], kernel, mode="same")]).astype(np.float32)
 
     times = {seg["id"]: seg["t_start"] for seg in segments}
-    for i, cue in enumerate(edit["sfx_cues"]):
+    if muse_only:
+        room_bus.fill(0)
+    sources = {seg["id"]: seg["src"] for seg in segments}
+    for i, cue in enumerate([] if muse_only else edit["sfx_cues"]):
+        if sources[cue["id"]] in local_fx:
+            continue
         start = times[cue["id"]] + cue.get("offset", 0)
         audio = _dec_stereo(sfx[cue["file"]], f"sfx_{i}", 0, cue.get("duration", 1.2))
         _mix_at(sfx_bus, _fade(audio, .025, .09), start, cue["db"])
         print(f"SFX {start:.2f}s {cue['file']} {cue['db']} dB", flush=True)
-    music = edit["music"]
+    music = [] if local_music or muse_only else edit["music"]
     for i, cue in enumerate(music):
         start = round(times[cue["id"]] * SR)
         end = round(times[music[i+1]["id"]] * SR) if i+1<len(music) else total_samples
@@ -1154,9 +1467,20 @@ def run_stage3_assemble_and_inspect(
         _mix_at(bgm_bus, _fade(track, .25, .35), start/SR, cue["db"])
         print(f"BGM {start/SR:.2f}s {cue['file']} {cue['db']} dB", flush=True)
 
+    for i, cue in enumerate(cues):
+        offset = cue["at"]
+        kind = cue["kind"]
+        if kind == "music":
+            audio = _loop(cue["wav"], total_samples - round(offset * SR))
+        else:
+            audio = _dec_stereo(cue["wav"], f"local_{i}")
+            if abs(len(audio) / SR - cue["seconds"]) > .001:
+                raise ValueError("Local WAV lost samples")
+        _mix_at({"music": bgm_bus, "sfx": sfx_bus, "dialogue": dlg_bus}[kind], audio, offset, cue["db"])
+
     # Silence Drop (~0.8s) trước shot cao trào đánh dấu `silence_drop`
     for seg in segments:
-        if seg.get("silence_drop"):
+        if not local_music and seg.get("silence_drop"):
             d0 = max(0, int(round((seg["t_start"] - 0.80) * SR)))
             d1 = max(d0, int(round(seg["t_start"] * SR)))
             bgm_bus[d0:d1] *= 0.0
@@ -1166,10 +1490,8 @@ def run_stage3_assemble_and_inspect(
     bgm_bus *= np.convolve(duck_g, np.ones(int(0.18 * SR), dtype=np.float32) / int(0.18 * SR), mode="same")[:, None]
 
     dlg_w, room_w, sfx_w, bgm_w = [os.path.join(build_dir, f"stem_{x}.wav") for x in ("dlg", "room", "sfx", "bgm")]
-    sf.write(dlg_w, dlg_bus, SR)
-    sf.write(room_w, room_bus, SR)
-    sf.write(sfx_w, sfx_bus, SR)
-    sf.write(bgm_w, bgm_bus, SR)
+    for file, bus in ((dlg_w, dlg_bus), (room_w, room_bus), (sfx_w, sfx_bus), (bgm_w, bgm_bus)):
+        sf.write(file, bus, SR, subtype="FLOAT")  # avoid clipping before normalization
 
     premix_w = os.path.join(build_dir, "premix.wav")
     fc = (
@@ -1180,7 +1502,7 @@ def run_stage3_assemble_and_inspect(
         "[3:a]highpass=f=50[b];"
         "[d][r][s][b]amix=inputs=4:duration=first:dropout_transition=0.035:normalize=0[p]"
     )
-    subprocess.run([ffmpeg_bin, "-y", "-v", "error", "-i", dlg_w, "-i", room_w, "-i", sfx_w, "-i", bgm_w, "-filter_complex", fc, "-map", "[p]", "-t", f"{total_dur:.4f}", "-ar", str(SR), "-ac", "2", premix_w], check=True)
+    subprocess.run([ffmpeg_bin, "-y", "-v", "error", "-i", dlg_w, "-i", room_w, "-i", sfx_w, "-i", bgm_w, "-filter_complex", fc, "-map", "[p]", "-t", f"{total_dur:.4f}", "-ar", str(SR), "-ac", "2", "-c:a", "pcm_f32le", premix_w], check=True)
 
     # 2-pass loudnorm đạt chuẩn -14.0 LUFS
     p1 = subprocess.run([ffmpeg_bin, "-nostats", "-i", premix_w, "-af", "loudnorm=I=-14.0:TP=-1.0:LRA=7:print_format=json", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -1207,6 +1529,14 @@ def run_stage3_assemble_and_inspect(
          "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-ac", "2", "-t", f"{total_dur:.4f}", "-movflags", "+faststart", final_mp4],
         check=True,
     )
+
+    technical = _inspect_master(ffmpeg_bin, final_mp4)
+    receipt = dict(schemaVersion=1, mode=mix["mode"], show_cta=mix["show_cta"],
+                   lipSync="not_verified", technical=technical,
+                   tracks=[{k:c[k] for k in ("kind","sha256","scene","at","seconds","db") if k in c} for c in cues])
+    checkpoint(str(Path(prod_dir) / "audio_mix.json"), receipt)
+    if technical["silent"]:
+        raise ValueError("Final audio is silent; check the mix, do not regenerate clips")
 
     # Gọi trạm kiểm duyệt độc lập video_qc_gate.py inspect
     r_qc = subprocess.run(
@@ -1290,6 +1620,8 @@ def main(argv: list[str] | None = None) -> int:
 
     ep_dir = os.path.abspath(ns.episode_dir)
     bp = load_blueprint(ep_dir)
+    _audio_profile(ep_dir, bp)  # before calling any stage provider
+    _v52_scene_media(ep_dir, bp)  # validate all explicit scene bindings before sending media
 
     if ns.stage in ("1", "all"):
         cast_dir = os.path.abspath(ns.cast_dir) if ns.cast_dir else os.path.join(ep_dir, "01_blueprint", "cast_refs")

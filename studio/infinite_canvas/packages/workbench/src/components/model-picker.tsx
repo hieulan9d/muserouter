@@ -1,3 +1,4 @@
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
 import { modelCapabilityLabels } from "@workbench/constant/labels";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -151,7 +152,7 @@ export function ModelPicker({ id, config, value, onChange, capability, className
                         >
                             <ModelIcon model={model} />
                             <span className="min-w-0 flex-1">
-                                <span className="block truncate">{modelOptionName(model)}</span>
+                                <span className="block truncate">{modelOptionName(model)}{isMuseV2(model) ? " · cần xác minh" : ""}</span>
                                 {modelProviderLabel(config, model) ? <span className="block truncate text-xs text-muted-foreground">{modelProviderLabel(config, model)}</span> : null}
                             </span>
                             {model === current ? <CheckIcon className="size-4 shrink-0" /> : null}

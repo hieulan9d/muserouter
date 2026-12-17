@@ -1,3 +1,4 @@
+import { storage } from "@workbench/services/storage/runtime";
 import { network } from "@workbench/services/network/runtime";
 import { modelCapabilityLabels } from "@workbench/constant/labels";
 import { runScript, type ScriptHost } from "@infinite-canvas/model-runtime/script";
@@ -68,6 +69,7 @@ export function createBrowserScriptHost(signal?: AbortSignal): ScriptHost {
         }
     };
     return {
+        museJournal: storage?.museJournal,
         mapUrl: network.url,
         toBlob,
         toDataUrl: async (source) => {

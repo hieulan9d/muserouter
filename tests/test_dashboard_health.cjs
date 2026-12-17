@@ -20,3 +20,12 @@ assert.match(ctx.poolAvailability({state:"unavailable",reason:"provider",retry_a
 assert.doesNotMatch(ctx.poolAvailability({state:"unknown",reason:"COOKIE=secret"}),/secret/);
 assert.doesNotMatch(ctx.accountReadiness({enabled:true,readiness:{state:"<script>secret",reason:"token=secret",last_error:"cookie=secret"}}),/secret/);
 console.log("Dashboard script syntax + account and pool readiness fixtures passed.");
+assert.match(ctx.accountReadiness({enabled:true,status:"invalid",last_error:"HTTP 401",readiness}),/HTTP 401.*Đăng nhập lại/);
+assert.doesNotMatch(ctx.accountReadiness({enabled:true,status:"invalid",readiness}),/Không kết luận/);
+for(const [enabled,status,state,css] of [[true,"active","eligible","session-ready"],[true,"invalid","unknown","session-error"],[true,"active","unknown","session-wait"],[false,"active","eligible","session-off"]]){
+  assert.ok(ctx.accountReadiness({enabled,status,readiness:{state}}).includes("reason "+css));
+}
+const badges=script.slice(script.indexOf("  function swarmStatusBadge"),script.indexOf("  function fmtElapsedSec"));
+vm.runInContext(badges,ctx);
+assert.match(ctx.swarmStatusBadge({status:"started",stage:"queued"}),/đang xếp hàng/);
+assert.match(ctx.swarmStatusBadge({status:"failed",stage:"queued"}),/lỗi/);

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 
 from ..errors import InvalidRequest
 
 ModelKind = Literal["chat", "image", "video"]
+IMAGE_V2 = "muse-image-2.0"
+VIDEO_V2 = "muse-video-2.0"
+MEDIA_V2 = (IMAGE_V2, VIDEO_V2)
+V2_RATIOS = ("9:16", "16:9", "1:1", "4:3", "3:4", "21:9")
 
 
 @dataclass(frozen=True)
@@ -29,6 +34,8 @@ MODELS: dict[str, ModelSpec] = {
         ModelSpec("muse-chat", "chat", "Default muse.ai assistant"),
         ModelSpec("muse-image", "image", "Text-to-image / image editing"),
         ModelSpec("muse-video", "video", "Text-to-video / first-frame image-to-video"),
+        ModelSpec(IMAGE_V2, "image", "Muse Image 2.0 (requires verified channel support)"),
+        ModelSpec(VIDEO_V2, "video", "Muse Video 2.0 (requires verified channel support)"),
     )
 }
 
@@ -68,6 +75,9 @@ def resolve_model(name: str | None, kind: ModelKind) -> ModelSpec:
     key = ALIASES.get(name, name)
     spec = MODELS.get(key)
     if spec is None:
+        # Do not treat typos or an out-of-catalogue Muse media version as Auto.
+        if re.search(r"muse[\s._/-]*(?:image|video)[\s._/-]*v?\d", name, re.I):
+            raise InvalidRequest("Unknown Muse media version; no fallback.", code="unsupported_model")
         return MODELS[DEFAULT_BY_KIND[kind]]
     if spec.kind != kind:
         message = f"model '{name}' is a {spec.kind} model, expected {kind}"

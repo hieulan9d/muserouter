@@ -8,9 +8,10 @@ import {mandatoryLocks,provenLocks,storyInputs,provenanceDigest,bestCompatibleCh
 import { requestSwarmChat, plannedSceneIssue, parsePlannedShots } from "./swarm-muse-chat.js";
 import { hasReferencePlan, prepareReferences, referenceRoot } from "./swarm-auto-references.js";
 import { bindReferences } from "./swarm-references.js";
-import { bindSceneContinuity } from "./swarm-continuity.js";
+import { bindSceneContinuity, propTimeline } from "./swarm-continuity.js";
 import { production, readBook } from "./swarm-production.js";
 import { lanes } from "./swarm-lanes.js";
+import {saveMixSource,sealV52Links,v52Audio} from "./swarm-audio.js";
 import { freezePack, freezeRun, saveJson } from "./swarm-snapshot.js";
 import { execFile, spawn } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
@@ -22,6 +23,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Express, Request, Response } from "express";
 import { z } from "zod";
+import {isMuseV2, museV2Available, museV2ReceiptMatches} from "@infinite-canvas/shared/muse-v2";
 import type { ModelChannel } from "@infinite-canvas/shared/channels";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { resolveAssetsDir } from "./audio-library.js";
@@ -42,7 +44,12 @@ import {
 
 // ---- Types ----
 
+const shotProfiles={economy:"15–30",balanced:"8–15",quality:"4–10"} as const;
+type ShotProfile=keyof typeof shotProfiles;
+type V52Choice={image:string;video:string;profile:ShotProfile};
+
 export type MuseAgentOverride = {
+    shotProfile?: ShotProfile;
     baseUrl?: string;
     apiKey?: string;
     model?: string;
@@ -143,6 +150,7 @@ export type SwarmRunState = {
     brief: string;
     sceneCount: number;
     expectedSceneCount?: number;
+    v52Choice?:V52Choice;
     mode: "auto" | "gated";
     postEngine: "ffmpeg" | "hyperframes";
     sampleVideoId?: string;
@@ -313,6 +321,7 @@ function httpRequestRaw(
     body: Buffer | string | undefined,
     signal: AbortSignal,
     timeoutMs = 240_000,
+    maxBytes = Infinity,
 ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; data: Buffer }> {
     return new Promise((resolve, reject) => {
         signal.throwIfAborted();
@@ -328,7 +337,13 @@ function httpRequestRaw(
             (res: IncomingMessage) => {
                 const chunks: Buffer[] = [];
                 res.setTimeout(timeoutMs, () => res.destroy(new Error(`Upstream response timed out (${timeoutMs}ms)`)));
-                res.on("data", (c: Buffer | string) => chunks.push(typeof c === "string" ? Buffer.from(c) : c));
+                let received=0;
+                res.on("data", (c:Buffer|string)=>{
+                    const chunk=typeof c==="string"?Buffer.from(c):c;
+                    received+=chunk.length;
+                    if(received>maxBytes)res.destroy(Error("Router response too large"));
+                    else chunks.push(chunk);
+                });
                 res.on("end", () => resolve({ status: res.statusCode ?? 500, headers: res.headers, data: Buffer.concat(chunks) }));
                 res.on("error", reject);
             },
@@ -341,6 +356,27 @@ function httpRequestRaw(
         if (payload) req.write(payload);
         req.end();
     });
+}
+
+export function selectedV52Media(overrides:Record<string,MuseAgentOverride> = {}):V52Choice {
+    const image=overrides.director?.model?.trim();
+    const video=overrides.producer?.model?.trim();
+    for (const [agent,setting] of Object.entries(overrides)) {
+        const id=setting.model?.trim();
+        if (!id || !/(?:^|::)muse-(?:image|video)-2/i.test(id)) continue;
+        if (!(agent==="director" && id==="muse-image-2.0") && !(agent==="producer" && id==="muse-video-2.0"))
+            throw Error("V52: đặt đúng Muse Image 2 cho director hoặc Muse Video 2 cho producer; không tự hạ model.");
+    }
+    return {image:image==="muse-image-2.0"?image:"muse-image",video:video==="muse-video-2.0"?video:"muse-video",
+        profile:overrides.producer?.shotProfile ?? "balanced"};
+}
+
+async function verifyCatalog(conn:{model:string;baseUrl:string;apiKey:string},signal:AbortSignal) {
+    if (!isMuseV2(conn.model)) return;
+    const result=await httpRequestRaw("GET",buildV1Url(conn.baseUrl,"/models"),
+        {Authorization:"Bearer "+conn.apiKey,"Cache-Control":"no-cache"},undefined,signal,5000);
+    if (result.status!==200 || !museV2Available(JSON.parse(result.data.toString("utf8")),conn.model))
+        throw Error(conn.model+": Router chưa xác minh năng lực; không tự hạ model và không gửi lệnh tạo.");
 }
 
 async function resolveMuseConnection(
@@ -379,9 +415,12 @@ async function resolveMuseConnection(
 
     let model = override?.model?.trim() || defaultModel;
     // Enforce strict Muse-only models
-    if (kind === "image" && model !== "muse-image") model = "muse-image";
-    if (kind === "video" && model !== "muse-video") model = "muse-video";
-    if (kind === "chat" && !model.startsWith("muse-")) model = "muse-chat";
+    if (isMuseV2(model)) {
+        if (project.packId!=="nam-drama-muse-v52") throw Error("Gói này chưa hỗ trợ Muse V2.");
+        const selected=selectedV52Media(project.museOverrides);
+        if (kind==="chat") model="muse-chat"; // Director and producer also perform text-only work.
+        else if (model!==selected[kind]) throw Error("Model V2 không phù hợp bước hiện tại.");
+    } else if (kind !== "chat" || !model.startsWith("muse-")) model=defaultModel;
 
     const temperature = typeof override?.temperature === "number" ? override.temperature : 0.7;
     return { baseUrl, apiKey, model, temperature, useMuseSse };
@@ -480,7 +519,40 @@ async function mediaDigest(file: string) {
     return hash.digest("hex");
 }
 
-const lockPrompt=" Mỗi cảnh bắt buộc có checks là MẢNG 6 đối tượng, không dùng object theo tên khóa. Ví dụ một mục: "+JSON.stringify({lock:"identity",status:"pass",evidence:"mô tả chi tiết khuôn mặt thực tế"})+". Ghi đủ identity, wardrobe, placement, environment, props, action; mỗi mục có lock, status pass/fail/not_applicable và evidence nhìn thấy được. Chỉ ghi not_applicable nếu đối tượng không có hoặc chủ ý ngoài khung; giải thích bằng bố cục. Khóa fail phải có lỗi blocking.";
+const lockPrompt=" Mỗi cảnh bắt buộc có checks là mảng đủ 6 mục identity, wardrobe, placement, environment, props và action. " +
+    "Mỗi mục ghi lock, status (pass/fail/not_applicable) và evidence mô tả chi tiết quan sát được; không sao chép ví dụ. " +
+    "Chỉ dùng not_applicable khi nằm ngoài khung và giải thích bằng bố cục. Khóa fail phải có lỗi blocking. " +
+    "Đối chiếu manh mối nhỏ có nhìn rõ không, vị trí đạo cụ so với mốc cố định, số cửa và cửa sổ giữa các cảnh; không phán đoán chi tiết khuất.";
+export function sceneReportPrompt(ids:string[], video:boolean) {
+    const evidence=["nét mặt và kiểu tóc","màu, kiểu, tay áo","vị trí và hướng mắt",
+        "số lượng, vị trí cửa và vật cố định","vị trí và trạng thái vật","hành động và người thực hiện"];
+    const sample={score:0,hard_fails:[],notes:"bằng chứng và cách sửa",verdict:"FAIL",redo_shots:[ids[0]],
+        scenes:[{id:ids[0],score:0,checks:mandatoryLocks.map((lock,i)=>({
+            lock,status:lock==="props"?"fail":"pass",evidence:"Mô tả "+evidence[i],
+        })),findings:[{category:"prop_state",severity:"blocking",evidence:"chi tiết sai",repair:"cách sửa",preserve:"chi tiết giữ nguyên"}]}]};
+    return "\nChỉ trả một JSON, không Markdown, theo cấu trúc đầy đủ: " + JSON.stringify(sample) +
+        ". Ví dụ hình thức, không dùng điểm hoặc bằng chứng mẫu. Chấm từ 0 đến 100; verdict PASS hoặc FAIL. " +
+        "Mỗi mã phải có đúng một dòng scenes: " + JSON.stringify(ids) +
+        ". findings rỗng nếu đạt. severity là blocking hoặc warning. redo_shots chỉ liệt kê cảnh có lỗi blocking." +
+        (video ? " Gate 2: lỗi nguồn clip dùng identity/wardrobe/extra_person/distortion/motion/action/prop_state/camera/source_continuity; " +
+            "lỗi hậu kỳ dùng transition/audio/timeline. Không đánh dấu cảnh chỉ vì xuất hiện trong cảnh chuyển." : "") + lockPrompt;
+}
+
+// Some complete replies key the six observations by lock name. Convert structure only.
+// Never infer status/evidence, drop unknown keys or repair a contradictory lock identity.
+function normalizeChecks(raw:unknown):unknown {
+    if (!raw || typeof raw!=="object" || Array.isArray(raw)) return raw;
+    const map=raw as Record<string,unknown>;
+    if(Object.keys(map).length!==mandatoryLocks.length || !mandatoryLocks.every(lock=>Object.hasOwn(map,lock))) return raw;
+    const result=[];
+    for(const lock of mandatoryLocks) {
+        const entry=map[lock];
+        if(!entry || typeof entry!=="object" || Array.isArray(entry)) return raw;
+        if("lock" in entry && entry.lock!==lock) return raw;
+        result.push({...entry,lock});
+    }
+    return result;
+}
 const clipFailureCategories = new Set(["identity","wardrobe","extra_person","distortion","motion","action","prop_state","camera","source_continuity"]);
 const editFailureCategories = new Set(["transition","audio","timeline"]);
 export function targetClipRetakes(scenes: {id:string;findings:{category:string;severity:string}[]}[]) {
@@ -489,7 +561,9 @@ export function targetClipRetakes(scenes: {id:string;findings:{category:string;s
 }
 const sceneQcSchema = z.object({
     id: z.string(), score: z.number().min(0).max(100),
-    checks:z.array(z.object({lock:z.enum(mandatoryLocks),status:z.enum(["pass","fail","not_applicable"]),evidence:z.string().trim().min(1)})).optional(),
+    checks:z.preprocess(normalizeChecks,z.array(z.object({
+        lock:z.enum(mandatoryLocks),status:z.enum(["pass","fail","not_applicable"]),evidence:z.string().trim().min(1),
+    }))).optional(),
     findings: z.array(z.object({
         category: z.string().trim().min(1), severity: z.enum(["blocking", "warning"]),
         evidence: z.string().trim().min(1), repair: z.string().trim().min(1), preserve: z.string().trim().min(1),
@@ -581,7 +655,8 @@ export async function requestQcReport(
     let reason = "";
     for (let attempt = 0; attempt < 2; attempt++) {
         signal.throwIfAborted();
-        const correction = attempt ? "Lần trước " + reason + ". Hãy chấm lại từ ảnh và chỉ trả một đối tượng JSON hoàn chỉnh." : "";
+        const correction = attempt ? "\nLần trước " + reason + ". Hãy chấm lại từ cùng ảnh, sửa đúng trường sai và chỉ trả một đối tượng JSON hoàn chỉnh." +
+            (requireLocks && sceneIds ? " Từng cảnh phải có đủ 6 đối tượng checks, không dùng boolean, chuỗi hay object thay mảng." : "") : "";
         // Only request correction for a complete answer that failed content validation.
         // A network/stream/API fault does not prove the previous POST was unaccepted.
         const response=await request(correction);
@@ -603,7 +678,8 @@ export async function requestQcReport(
                 if (requireLocks) for (const scene of result.data.scenes ?? []) {
                     const checks=scene.checks ?? [];
                     if(checks.length!==mandatoryLocks.length || new Set(checks.map(c=>c.lock)).size!==mandatoryLocks.length)
-                        throw Error("Thiếu bằng chứng các khóa bắt buộc ở "+scene.id);
+                        throw Error("Thiếu hoặc trùng khóa tại "+scene.id+": "+
+                            mandatoryLocks.filter(lock=>checks.filter(c=>c.lock===lock).length!==1).join(", "));
                     if(checks.some(c=>c.status==="fail") && !scene.findings.some(f=>f.severity==="blocking"))
                         throw Error("Khóa không đạt phải khớp lỗi bắt buộc ở "+scene.id);
                 }
@@ -616,7 +692,8 @@ export async function requestQcReport(
                 reason = error instanceof Error ? error.message : String(error);
             }
         } else {
-            const fields = result.error.issues.map(issue => issue.path.join(".")).filter(Boolean);
+            // Only schema paths + error classes, never raw provider content, URLs or user media.
+            const fields = result.error.issues.map(issue => issue.path.length ? issue.path.join(".")+" ("+issue.code+")" : "").filter(Boolean);
             reason = fields.length ? "báo cáo thiếu hoặc sai trường " + fields.join(", ")
                 : "không đọc được báo cáo JSON từ phản hồi của AI";
         }
@@ -685,6 +762,12 @@ function resolvePackScriptPath(pDir: string, packDir: string, relScript: string)
     const inPack = path.resolve(packDir, clean);
     if (inPack.startsWith(path.resolve(packDir) + path.sep) && existsSync(inPack)) return inPack;
     throw new Error(`Script '${relScript}' not found in project or pack directory.`);
+}
+
+// Older V52 project packs may omit the brief placeholder. Never edit their frozen workflow.
+export function expandStoryTemplate(raw:string, vars:Record<string,string>) {
+    const expanded=expandTemplate(raw,vars);
+    return vars.brief?.trim() && !raw.includes("{{brief}}") ? expanded + "\nBrief: " + vars.brief : expanded;
 }
 
 function expandTemplate(raw: string, vars: Record<string, string>): string {
@@ -847,6 +930,25 @@ export function fillEpisodeDuration(bp: Record<string, unknown>): number | undef
     return total;
 }
 
+// Validate before replacing the last usable script, not after references have been requested.
+export function plannedEpisodeIssue(bp:Record<string,unknown>|null, count:number, videoV2=false):string|undefined {
+    const issue=plannedSceneIssue(bp,count);
+    if (issue || !bp) return issue;
+    try {
+        fillEpisodeDuration({...bp});
+        const shots=(bp.shots ?? bp.scenes) as Record<string,unknown>[];
+        if (videoV2 && shots.some(s=>typeof s.dur!=="number" || !Number.isInteger(s.dur) || s.dur<4 || s.dur>30))
+            return "Muse Video 2: dur từng cảnh phải là số nguyên từ 4 đến 30 giây.";
+        propTimeline(bp,shots);
+    } catch (error) {
+        // Prop names and other model-provided values must not enter logs or correction prompts.
+        const reason=error instanceof Error ? error.message : "";
+        if (reason.includes("thời lượng") || reason.includes("target_duration_sec") || reason.includes("tách tập"))
+            return "Thời lượng không hợp lệ. Kiểm tra dur, tổng cảnh và target_duration_sec của tập hoặc phần.";
+        return "Đạo cụ hoặc cảnh tiết lộ không liên tục. Đối chiếu reveal_shot_id và before với after đã khai báo trước đó.";
+    }
+}
+
 export async function checkGateVariety(project: string, run: string, python: string, signal: AbortSignal, blueprint = path.join(run, "01_blueprint", "episode_blueprint.json")) {
     const tool = path.join(run, ".snapshot", "pack", "02_Cong_Cu_Va_Scripts", "variety_ledger_tool.py");
     const ledger = path.join(project, "SERIES_VARIETY_LEDGER.json");
@@ -872,7 +974,7 @@ export async function checkGateVariety(project: string, run: string, python: str
     return report;
 }
 
-export function applyRefinedShots(shots: Record<string, unknown>[], updates: Record<string, unknown>[], targets?: Set<string>) {
+export function applyRefinedShots(shots: Record<string, unknown>[], updates: Record<string, unknown>[], targets?: Set<string>, castLimit:4|10=4) {
     const replaced = new Set<string>();
     const fields = ["kf_prompt", "vprompt", "shot_size", "camera_angle", "eyeline", "location_image"];
     for (const shot of shots) {
@@ -882,7 +984,7 @@ export function applyRefinedShots(shots: Record<string, unknown>[], updates: Rec
         if (!update) continue;
         let cast: string[] | undefined;
         if (update.cast_ids !== undefined) {
-            const parsed = z.array(z.string().trim().min(1)).max(4).safeParse(update.cast_ids);
+            const parsed = z.array(z.string().trim().min(1)).max(castLimit).safeParse(update.cast_ids);
             if (!parsed.success || new Set(parsed.data).size !== parsed.data.length) continue;
             cast = parsed.data;
         }
@@ -1496,7 +1598,8 @@ function frameDataUrl(bytes: Buffer): string {
     return "data:" + mime + ";base64," + bytes.toString("base64");
 }
 
-type ImageProgress = { key: string; taskId?: string; status: string };
+type ImageProgress = { key: string; taskId?: string; status: string;
+    evidence?:{model:string;sha256:string;artifactId:string;verification:"verified"} };
 type ImageReply = { data?: { url?: string; b64_json?: string }[] };
 
 async function readImageResponse(url: string, headers: Record<string,string>, signal: AbortSignal, timeout = 30_000) {
@@ -1523,6 +1626,16 @@ export async function generateSwarmImage(
     const url = buildV1Url(conn.baseUrl, "/images/generations");
     const headers = { Authorization: "Bearer " + conn.apiKey };
     if (!progress.taskId) {
+        if(body.model==="muse-image-2.0"){
+            // This shared preflight is only for the zero-reference Master Scene request.
+            const checked=await httpRequestRaw("POST",buildV1Url(conn.baseUrl,"/media/preflight"),
+                {...headers,"content-type":"application/json"},JSON.stringify({...body,async:true}),signal,60_000,128*1024);
+            const evidence=JSON.parse(checked.data.toString("utf8"));
+            if(checked.status!==200 || evidence.object!=="media.preflight" || evidence.model!==body.model ||
+                evidence.size!==body.size || evidence.available!==true || evidence.verification!=="verified" ||
+                !museV2ReceiptMatches(evidence.references,[]))
+                throw Error("Ảnh chuẩn V2 chưa đủ bằng chứng tổ hợp. Không gửi yêu cầu tạo ảnh.");
+        }
         await save(progress);
         const response = await httpRequestRaw("POST", url, {
             ...headers, "content-type": "application/json", "Idempotency-Key": progress.key,
@@ -1532,7 +1645,7 @@ export async function generateSwarmImage(
             throw Error("Muse Image HTTP " + response.status + ": " + response.data.toString("utf8").slice(0, 240));
         }
         const created = JSON.parse(response.data.toString("utf8"));
-        if (created?.data?.[0]) return created;
+        if (created?.data?.[0] && body.model!=="muse-image-2.0") return created;
         if (!created?.id || typeof created.id !== "string") throw Error("Muse không trả mã tác vụ ảnh.");
         progress = { ...progress, taskId: created.id, status: "submitted" };
         await save(progress);
@@ -1542,7 +1655,36 @@ export async function generateSwarmImage(
         const poll = await readImageResponse(url + "/" + encodeURIComponent(progress.taskId!), headers, signal);
         if (poll.status !== 200) throw Error("Không đọc được trạng thái ảnh, HTTP " + poll.status);
         const task = JSON.parse(poll.data.toString("utf8"));
-        if (task.status === "succeeded" && task.result?.data?.[0]) return task.result;
+        if (task.status === "succeeded" && task.result?.data?.[0]) {
+            if(body.model==="muse-image-2.0" && (task.id!==progress.taskId || task.requested_model!==body.model ||
+                task.actual_model!==body.model || task.verification!=="verified" || !museV2ReceiptMatches(task.reference_receipts,[])))
+                throw Error("Thiếu bằng chứng model V2 hoặc biên nhận ảnh chuẩn.");
+            if(body.model==="muse-image-2.0"){
+                const output=task.output_check;
+                if(typeof output?.artifact_id!=="string" || !/^img_[a-zA-Z0-9_-]+\.[a-z0-9]+$/.test(output.artifact_id) ||
+                    !Number.isSafeInteger(output.size) || output.size<100 || output.size>20*1024*1024 ||
+                    typeof output.sha256!=="string" || !/^[a-f0-9]{64}$/.test(output.sha256))
+                    throw Error("Thiếu bằng chứng tệp ảnh chuẩn V2.");
+                if(!/^[A-Za-z0-9_-]{1,160}$/.test(task.id))throw Error("Mã tác vụ ảnh không hợp lệ.");
+                const pathname="/jobs/"+task.id+"/result";
+                const privateUrl=buildV1Url(conn.baseUrl,pathname);
+                const old="/media/"+output.artifact_id;
+                const legacyUrl=buildV1Url(conn.baseUrl,old);
+                const link=task.result.data[0].url;
+                const current=link==="/v1"+pathname || link===privateUrl;
+                const legacy=link==="/v1"+old || link===legacyUrl;
+                if(!current && !legacy)throw Error("Kết quả ảnh chuẩn V2 không phải đường tải của Router.");
+                const dl=await httpRequestRaw("GET",current?privateUrl:legacyUrl,current?headers:{},
+                    undefined,signal,120_000,output.size);
+                if(dl.status!==200 || dl.data.length!==output.size || createHash("sha256").update(dl.data).digest("hex")!==output.sha256)
+                    throw Error("Tệp ảnh chuẩn V2 không khớp biên nhận.");
+                const encoded=frameDataUrl(dl.data); // magic check, never follow result URLs
+                await save({...progress,status:"succeeded",evidence:{model:body.model,sha256:output.sha256,
+                    artifactId:output.artifact_id,verification:"verified"}});
+                return {data:[{b64_json:encoded.split(",")[1]}]};
+            }
+            return task.result;
+        }
         if (["failed", "cancelled"].includes(task.status)) {
             await save({ ...progress, status: "failed" });
             throw Error(task.error?.message || "Tác vụ ảnh đã dừng.");
@@ -1576,11 +1718,22 @@ async function fetchReferenceImage(imgConn:Awaited<ReturnType<typeof resolveMuse
         if (prior && (prior.scope !== scope || prior.status === "failed")) {
             throw Error("Ảnh chuẩn đang chờ đối soát tác vụ cũ hoặc đã thất bại; không tự gửi lại.");
         }
+        if (prior && !prior.taskId) {
+            const lookup = await httpRequestRaw("GET",buildV1Url(imgConn.baseUrl,"/images/generations/by-key/current"),
+                {Authorization:"Bearer "+imgConn.apiKey,"Idempotency-Key":key},undefined,signal,30_000);
+            const id = lookup.status===200 && JSON.parse(lookup.data.toString("utf8")).id;
+            if(typeof id!=="string" || !id) throw Error("Chưa đối soát được ảnh chuẩn. Không tự gửi lại.");
+            prior.taskId=id;
+            prior.status="submitted";
+            await saveJson(intent,prior);
+        }
+        if(!prior) await verifyCatalog(imgConn,signal);
         const response = await generateSwarmImage(imgConn,{model:imgConn.model,prompt,size:"9:16",n:1,response_format:"b64_json"},
             signal,prior ?? {key,status:"submitting"},value=>saveJson(intent,{...value,scope}));
         return await readReferenceImage(imgConn,signal,response.data?.[0]);
     }
 
+        if(isMuseV2(imgConn.model)) throw Error("Ảnh V2 cần biên nhận riêng trước khi gửi.");
         const res=await httpRequestRaw("POST",buildV1Url(imgConn.baseUrl,"/images/generations"),
             {"content-type":"application/json",Authorization:"Bearer "+imgConn.apiKey},
             JSON.stringify({model:imgConn.model,prompt,size:"9:16",n:1,response_format:"b64_json"}),signal,1_800_000)
@@ -1643,6 +1796,7 @@ export async function generateProjectCharactersAi(
     const signal = AbortSignal.timeout(300_000);
     const chatConn = await resolveMuseConnection(storage, project, "showrunner", "chat");
     const imgConn = await resolveMuseConnection(storage, project, "director", "image");
+    if(isMuseV2(imgConn.model)) throw Error("Tạo hồ sơ nhân vật trực tiếp chưa hỗ trợ V2. Không chuyển model tự động.");
 
     const designPrompt = [
         `Hãy thiết kế ${body.count} hồ sơ nhân vật chi tiết bằng tiếng Việt dựa trên yêu cầu: "${body.prompt.trim()}".`,
@@ -2108,6 +2262,7 @@ export async function updateSwarmProject(storage: FsStorage, projectId: string, 
         mode: z.enum(["auto", "gated"]).optional(),
         teamNames:z.record(z.string().trim().max(80)).optional(),
         museOverrides: z.record(z.object({
+            shotProfile:z.enum(["balanced","economy","quality"]).optional(),
             baseUrl: z.string().optional(),
             apiKey: z.string().optional(),
             model: z.string().optional(),
@@ -2241,8 +2396,43 @@ async function executeRunLoop(
         emitRunEvent(projectId, run.runId, { type: "step_artifact", stepId: st.stepId, artifact: art });
     };
 
-        await freezeRun(pDir,runDir,workflow,path.join(resolveSwarmTemplatesDir(storage.directory),project.packId),resolveAssetsDir(storage.directory),projectDataBlock);
+        await freezeRun(pDir,runDir,workflow,path.join(resolveSwarmTemplatesDir(storage.directory),project.packId),
+            resolveAssetsDir(storage.directory),projectDataBlock,
+            project.packId==="nam-drama-muse-v52"?temp=>sealV52Links(pDir,temp):undefined);
         projectDataBlock=JSON.parse(await readFile(path.join(snapshot,"context.json"),"utf8")).context;
+        const mixFile=path.join(snapshot,"inputs","v52-audio.json");
+        const audio=project.packId==="nam-drama-muse-v52" && existsSync(mixFile)?(await v52Audio(snapshot)).profile:undefined;
+        const customMix=audio && (audio.tracks.length || audio.mode!=="hybrid" || !audio.show_cta);
+        if(customMix && (run.mode!=="auto" || run.postEngine!=="ffmpeg"))
+            throw Error("Hồ sơ âm thanh yêu cầu V52 Auto/FFmpeg. Không tự bỏ bản thu.");
+        const choice=selectedV52Media(project.museOverrides);
+        const usesV2=isMuseV2(choice.image)||isMuseV2(choice.video);
+        const scopedRefs=audio && (audio.library.some(s=>s.scenes?.length) ||
+            audio.shot_modes?.some(s=>s.mode!=="storyboard"));
+        if(scopedRefs && (!isMuseV2(choice.video) || run.mode!=="auto" || run.postEngine!=="ffmpeg"))
+            throw Error("Các mẫu gán cảnh và chế độ video yêu cầu V52 Auto/FFmpeg với Video 2.");
+        if(scopedRefs){
+            const runner=path.join(snapshot,"pack","02_Cong_Cu_Va_Scripts","swarm_episode_runner_template.py");
+            if(!existsSync(runner) || !(await readFile(runner,"utf8")).includes("def _v52_scene_media("))
+                throw Error("Snapshot chưa hỗ trợ mẫu gán cảnh. Tạo dự án mới, không đổi snapshot cũ.");
+        }
+        if(usesV2 || (run.v52Choice && (isMuseV2(run.v52Choice.image)||isMuseV2(run.v52Choice.video)))) {
+            if(project.packId!=="nam-drama-muse-v52" || run.postEngine!=="ffmpeg" || run.mode!=="auto" ||
+                !run.v52Choice || run.v52Choice.image!==choice.image || run.v52Choice.video!==choice.video)
+                throw Error("V2 chỉ dùng với lượt V52 Auto/FFmpeg mới. Không đổi model giữa lượt.");
+            const driver=path.join(snapshot,"pack","02_Cong_Cu_Va_Scripts","muse_driver.py");
+            if(!existsSync(driver) || !(await readFile(driver,"utf8")).includes("def _v2_proof("))
+                throw Error("Snapshot này chưa hỗ trợ V2. Tạo dự án mới từ V52 đã cập nhật; bản cũ không bị sửa.");
+            if(startStepIndex===0) {
+                for(const [agent,kind] of [["director","image"],["producer","video"]] as const) {
+                    if(!isMuseV2(choice[kind])) continue;
+                    if(!workflow.steps.some(s=>s.agentId===agent && preflightKind(s)===kind &&
+                        s.scriptPath?.endsWith("swarm_episode_runner_template.py")))
+                        throw Error("V2 yêu cầu đúng runner V52 của "+agent+".");
+                    await verifyCatalog(await resolveMuseConnection(storage,project,agent,kind),signal);
+                }
+            }
+        }
         const notePath=path.join(runDir,".notes.json");
         const notes=existsSync(notePath)?JSON.parse(await readFile(notePath,"utf8")):{};
         const rolePrompt=async(agent:SwarmWorkflowAgent,gate?:"gate1"|"gate2")=>
@@ -2367,9 +2557,10 @@ async function executeRunLoop(
                 const recent = ledgerEntries(history).filter(item => item?.runId !== run.runId).slice(-2);
                 const userPrompt = (step.promptTemplate
                     ? [
-                        expandTemplate(step.promptTemplate, tplVars),
+                        agent.id==="showrunner" || step.outputFile?.endsWith("episode_blueprint.json")
+                            ? expandStoryTemplate(step.promptTemplate,tplVars) : expandTemplate(step.promptTemplate,tplVars),
                         recent.length ? "Không lặp hook_mode, setting, reveal_prop của hai tập gần nhất: " + JSON.stringify(recent).slice(-2200) : "",
-                        agent.id === "showrunner" ? "Chọn hook_mode theo câu chuyện, đặt is_hook_source. Ghi bgm_moods và sfx_cues gồm shot, hành động, thời điểm, âm thanh. Bắt buộc ghi target_duration_sec ở cấp gốc và dur cho mỗi shot, dạng số giây. Với tập không chia phần, target_duration_sec bằng tổng dur, từ 35 đến 120 giây. Mỗi shot ghi camera_axis, offscreen_cast_ids và prop_continuity [{id,visible,before,after,holder}]; cấp gốc ghi reveal_shot_id khi có đạo cụ tiết lộ; đánh dấu require_master_scene khi cảnh phải có ảnh chuẩn." : "",
+                        agent.id === "showrunner" ? "Chọn hook_mode theo câu chuyện, đặt is_hook_source. Ghi bgm_moods và sfx_cues gồm shot, hành động, thời điểm, âm thanh. Bắt buộc ghi target_duration_sec ở cấp gốc và dur cho mỗi shot, dạng số giây. Với tập không chia phần, target_duration_sec bằng tổng dur, từ 35 đến 120 giây. Mỗi shot ghi camera_axis, offscreen_cast_ids và prop_continuity [{id,visible,before,after,holder}]; cấp gốc ghi reveal_shot_id khi có đạo cụ tiết lộ; đánh dấu require_master_scene khi cảnh phải có ảnh chuẩn. Khóa vị trí vật theo một mốc cố định; before phải khớp after gần nhất. Khi di chuyển phải nêu rõ thao tác và người thực hiện. Giữ nguyên số cửa, cửa sổ và hướng mở. Chi tiết tiết lộ phải thấy rõ, không lẫn nền." : "",
                         step.syncToCanvas ? JSON.stringify(prevArtifactsSummary).slice(-4000) : "",
                         projectDataBlock,
                         extraFeedback ? `\nYêu cầu chỉnh sửa từ người dùng: ${extraFeedback}` : "",
@@ -2412,8 +2603,13 @@ async function executeRunLoop(
                 };
 
                 const outName = step.outputFile || `${step.id}.json`;
-                const expected = outName.endsWith("episode_blueprint.json") ? run.expectedSceneCount : undefined;
-                const prompt = expected === undefined ? userPrompt : userPrompt +
+                const expected = outName.endsWith("episode_blueprint.json")
+                    ? run.expectedSceneCount ?? (project.packId==="nam-drama-muse-v52" ? run.sceneCount : undefined) : undefined;
+                const prompt = expected === undefined ? userPrompt : (isMuseV2(choice.video)
+                    ? userPrompt.replace("mỗi `dur` nằm trong khoảng 5..10 giây","mỗi `dur` là số nguyên từ 4 đến 30 giây") +
+                        "\nMuse Video 2: ưu tiên " + shotProfiles[run.v52Choice!.profile] +
+                        " giây/cảnh, điều chỉnh theo thoại và tổng thời lượng. Ghi dur nguyên từ 4 đến 30; không tự thêm cảnh."
+                    : userPrompt) +
                     "\nDanh sách shots phải có đúng các id sau theo thứ tự: " +
                     Array.from({length:expected},(_,i)=>"S"+String(i+1).padStart(2,"0")).join(", ") +
                     '. Mỗi phần tử là đối tượng có trường "id" dạng chuỗi. Không dùng dấu ba chấm thay cảnh.';
@@ -2423,7 +2619,7 @@ async function executeRunLoop(
                 };
                 let content = await callAgentChat(prompt, 1);
                 let parsed = decode(content);
-                const reason = expected!==undefined ? plannedSceneIssue(parsed,expected) :
+                const reason = expected!==undefined ? plannedEpisodeIssue(parsed,expected,isMuseV2(choice.video)) :
                     step.outputFormat==="json" && !parsed ? "JSON chưa hợp lệ." : undefined;
                 if (reason) {
                     await logStep(st, reason + " Yêu cầu sửa một lần.");
@@ -2432,10 +2628,10 @@ async function executeRunLoop(
                     parsed = decode(content);
                 }
                 if (expected !== undefined) {
-                    const issue=plannedSceneIssue(parsed,expected);
+                    const issue=plannedEpisodeIssue(parsed,expected,isMuseV2(choice.video));
                     if(issue) {
                         const saved = await readFile(path.join(runDir,outName),"utf8").catch(()=>"");
-                        const previous = saved && !plannedSceneIssue(parseJsonTolerantly(saved),expected)
+                        const previous = saved && !plannedEpisodeIssue(parseJsonTolerantly(saved) as Record<string,unknown>|null,expected)
                             ? " Kịch bản cũ vẫn đủ số cảnh và chưa bị ghi đè." : "";
                         throw Error(issue + previous + " Lượt này chưa yêu cầu tạo ảnh hay video.");
                     }
@@ -2460,14 +2656,15 @@ async function executeRunLoop(
                         parsed.shots = parsed.scenes;
                     }
                     if (Array.isArray(parsed.shots) && parsed.shots.length > run.sceneCount) {
-                        parsed.shots = parsed.shots.slice(0, run.sceneCount);
+                        throw Error("Kịch bản vượt số cảnh đã chọn, không tự cắt bỏ cảnh.");
                     }
                     if (!Array.isArray(parsed.shots) || parsed.shots.length === 0) {
                         throw new Error(`episode_blueprint.json thiếu danh sách shots hợp lệ.`);
                     }
                     fillEpisodeDuration(parsed);
                 }
-                await writeFile(outAbs, parsed ? JSON.stringify(parsed, null, 2) : content, "utf8");
+                if (parsed) await saveJson(outAbs,parsed);
+                else await writeFile(outAbs,content,"utf8");
                 await addArtifact(st, {
                     kind: parsed ? "json" : "text",
                     label: path.basename(outName),
@@ -2507,6 +2704,10 @@ async function executeRunLoop(
                     const checksum = async (file: string) => createHash("sha256").update(await readFile(file)).digest("hex");
                     const knownRunner = ["f9ff596d2f2a0aaab12d3d1fea1c361a19d4b014072313efd9c8cc978ace6b68", "e52a8583e46e7fc8e3b41b0493c65a7b2d5507b885d333a719f5e53497475bdf","12b6ce3329f76fa0bedff4ad22054f3fe6dc4e75168cf85f385be676278f2acd"];
                     const knownDriver = ["8dd1013cab969fe7c5e1ddd2e66349c7046ac2894e9812e62c41c34983279bcc", "47cfb285ad7d159c1ae08a252103a0c22dde190132f0f6bb63e7cd8a60b3373c", "02f905be607a69c05f7a5285a66e8669fc5d0e71a03acb0b34492f2b07b3c89b","e0c819a0db7243f051de44b4af02f03dbe813bb0ce576c39ddfba579557f879c"];
+                    const v52BeforeV2 = {
+                        driver:"f5decf8fb52fc78c68ebb1f13d3a980b1ba0d897ade5e331ecac5e9309608146",
+                        producer:"bea5a699f42d7c80860a37f793d9456f3f2b97cf6e5a71a39a7d6da9e2e93ec5",
+                    };
                     const priorStock = {
                         runner:"6b6cf26425b3dc6411d6bafa5bfd12af9d07c373a367eb8dc0fc49bc3861e37f",
                         driver:"039af2da034060a6fa0b3657817d554986d5e85eae8410d41010535afbc7aa0f",
@@ -2515,8 +2716,9 @@ async function executeRunLoop(
                     if (existsSync(legacy) && existsSync(current) && existsSync(currentRunner)) {
                         const driverHash=await checksum(legacy);
                         const runnerHash=await checksum(scriptAbs);
-                        const upgradeChat=driverHash===priorStock.driver && runnerHash===priorStock.runner &&
-                            existsSync(producer) && existsSync(currentProducer) && await checksum(producer)===priorStock.producer;
+                        const upgradeChat=runnerHash===priorStock.runner && existsSync(producer) && existsSync(currentProducer) &&
+                            ((driverHash===priorStock.driver && await checksum(producer)===priorStock.producer) ||
+                            (driverHash===v52BeforeV2.driver && await checksum(producer)===v52BeforeV2.producer));
                         if (upgradeChat || knownDriver.includes(driverHash)) {
                             const runtime=path.join(runDir,".runtime","v52");
                             const upgradeRunner=upgradeChat || knownRunner.includes(runnerHash);
@@ -2530,11 +2732,15 @@ async function executeRunLoop(
                                 }
                             }
                             scriptAbs=path.join(runtime,path.basename(scriptAbs));
-                            await logStep(st,upgradeChat ? "V52 dùng bản chạy Muse đã cập nhật kết nối chat." :
+                            await logStep(st,upgradeChat ? "V52 dùng bản tương thích đã cập nhật kiểm duyệt. Snapshot cũ được giữ nguyên." :
                                 "V52 dùng trình tải theo mã tác vụ để chờ Router đổi tài khoản.");
                         }
                     }
                 }
+                if(customMix && project.packId==="nam-drama-muse-v52" &&
+                    path.basename(scriptAbs)==="swarm_episode_runner_template.py" &&
+                    !(await readFile(scriptAbs,"utf8")).includes("def _audio_profile("))
+                    throw Error("Runner cũ không có bộ trộn cục bộ; giữ snapshot gốc và tạo dự án V52 mới.");
                 const conn = admittedConnection ?? await resolveMuseConnection(storage, project, agent.id, step.type === "media" ? "image" : "video");
                 const apiV1 = buildV1Url(conn.baseUrl, "");
                 const ffmpegBin = resolveFfmpegPath(storage.directory);
@@ -2595,7 +2801,7 @@ async function executeRunLoop(
                     const bpPath = path.join(imageRun, "01_blueprint", "episode_blueprint.json");
                     const bp = JSON.parse(await readFile(bpPath, "utf8"));
                     if (run.expectedSceneCount !== undefined) {
-                        const issue=plannedSceneIssue(bp,run.expectedSceneCount);
+                        const issue=plannedEpisodeIssue(bp,run.expectedSceneCount,isMuseV2(choice.video));
                         if(issue) throw Error(issue+" Chưa gửi yêu cầu tạo ảnh.");
                     }
                     if (fillEpisodeDuration(bp) !== undefined) await saveJson(bpPath, bp);
@@ -2644,9 +2850,11 @@ async function executeRunLoop(
                                 const payload = JSON.parse(resp.data.toString("utf8")) as { choices?: Array<{ message?: { content?: string } }> };
                                 const refined = parseJsonTolerantly(payload.choices?.[0]?.message?.content ?? "") as Record<string, unknown> | null;
                                 if (refined && Array.isArray(refined.shots) && refined.shots.length > 0) {
-                                    const shotsArr = refined.shots.length > run.sceneCount ? refined.shots.slice(0, run.sceneCount) : refined.shots;
+                                    const shotsArr = refined.shots;
+                                    if (shotsArr.length>run.sceneCount || new Set(shotsArr.map(s=>s?.id)).size!==shotsArr.length)
+                                        throw Error("Bỏ bản tinh chỉnh thừa/trùng cảnh, giữ kịch bản cũ.");
                                     const original = JSON.parse(currentBp);
-                                    refinedKeyframes = applyRefinedShots(original.shots, shotsArr, repair?.targets);
+                                    refinedKeyframes = applyRefinedShots(original.shots, shotsArr, repair?.targets,isMuseV2(choice.image)?10:4);
                                     await saveJson(bpPath, original);
                                     await logStep(st, `${agent.name} đã cập nhật ${shotsArr.length} shot trong episode_blueprint.json.`);
                                 }
@@ -2700,6 +2908,7 @@ async function executeRunLoop(
                             (await readFile(scriptAbs)).equals(await readFile(stockRunner));
                         const continuity = await bindSceneContinuity(imageRun,mediaRoot,locationRoot,runDir, {
                             targets:repair?.targets,
+                            referenceLimit:isMuseV2(choice.image)?10:4,
                             autoLayoutAnchors:autoLayout,
                             planLayoutDependencies:autoLayout && !repair,
                             create: auditor ? async ({locationId,criteria}) => {
@@ -2771,6 +2980,8 @@ async function executeRunLoop(
                     PATH: nextPath,
                     Path: nextPath,
                     MUSE_API_BASE: apiV1,
+                    SWARM_IMAGE_MODEL:choice.image,
+                    SWARM_VIDEO_MODEL:choice.video,
                     SWARM_MUSE_CHAT_SSE: conn.useMuseSse ? "1" : "0",
                     MUSE_BASE_URL: apiV1,
                     MUSE_API_KEY: conn.apiKey,
@@ -2819,7 +3030,7 @@ async function executeRunLoop(
                     if (cached) {
                         const sourceSchema=z.object({path:z.string(),sourceSha256:z.string().regex(/^[a-f0-9]{64}$/)});
                         const attachmentSchema=z.object({sources:z.array(sourceSchema).min(2).max(4)});
-                        const attachments=z.array(z.union([attachmentSchema,sourceSchema])).min(1).max(4).safeParse(provenance.references);
+                        const attachments=z.array(z.union([attachmentSchema,sourceSchema])).min(1).max(isMuseV2(choice.image)?10:4).safeParse(provenance.references);
                         if(!attachments.success) return;
                         for(const ref of attachments.data.flatMap(ref=>"sources" in ref?ref.sources:[ref])) {
                             if(path.isAbsolute(ref.path)) return;
@@ -2840,8 +3051,7 @@ async function executeRunLoop(
                             {"content-type":"application/json",Authorization:"Bearer "+chat.apiKey},
                             JSON.stringify({model:chat.model,temperature:0,stream:false,messages:[
                                 {role:"system",content:"QC độc lập ảnh thật từng cảnh theo khóa và hành động. Không coi người/vật ngoài khung là mất. " +
-                                    "Chỉ trả JSON score, verdict PASS/FAIL, notes có bằng chứng, hard_fails, redo_shots và scenes chứa đúng một cảnh {id,score,checks:[{lock,status,evidence}],findings:[{category,severity:blocking hoặc warning,evidence,repair,preserve}]}. " +
-                                    "redo_shots chỉ chứa id khi có lỗi blocking. PASS tối thiểu 95 và không còn lỗi bắt buộc. " + lockPrompt + correction},
+                                    sceneReportPrompt([id],false) + correction},
                                 {role:"user",content:[{type:"text",text:context + lockPrompt + correction},{type:"image_url",image_url:{url:"data:image/jpeg;base64,"+bytes.toString("base64")}}]}
                             ]}),signal,660_000,chat.useMuseSse);
                         if (response.status>=400) throw Error("QC API HTTP "+response.status);
@@ -3446,6 +3656,20 @@ async function executeRunLoop(
                         const file = path.join(production,"clips_raw",id+"_muse_raw.mp4");
                         return [id,await mediaDigest(file)] as const;
                     })));
+                    // Older snapshots have no review manifest. For the adaptive sheet, prove it
+                    // was made for exactly these raw clips before sending anything for visual QC.
+                    const manifestPath=path.join(qcDir,"QC_CLIP_FRAMES.json");
+                    if(v52 && !isKeyframeGate && existsSync(manifestPath)) {
+                        const proof=JSON.parse(await readFile(manifestPath,"utf8"));
+                        const rows=proof?.rows;
+                        const submitted=Buffer.from(images[0].image_url.url.split(",")[1],"base64");
+                        if (proof?.schemaVersion!==1 || !Array.isArray(rows) ||
+                            proof.sheetSha256!==createHash("sha256").update(submitted).digest("hex") ||
+                            rows.some(row=>!row || !clipDigests.has(row.scene) || clipDigests.get(row.scene)!==row.sha256) ||
+                            [...clipDigests.keys()].some(id=>!rows.some(row=>row.scene===id))) {
+                            throw Error("Gate 2: bảng kiểm chuyển động không còn khớp các clip. Dựng lại bảng từ bản gốc.");
+                        }
+                    }
                     const finalReviewFile = videoCandidate ? (await readdir(production)).filter(name=>/_final\.mp4$/i.test(name)) : [];
                     if (videoCandidate && finalReviewFile.length !== 1) throw Error("Gate 2 cần đúng một video đã dựng để chấm.");
                     const finalReviewHash = finalReviewFile.length ? await mediaDigest(path.join(production,finalReviewFile[0])) : undefined;
@@ -3461,7 +3685,8 @@ async function executeRunLoop(
                                 user: `swarm:${run.runId}:${step.id}:qc:${Date.now()}`,
                                 messages: [
                                     { role: "system", content: instructions +
-                                        '\nChỉ trả JSON {"score":0,"hard_fails":[],"notes":"nêu bằng chứng hình ảnh và cách sửa","verdict":"FAIL"}. Chấm từ 0 đến 100. verdict chỉ nhận "PASS" hoặc "FAIL". Không thêm lời dẫn hoặc Markdown.' + (sceneIds ? ' Thêm scenes: [{"id":"S01","score":95,"checks":[{"lock":"identity","status":"pass","evidence":"chi tiết quan sát"}],"findings":[{"category":"cast","severity":"blocking","evidence":"chi tiết thấy trong ảnh","repair":"yêu cầu sửa","preserve":"chi tiết phải giữ"}]}] cho từng cảnh; findings rỗng nếu đạt. Không coi người ngoài khung là lỗi. redo_shots chỉ chứa các cảnh có lỗi blocking.' : "") + (sceneIds && !isKeyframeGate ? ' Với Gate 2, phân định lỗi cần quay lại clip: category là identity/wardrobe/extra_person/distortion/motion/action/prop_state/camera/source_continuity, hoặc lỗi chỉ cần sửa dựng: transition/audio/timeline. Mỗi lỗi chỉ rõ mã cảnh và bằng chứng trong khung. Không đánh dấu cảnh chỉ vì xuất hiện trong cảnh chuyển.' : "") + (sceneIds ? lockPrompt : "") + correction },
+                                        (sceneIds ? sceneReportPrompt(sceneIds,!isKeyframeGate) :
+                                            '\nChỉ trả JSON {"score":0,"hard_fails":[],"notes":"nêu bằng chứng hình ảnh và cách sửa","verdict":"FAIL"}. Chấm từ 0 đến 100. verdict chỉ nhận "PASS" hoặc "FAIL". Không thêm lời dẫn hoặc Markdown.') + correction },
                                     { role: "user", content: [{type:"text", text:qcContext + (sceneIds ? lockPrompt + correction : "")}, ...images] },
                                 ],
                             }),
@@ -3785,7 +4010,9 @@ async function admitRun(storage: FsStorage, projectId: string, rawInput: unknown
     const episode=body.episodeNumber??Number(body.title.match(/(?:tập|ep(?:isode)?)\s*(\d+)/iu)?.[1]||1);
     if(detail.packId==="nam-drama-muse-v52") {
         run.referenceEpisode=episode;
-        if (run.mode==="auto" && run.postEngine==="ffmpeg" && Object.hasOwn(rawInput as object,"sceneCount")) {
+        run.v52Choice=selectedV52Media(detail.museOverrides);
+        if (run.mode==="auto" && run.postEngine==="ffmpeg" && (Object.hasOwn(rawInput as object,"sceneCount") ||
+                isMuseV2(run.v52Choice.image) || isMuseV2(run.v52Choice.video))) {
             run.expectedSceneCount=run.sceneCount;
         }
     }
@@ -4526,6 +4753,21 @@ export function mountSwarmWorkflow(app: Express, storage?: FsStorage): void {
         }
     });
 
+    app.route("/api/swarm/projects/:projectId/v52-audio").all(async (req,res) => {
+        const st=requireStorage(res);
+        if(!st)return;
+        if(req.method!=="GET" && req.method!=="POST")return void res.sendStatus(405);
+        try{
+            const dir=projectDir(st,req.params.projectId);
+            if(JSON.parse(await readFile(path.join(dir,"workflow.json"),"utf8")).id!=="nam-drama-muse-v52")
+                throw Error("Hồ sơ này chỉ dùng cho V52.");
+            res.json(await v52Audio(dir,req.method==="POST"?(req.body??{}):undefined));
+        }catch(error){
+            res.status(400).json({ok:false,error:{code:"V52_AUDIO",message:error instanceof Error?
+                (error instanceof z.ZodError?"Sai dữ liệu âm thanh, chế độ hoặc vị trí bị trùng.":error.message):"Không lưu được."}});
+        }
+    });
+
     app.post("/api/swarm/projects/:projectId/inputs", async (req, res) => {
         const st = requireStorage(res);
         if (!st) return;
@@ -4536,7 +4778,10 @@ export function mountSwarmWorkflow(app: Express, storage?: FsStorage): void {
             const b64 = body.dataUrl.replace(/^data:[^;]+;base64,/i, "");
             const target = path.join(pDir, "inputs", cleanName);
             await mkdir(path.dirname(target), { recursive: true });
-            await writeFile(target, Buffer.from(b64, "base64"));
+            if(/^v52-audio\.json$/i.test(cleanName))throw Error("Dùng trình chỉnh hồ sơ V52.");
+            if(/^mix_[a-f0-9]{64}\.(wav|mp4)$/i.test(cleanName))
+                await saveMixSource(path.dirname(target),cleanName.toLowerCase(),Buffer.from(b64,"base64"));
+            else await writeFile(target, Buffer.from(b64, "base64"));
             res.status(201).json({ ok: true, filename: cleanName, path: `inputs/${cleanName}`, url: fileUrl(req.params.projectId, `inputs/${cleanName}`) });
         } catch (error) {
             res.status(400).json({ ok: false, error: { code: "SWARM_INPUT_UPLOAD_FAILED", message: error instanceof Error ? error.message : String(error) } });

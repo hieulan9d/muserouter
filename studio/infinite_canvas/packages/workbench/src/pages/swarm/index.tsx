@@ -1375,12 +1375,36 @@ export default function SwarmPage({panel="swarm"}:{panel?:"production"|"cast"|"s
                                                 placeholder="API Key (tùy chọn)"
                                                 className="h-8 text-xs"
                                             />
-                                            <Input
+                                            {project?.packId==="nam-drama-muse-v52" && ["director","producer"].includes(ag.id) ? (
+                                                <label className="space-y-1 text-xs">
+                                                    <span>{ag.id==="director" ? "Ảnh nguồn" : "Video"}</span>
+                                                    <select className="h-8 w-full rounded border border-border bg-background px-2"
+                                                        value={cur.model ?? ""} onChange={e=>setField("model",e.target.value)}>
+                                                        <option value="">Mặc định (V52 cũ)</option>
+                                                        <option value={ag.id==="director"?"muse-image-2.0":"muse-video-2.0"}>
+                                                            {ag.id==="director"?"Muse Image 2":"Muse Video 2"} · cần Router xác minh
+                                                        </option>
+                                                        {cur.model && cur.model!==(ag.id==="director"?"muse-image-2.0":"muse-video-2.0") &&
+                                                            <option value={cur.model}>{cur.model}</option>}
+                                                    </select>
+                                                    <span className="block text-muted-foreground">V2 chỉ dành cho lượt Auto/FFmpeg từ gói mới. Nếu chưa xác minh, dừng trước khi tạo; không dùng V1 thay thế.</span>
+                                                </label>
+                                            ) : <Input
                                                 value={cur.model ?? ""}
                                                 onChange={(e) => setField("model", e.target.value)}
                                                 placeholder={`Model (mặc định ${ag.defaultModel || "muse-chat"})`}
                                                 className="h-8 text-xs"
-                                            />
+                                            />}
+                                            {ag.id==="producer" && cur.model==="muse-video-2.0" &&
+                                                <label className="space-y-1 text-xs">
+                                                    <span>Ưu tiên theo cảnh, không đảm bảo chi phí</span>
+                                                    <select className="h-8 w-full rounded border border-border bg-background px-2"
+                                                        value={cur.shotProfile??"balanced"} onChange={e=>setField("shotProfile",e.target.value)}>
+                                                        <option value="balanced">Cân bằng · 8–15 giây</option>
+                                                        <option value="economy">Tiết kiệm · 15–30 giây</option>
+                                                        <option value="quality">Chất lượng cao · 4–10 giây</option>
+                                                    </select>
+                                                </label>}
                                             <Input
                                                 type="number"
                                                 step="0.1"

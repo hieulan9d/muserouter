@@ -485,7 +485,10 @@ async def cleanup_media(svc: Annotated[Services, Depends(get_services)]) -> dict
 @router.get("/tasks")
 async def list_tasks(svc: Annotated[Services, Depends(get_services)],
                      limit: int = 100) -> dict[str, Any]:
-    return {"data": [t.model_dump(mode="json", exclude={"execution"}) for t in svc.tasks.list(limit)]}
+    # Credential scope and request binding are internal replay barriers, not UI data.
+    return {"data": [t.model_dump(mode="json", exclude={
+        "execution": True, "request": {"scope", "signature", "input_manifest"},
+    }) for t in svc.tasks.list(limit)]}
 
 
 @router.delete("/tasks")

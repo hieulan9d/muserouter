@@ -5,7 +5,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+
+from ..core.models import VIDEO_V2
+from ..core.video_duration import checked_api_duration
 
 
 class _Lenient(BaseModel):
@@ -34,9 +37,50 @@ class ChatCompletionRequest(_Lenient):
     tool_choice: Any = None
 
 
-class ImageGenerationRequest(_Lenient):
+class MediaReferenceInput(BaseModel):
+    """A source is a data URL, public HTTPS/HTTP URL or encoded file, never a local path."""
+
+    model_config = ConfigDict(extra="forbid")
+    source: str | None = Field(default=None, min_length=1, repr=False)
+    file_id: str | None = Field(default=None, pattern=r"^file_[a-f0-9]{32}$")
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    role: Literal[
+        "first_frame", "last_frame", "reference", "character", "wardrobe",
+        "environment", "prop", "style", "motion", "performance",
+        "previous_video", "voice", "dialogue", "music", "sfx",
+    ] | None = None
+    order: StrictInt | None = Field(default=None, ge=0, le=19, description=(
+        "Global zero-based index, contiguous across all typed references, excluding image/input_reference. "
+        "Specify for all or none. Otherwise: images, videos, audios, previous_video."
+    ))
+
+    @model_validator(mode="before")
+    @classmethod
+    def _known_fields(cls, values: Any) -> Any:
+        # Avoid echoing arbitrary client keys (which can contain file data) in error locations.
+        if isinstance(values, dict) and set(values).difference(cls.model_fields):
+            raise ValueError("Unknown reference attribute")
+        return values
+
+    @model_validator(mode="after")
+    def _one_source(self) -> MediaReferenceInput:
+        if (self.source is None) == (self.file_id is None):
+            raise ValueError("Supply exactly one of source or file_id")
+        return self
+
+
+ReferenceSource = str | MediaReferenceInput
+
+
+class _MediaRequest(_Lenient):
+    aspect_ratio: str | None = Field(default=None, description="V2 ratio alias for size: 9:16, 16:9, 1:1, 4:3, 3:4 or 21:9.")
+    reference_images: list[ReferenceSource] = Field(default_factory=list, max_length=10, repr=False,
+        description="V2 only. Includes any first/last frame in the limit of 10. Requires exact channel support.")
+
+
+class ImageGenerationRequest(_MediaRequest):
     prompt: str = Field(min_length=1)
-    model: str | None = None
+    model: str | None = Field(default=None, description="muse-image (legacy) or muse-image-2.0 (n=1, no fallback).")
     n: int = Field(default=1, ge=1, le=4)
     size: str | None = None
     response_format: Literal["url", "b64_json"] = "url"
@@ -44,21 +88,53 @@ class ImageGenerationRequest(_Lenient):
     # and returns an RGBA PNG; "auto"/"opaque" leave the image as generated.
     background: Literal["auto", "opaque", "transparent"] | None = None
     image: str | list[str] | None = Field(
-        default=None, description="Reference image(s) as data URL, http(s) URL or base64 (max 4)")
+        default=None, repr=False, description="References, max 4 legacy or 10 V2. Do not mix with reference_images.")
     # A sync call can outlive a proxy's timeout (Cloudflare cuts at ~100 s with 524), so
     # "async": true returns a task to poll at GET /v1/images/generations/{task_id}.
     async_: bool = Field(default=False, alias="async")
     user: str | None = None
 
 
-class VideoCreateRequest(_Lenient):
+class VideoCreateRequest(_MediaRequest):
     prompt: str = Field(min_length=1)
-    model: str | None = None
+    model: str | None = Field(default=None, description="muse-video (legacy) or muse-video-2.0 (verified combinations only).")
     size: str | None = None
-    duration: int | None = Field(default=None, ge=1, le=60)
-    seconds: int | None = Field(default=None, ge=1, le=60)
-    image: str | None = Field(default=None, description="First frame as data URL or http(s) URL")
-    input_reference: str | None = None
+    duration: int | None = Field(default=None, ge=1, le=60, description=(
+        "V2: optional integer 4–30. Must match explicit whole-video duration in prompt. "
+        "Omit duration and seconds to use prompt or Auto; no fixed default. Legacy 1–60."
+    ))
+    seconds: int | None = Field(default=None, ge=1, le=60, description="Alias for duration. If both are set they must agree.")
+    image: str | None = Field(default=None, repr=False, description="First frame; counts against the image limit.")
+    input_reference: str | None = Field(default=None, repr=False, description="Alias for image.")
+    reference_videos: list[ReferenceSource] = Field(default_factory=list, max_length=5, repr=False)
+    reference_audios: list[ReferenceSource] = Field(default_factory=list, max_length=5, repr=False)
+    previous_video: ReferenceSource | None = Field(default=None, repr=False,
+        description="V2 continuation. Counts against the video limit, requires channel support.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _strict_v2_duration(cls, values: Any) -> Any:
+        if isinstance(values, dict) and values.get("model") == VIDEO_V2:
+            checked_api_duration(values.get("duration"), values.get("seconds"))
+        return values
+
+    @model_validator(mode="after")
+    def _aliases(self) -> VideoCreateRequest:
+        if self.duration is not None and self.seconds is not None and self.duration != self.seconds:
+            raise ValueError("duration and seconds conflict")
+        if self.image is not None and self.input_reference is not None and self.image != self.input_reference:
+            raise ValueError("image and input_reference conflict")
+        return self
+
+
+class ImagePreflightRequest(ImageGenerationRequest):
+    model: Literal["muse-image-2.0"]
+    describe_only: bool = Field(default=False, description="Do not decode inline media. Verify uploaded metadata only.")
+
+
+class VideoPreflightRequest(VideoCreateRequest):
+    model: Literal["muse-video-2.0"]
+    describe_only: bool = Field(default=False, description="Do not decode inline media. Verify uploaded metadata only.")
 
 
 class AccountCreate(BaseModel):

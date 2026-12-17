@@ -20,13 +20,14 @@ from fastapi.responses import JSONResponse
 from . import __version__
 from .accounts import AccountStatus
 from .accounts.keepalive import keepalive_loop
-from .api.middleware import RequestLogMiddleware
+from .api.middleware import MediaBodyLimit, MediaBodyTooLarge, RequestLogMiddleware
 from .api.routes import build_router
 from .config import Settings, get_settings
 from .drivers.base import MuseDriver
 from .errors import Muse2APIError
 from .security import is_protected_build, start_anti_debug_guard, verify_code_integrity
 from .services.container import Services
+from .services.uploads import UploadStoreUnavailable
 
 log = logging.getLogger("muse2api")
 
@@ -43,7 +44,13 @@ async def _housekeeping(services: Services) -> None:
         if time.monotonic() - last_prune >= _PRUNE_INTERVAL:
             last_prune = time.monotonic()
             await services.requests.prune(services.settings.request_log_retention_days)
-            removed = await asyncio.to_thread(services.media.prune, services.settings.media_retention_days * 86400)
+            retention = services.settings.media_retention_days * 86400
+            removed = await asyncio.to_thread(services.media.prune, retention)
+            removed += await asyncio.to_thread(services.private_media.prune, retention)
+            try:
+                await services.uploads.prune()
+            except UploadStoreUnavailable:
+                log.warning("Temporary reference cleanup skipped; upload store unavailable.")
             if removed:
                 log.info("media cleanup: removed %d expired file(s)", removed)
 
@@ -155,7 +162,9 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
 
     @app.exception_handler(Muse2APIError)
     async def _muse_error(_: Request, exc: Muse2APIError) -> JSONResponse:
-        return JSONResponse(exc.to_body(), status_code=exc.status_code)
+        delay = getattr(exc, "retry_after", None)
+        headers = {"Retry-After": str(delay)} if type(delay) is int and 1 <= delay <= 3600 else None
+        return JSONResponse(exc.to_body(), status_code=exc.status_code, headers=headers)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -165,13 +174,29 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
             return JSONResponse({"error": {"message": "Cần nhập mô tả ảnh bằng văn bản.",
                                            "type": "invalid_request_error", "code": "incomplete_prompt"}},
                                 status_code=400)
-        msg = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
+        if request.url.path in {"/v1/images/generations", "/v1/videos", "/v1/media/preflight"}:
+            # Extra-field validation can include untrusted object keys. Only expose the
+            # schema field and a bounded message, never the uploaded value or location.
+            allowed = {"prompt", "model", "seconds", "duration", "image", "input_reference",
+                       "reference_images", "reference_videos", "reference_audios", "previous_video",
+                       "n", "size", "aspect_ratio", "background", "response_format", "async"}
+            errors = exc.errors()
+            def safe_field(loc: tuple) -> str:
+                return loc[1] if len(loc) > 1 and loc[1] in allowed else "body"
+            msg = "; ".join(f"{safe_field(e['loc'])}: {e['msg']}" for e in errors[:4])[:500]
+        else:
+            msg = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
         return JSONResponse(
             {"error": {"message": msg, "type": "invalid_request_error", "code": "invalid_request"}},
             status_code=400,
         )
 
+    @app.exception_handler(MediaBodyTooLarge)
+    async def _media_too_large(_: Request, exc: MediaBodyTooLarge) -> JSONResponse:
+        return exc.response()
+
     app.include_router(build_router())
+    app.add_middleware(MediaBodyLimit)
     app.add_middleware(RequestLogMiddleware, request_log=services.requests)
     # The cookie-import extension calls /admin/accounts from chrome-extension://.
     app.add_middleware(

@@ -15,6 +15,15 @@ export function createHttpChannels(): ChannelAdapter {
             const result = await (await requestStorage("/api/channels", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ channels, clientId }) })).json() as ChannelSnapshot;
             return result.channels;
         },
+        async verifiedMuseModels(_channel, group, signal) {
+            const response = await fetch("/api/channels/models", {
+                method: "POST", headers: { "content-type": "application/json" }, signal,
+                body: JSON.stringify({ groupId: group.id, format: "openai", verifiedMuseOnly: true }),
+            });
+            const data = await response.json();
+            if (!response.ok) throw new ModelExecutionError("MODEL_LIST_FAILED");
+            return Array.isArray(data.verified) ? data.verified : [];
+        },
         async listModels(channel, group, format, signal) {
             try {
                 const response = await fetch("/api/channels/models", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ groupId: group.id, format }), signal });

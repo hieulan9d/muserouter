@@ -69,7 +69,8 @@ export async function freezePack(...args:Parameters<typeof freezeProject>){
     try{return await work;}finally{pendingPacks.delete(project);}
 }
 
-export async function freezeRun(project:string,run:string,wf:SwarmWorkflow,source:string,library:string,context:string) {
+export async function freezeRun(project:string,run:string,wf:SwarmWorkflow,source:string,library:string,context:string,
+    beforeSeal?:(snapshot:string)=>Promise<void>) {
     const dest=path.join(run,".snapshot");
     if (existsSync(dest)) return dest;
     const temp=dest+"-"+randomUUID();
@@ -110,6 +111,7 @@ export async function freezeRun(project:string,run:string,wf:SwarmWorkflow,sourc
         await saveJson(path.join(castDir,"cast.json"),cast);
     }
     await saveJson(path.join(temp,"context.json"),{context});
+    await beforeSeal?.(temp);
     await seal(temp,wf);
     await rename(temp,dest);
     return dest;

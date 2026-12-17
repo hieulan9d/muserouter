@@ -7,6 +7,7 @@ type Row = Record<string, unknown>;
 type Ref = {id:string; path:string; sha256:string};
 type Master = {status:"approved"|"needs_qc"|"missing"|"not_required"; path?:string; sha256?:string; sourceShot?:string; evidence?:string};
 type Options = {
+    referenceLimit?:4|10;
     targets?:ReadonlySet<string>;
     autoLayoutAnchors?:boolean;
     planLayoutDependencies?:boolean;
@@ -19,7 +20,7 @@ const ascii = (x:unknown) => key(x).normalize("NFD").replace(/\p{M}/gu,"").repla
 function namedSubject(prompt:unknown,name:string) {
     // A cast list (name, age, ...) or an explicit pose is strong evidence. An eyeline,
     // a negative instruction or a name in a previous QC report is not.
-    const id=ascii(name).replace(/[.*+?^{}$()|[\]\\]/g,"\\const key = (x:unknown) => str(x).toLowerCase();");
+    const id=ascii(name).replace(/[.*+?^{}$()|[\]\\]/g,"\\$&");
     if (!id) return false;
     const text=ascii(str(prompt).split(/\n|@director|\[Project references\]/i)[0]);
     return new RegExp("(?:^|[.;:]\\s*)"+id+"(?:,\\s*\\d{1,3}\\s*,|\\s+(?:is wearing|wears|stands|sits|is standing|is seated|is visible|dang mac|dang ngoi|dang dung)\\b)","u").test(text);
@@ -57,7 +58,7 @@ function position(bp:Row,person:Row) {
 }
 
 // Prop state persists across cuts. Only explicit script events can change it; a close-up is not a disappearance.
-function propTimeline(bp:Row,shots:Row[]) {
+export function propTimeline(bp:Row,shots:Row[]) {
     const state = new Map<string,{id:string;after:string;holder:string;ref?:Ref}>();
     const registry = rows(bp.props);
     const reveal = str(bp.reveal_shot_id);
@@ -116,6 +117,7 @@ export async function bindSceneContinuity(imageRun:string,mediaRoot:string,locat
     const prior=rows(row(await json(path.join(imageRun,"01_blueprint","continuity.json"),
         await json(path.join(root,"01_blueprint","continuity.json"),{}))).scenes);
     const props=propTimeline(bp,shots);
+    const limit=options.referenceLimit??4;
     const generated=new Map<string,{path:string;sha256:string}>();
     const output=[];
     const needsReview:string[]=[];
@@ -268,8 +270,8 @@ export async function bindSceneContinuity(imageRun:string,mediaRoot:string,locat
         const moving = shot.moves_seat===true || /\b(?:stands?\s+up|gets?\s+up|chang(?:e|es|ing)\s+seats?|switch(?:es|ing)?\s+seats?|sits?\s+down)\b/i.test(ascii(shot.action));
         if ((options.autoLayoutAnchors || options.planLayoutDependencies) && seated.length && locks.axis && !moving && baseline[i] && !waiting.length) {
             const space=references.length+deps.length+Number(Boolean(mediaFile));
-            const canFit=space+1+people.length<=4 ||
-                (space+1<4 && people.length>=2 && people.length<=4 &&
+            const canFit=space+1+people.length<=limit ||
+                (limit===4 && space+1<limit && people.length>=2 && people.length<=4 &&
                     new Set(portraitDigests.map(p=>p.sha256)).size===people.length &&
                     new Set(portraitDigests.map(p=>p.id)).size===people.length);
             if(canFit) for(let n=i-1;n>=0;n--) {
@@ -309,14 +311,14 @@ export async function bindSceneContinuity(imageRun:string,mediaRoot:string,locat
             }
         }
         const dedicated:number = references.length + deps.length + Number(Boolean(mediaFile));
-        const overflow:boolean = people.length + dedicated > 4;
+        const overflow:boolean = people.length + dedicated > limit;
         const distinctDigests = new Set(portraitDigests.map(p=>p.sha256));
         const distinctIds = new Set(portraitDigests.map(p=>p.id));
-        const castSheet:boolean = overflow && dedicated > 0 && dedicated < 4 &&
+        const castSheet:boolean = limit===4 && overflow && dedicated > 0 && dedicated < 4 &&
             people.length >= 2 && people.length <= 4 &&
             distinctDigests.size===people.length && distinctIds.size===people.length &&
             !waiting.length;
-        if(overflow && !castSheet) waiting.push("Vượt 4 ảnh tham chiếu bắt buộc; không thể gộp chân dung an toàn.");
+        if(overflow && !castSheet) waiting.push("Vượt "+limit+" ảnh tham chiếu bắt buộc; không thể gộp chân dung an toàn.");
         const inputSha256=fingerprint({id,locationId,locks,portraitDigests,castSheet,master:master.sha256,refs:references,deps,
             prompt:str(shot.kf_prompt).split("\n[Project references] ")[0]});
         const changed=Boolean(priorScene?.inputSha256 && priorScene.inputSha256!==inputSha256);

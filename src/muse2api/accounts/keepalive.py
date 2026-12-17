@@ -25,25 +25,41 @@ async def renew_account(pool: AccountPool, driver: MuseDriver, account_id: str, 
     acc = pool.get(account_id)
     if acc is None:
         return {"ok": False, "error": "not found"}
+    if pool.login_pending(account_id):
+        return {"ok": False, "error": "login in progress"}
+    scope = pool.readiness_scope(acc)
+    def stale() -> bool:
+        return (pool.login_pending(account_id) or pool.get(account_id) is not acc
+                or pool.readiness_scope(acc) != scope)
     try:
-        info = await driver.renew_session(acc)
+        snapshot = acc.model_copy(deep=True)
+        checked = getattr(driver, "renew_session_checked", None)
+        info = await checked(snapshot, stale) if callable(checked) else await driver.renew_session(snapshot)
     except FeatureNotImplemented as exc:
         return {"ok": False, "error": exc.message}
     except UpstreamProxyError as exc:
+        if stale():
+            return {"ok": False, "error": "session changed"}
         # Says nothing about the session: keep the status, show why.
         acc.last_error = exc.message
         await pool.upsert(acc)
         return {"ok": False, "error": exc.message}
     except UpstreamAuthError as exc:
+        if stale():
+            return {"ok": False, "error": "session changed"}
         acc.status = AccountStatus.INVALID
         acc.last_error = exc.message
         await pool.upsert(acc)
         return {"ok": False, "error": exc.message}
 
+    if stale():
+        return {"ok": False, "error": "session changed"}
     acc.cookies.update(info.cookies)
     acc.cookie_expires.update(info.cookie_expires)
     acc.meta.update(info.meta)
     acc.meta["renewed_at"] = time.time()
+    if info.ok and not automatic and acc.status == AccountStatus.INVALID and not pool.readiness_enabled:
+        acc.status = AccountStatus.ACTIVE
     if info.ok and (not automatic or acc.is_available()):
         acc.last_error = None
         if acc.status == AccountStatus.COOLING:

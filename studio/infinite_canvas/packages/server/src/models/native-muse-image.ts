@@ -1,3 +1,7 @@
+import { checkMuseV2Result, museV2Download, loadMuseV2Inputs, museV2Wire, type V2Response } from "@infinite-canvas/model-runtime/muse-v2";
+import { assertMuseV2Preflight, museApiStatus, museFileReuse, museV2Contract } from "@infinite-canvas/model-runtime/muse-v2-api";
+import { isMuseV2, museV2Plan, type MuseReceipt } from "@infinite-canvas/shared/muse-v2";
+import type { ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { createHash } from "node:crypto";
 import axios, {type AxiosRequestConfig} from "axios";
 import {buildModelApiUrl} from "@infinite-canvas/model-runtime/script";
@@ -10,10 +14,11 @@ export type NativeMediaIntent = {
     channelFingerprint: string;
     routerKey: string;
     upstreamId?: string;
+    v2?: { seconds?: number; references: MuseReceipt[]; size: string; inputDigest: string; authenticatedResult?: boolean };
 };
 export type NativeImageIntent = NativeMediaIntent;
 type Connection = {baseUrl:string; apiKey:string};
-type RouterTask = {id?:string;object?:string;status?:string;progress?:unknown;
+type RouterTask = V2Response & {id?:string;object?:string;status?:string;progress?:unknown;acceptance?:unknown;poll_after_seconds?:unknown;
     result?:{url?:string;video_url?:string;data?:{url?:string}[]};
     error?:{code?:string;category?:unknown;acceptance?:unknown;retryable?:unknown};
     execution?:{state?:unknown;attempt?:unknown;delayMs?:unknown;queuePosition?:unknown}};
@@ -56,6 +61,61 @@ function options(connection:Connection,intent:NativeImageIntent,signal:AbortSign
         headers:{Authorization:"Bearer "+connection.apiKey,"Idempotency-Key":intent.routerKey}};
 }
 
+export async function submitNativeMuseV2({
+    connection, intent, signal, prompt, options: extra, images, videos, audios, host, persist, trace, transport = send,
+}: {
+    connection: Connection; intent: NativeMediaIntent; signal: AbortSignal; prompt?: string; options?: Record<string, unknown>;
+    images: string[]; videos?: string[]; audios?: string[]; host: Pick<ScriptHost, "toBlob" | "toDataUrl">;
+    persist: (intent: NativeMediaIntent) => Promise<void>; trace?: (entry: ModelCallUpstream) => void; transport?: Transport;
+}) {
+    if (!/^[!-~]{1,200}$/.test(intent.routerKey) || !intent.channelFingerprint) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
+    const plan = museV2Plan(intent.call.model, { images, videos, audios }, extra);
+    if (plan.model !== "muse-" + kindOf(intent) + "-2.0") throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+    const catalog = await transport({
+        ...options(connection, intent, signal), method: "get", url: routerUrl(connection, "/models"),
+        headers: { Authorization: "Bearer " + connection.apiKey },
+    }).catch(() => { signal.throwIfAborted(); throw new ModelExecutionError("MODEL_LIST_CONNECTION"); });
+    if (catalog.status === 401 || catalog.status === 403) throw new ModelExecutionError("MODEL_LIST_AUTH");
+    if (catalog.status === 429) throw new ModelExecutionError("MODEL_LIST_LIMITED");
+    if (catalog.status !== 200) throw new ModelExecutionError("MODEL_LIST_FAILED");
+    const contract = museV2Contract(catalog.data, plan.model);
+    if (!contract.preflight && plan.references.some(ref => ref.name)) {
+        throw new ModelExecutionError("MODEL_FAILED", "Router cũ chưa xác minh tên @ của tham chiếu V2. Chưa gửi lệnh.");
+    }
+    const headers = { Authorization: "Bearer " + connection.apiKey };
+    const scope = createHash("sha256").update(JSON.stringify([connection.baseUrl, connection.apiKey, intent.call.groupId])).digest("hex");
+    const claim = async (path: string, data?: unknown, missing = false) => {
+        const response = await transport({
+            signal, url: routerUrl(connection, path), headers, data,
+            method: data === undefined ? "get" : "post", timeout: path === "/files" ? 120_000 : 45_000,
+            maxRedirects: 0, validateStatus: () => true,
+        }).catch(() => { signal.throwIfAborted(); throw museApiStatus(0); });
+        if (missing && response.status === 404) return undefined;
+        if (response.status < 200 || response.status >= 300) throw museApiStatus(response.status);
+        return response.data;
+    };
+    const upload = contract.uploadedFiles ? museFileReuse(scope, {
+        get: id => claim("/files/" + id, undefined, true), upload: form => claim("/files", form),
+    }) : undefined;
+    const inputs = await loadMuseV2Inputs(plan, host, true);
+    const { fields, receipts } = await museV2Wire(plan, prompt ?? "", host, inputs, upload);
+    if (contract.preflight) assertMuseV2Preflight(await claim("/media/preflight", fields), plan.model,
+        { size: plan.size, seconds: plan.seconds, inputs });
+    const url = routerUrl(connection, plan.seconds ? "/videos" : "/images/generations");
+    // Independent of slot UUID, asset key, credentials and account. A second UI entry point
+    // must not silently resubmit the same bytes and instructions while the original is held.
+    const inputDigest = createHash("sha256").update(JSON.stringify([
+        plan.model, fields.prompt, plan.size, plan.seconds, receipts,
+    ])).digest("hex");
+    const scoped = { ...intent, v2: { seconds: plan.seconds, references: receipts, size: plan.size, inputDigest,
+        authenticatedResult: contract.authenticatedResult } };
+    return sendNative({
+        connection, intent: scoped, signal, url, body: fields, persist, trace, transport,
+        printable: { model: plan.model, size: plan.size, duration: plan.seconds,
+            references: receipts.map(({ name: _privateName, ...ref }) => ref) },
+    });
+}
+
 export async function submitNativeMuseImage({
     connection, intent, signal, prompt, options: extra, images, toBlob, persist, trace, transport=send,
 }:{
@@ -94,6 +154,7 @@ export async function submitNativeMuseVideo({
     images:string[];toDataUrl:(source:string)=>Promise<string>;persist:(intent:NativeMediaIntent)=>Promise<void>;
     trace?:(entry:ModelCallUpstream)=>void;transport?:Transport;
 }) {
+    if (images.length > 1) throw new ModelExecutionError("SCRIPT_VIDEO_REFERENCES_UNSUPPORTED");
     const sec=Number(extra?.seconds??5);
     if(!Number.isFinite(sec) || sec<1 || sec>10) throw new ModelExecutionError("MODEL_FAILED","Muse Video chỉ hỗ trợ 1–10 giây.");
     const raw=String(extra?.size || "16:9").trim().toLowerCase();
@@ -124,6 +185,14 @@ async function sendNative({connection,intent,signal,url,body,persist,trace,trans
     }
     const task=received.status>=200&&received.status<300?parseTask(received.data,intent):undefined;
     trace?.({...summary,status:received.status,response:task ? {id:task.id,status:task.status}:undefined});
+    if (intent.v2 && received.status >= 400 && received.status < 600) {
+        const error = (received.data as RouterTask)?.error;
+        if (error?.acceptance === "not_created") throw new NativeRecoveryError(
+            new ModelExecutionError(kindOf(intent) === "image" ? "MODEL_IMAGE_TASK_FAILED" : "MODEL_TASK_FAILED",
+                "Router từ chối tổ hợp V2 trước khi gửi Muse. Kiểm tra tệp, khả năng kênh và tham số."),
+            { phase: "failed", acceptance: "not_created", category: typedCategory({ error }), hasRouterReceipt: false },
+        );
+    }
     if(!task?.id) return intent; // Every unresolved outcome is reconciled by the same key, never POSTed again.
     const known={...intent,upstreamId:task.id};
     await persist(known);
@@ -142,23 +211,27 @@ function typedCategory(task:RouterTask):ModelTaskRecovery["category"] {
 }
 function observation(task:RouterTask):ModelTaskRecovery {
     const acceptance=task.error?.acceptance;
-    const explicitProof=acceptance==="confirmed" || acceptance==="not_created";
+    const notCreated=acceptance==="not_created" || acceptance==="not_accepted";
+    const explicitProof=acceptance==="confirmed" || acceptance==="accepted" || acceptance==="terminal_failure" || notCreated;
     const legacyAmbiguity=new Set(["media_submission_unknown","interrupted","image_partial","video_partial",
         "image_wait_expired","video_wait_expired","media_reconciliation_required"]);
     const ambiguousLegacy=!explicitProof && (task.status==="interrupted" || task.status==="cancelled" ||
         (task.status==="failed" && legacyAmbiguity.has(task.error?.code??"")));
-    const unknown=task.execution?.state==="paused_unknown" || acceptance==="unknown" || ambiguousLegacy;
+    const unknown=task.execution?.state==="paused_unknown" || acceptance==="unknown" || ambiguousLegacy ||
+        (isMuseV2(task.model ?? "") && ["cancelled","interrupted","failed"].includes(task.status ?? "") &&
+            task.acceptance === "unknown" && !explicitProof);
     const phase=unknown?"paused_unknown":task.status==="succeeded"?"completed":
         task.status==="queued"||task.status==="running"?task.status:"failed";
     return {phase,category:typedCategory(task),
-        acceptance:unknown?"unknown":task.error?.acceptance==="not_created"?"not_created":"confirmed",
+        acceptance:unknown?"unknown":notCreated?"not_created":"confirmed",
         hasRouterReceipt:true,progress:number(task.progress,100),queuePosition:number(task.execution?.queuePosition,1_000_000),
-        attempt:number(task.execution?.attempt,1_000_000),delayMs:number(task.execution?.delayMs,300_000)};
+        attempt:number(task.execution?.attempt,1_000_000),
+        delayMs:Math.max(number(task.execution?.delayMs,300_000) ?? 0, (number(task.poll_after_seconds,300) ?? 0)*1000) || undefined};
 }
 
 export async function lookupNativeMuseMedia(connection:Connection,intent:NativeMediaIntent,signal:AbortSignal,
     transport:Transport=send):Promise<{pending:true;intent?:NativeMediaIntent;recovery:ModelTaskRecovery}|
-        {urls:string[];intent:NativeMediaIntent;recovery:ModelTaskRecovery}> {
+        {urls:string[];authenticateResult?:boolean;intent:NativeMediaIntent;recovery:ModelTaskRecovery}> {
     const url=routerUrl(connection,kindOf(intent)==="image"?"/images/generations/by-key/current":"/videos/by-key/current");
     const unresolved:ModelTaskRecovery={phase:"reconciling",category:"network",acceptance:"unknown",hasRouterReceipt:!!intent.upstreamId};
     let received:Awaited<ReturnType<Transport>>;
@@ -178,18 +251,40 @@ export async function lookupNativeMuseMedia(connection:Connection,intent:NativeM
         return {pending:true,intent:known,recovery};
     }
     if(task.status!=="succeeded") throw new NativeRecoveryError(failed(intent),recovery);
+    if (isMuseV2(intent.call.model)) {
+        if (!intent.v2) throw paused(intent, "Thiếu bằng chứng đầu vào của yêu cầu V2.");
+        let output;
+        try {
+            output = checkMuseV2Result(task, intent.call.model, intent.v2);
+        } catch (error) {
+            throw new NativeRecoveryError(paused(intent, error instanceof ModelExecutionError ? error.detail : undefined),
+                { ...recovery, phase: "reconciling", category: "provider" });
+        }
+        const actual = task.reference_receipts as { id: string }[] | undefined;
+        recovery.media = {
+            requestedModel: intent.call.model, actualModel: task.actual_model, seconds: intent.v2.seconds,
+            actualSeconds: task.result?.duration, output,
+            references: intent.v2.references.map((ref, i) => ({ ...ref, id: actual![i].id })),
+        };
+    }
     const files=kindOf(intent)==="image"?task.result?.data:[{url:task.result?.url??task.result?.video_url}];
-    if(!Array.isArray(files)||!files.length||files.length>4) throw new NativeRecoveryError(
+    if(!Array.isArray(files)||!files.length||files.length>(intent.v2 ? 1 : 4)) throw new NativeRecoveryError(
         paused(intent,"Tác vụ đã hoàn tất nhưng chưa tải được tệp."),{...recovery,phase:"reconciling"});
     const origin=new URL(connection.baseUrl).origin;
+    let authenticateResult: boolean | undefined;
     const urls=files.map(file=>{
         if(typeof file.url!=="string" || !file.url) throw paused(intent,"Router chưa trả đường dẫn tệp.");
+        if (recovery.media?.output) {
+            const download = museV2Download(file.url, connection.baseUrl, recovery.media.output, task.id, intent.v2?.authenticatedResult);
+            authenticateResult = download.authenticated;
+            return download.url;
+        }
         const source=new URL(file.url,connection.baseUrl);
         if(source.origin!==origin || !/^\/v1\/media\/[A-Za-z0-9_%.~-]+$/.test(source.pathname) ||
             source.search || source.hash || source.username || source.password)
             throw paused(intent,"Đường dẫn tệp không thuộc Router đã xác thực.");
         return source.href;
     });
-    return {urls,intent:known,recovery};
+    return {urls,authenticateResult,intent:known,recovery};
 }
 export const lookupNativeMuseImage=lookupNativeMuseMedia;

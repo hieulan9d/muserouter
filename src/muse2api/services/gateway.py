@@ -12,12 +12,13 @@ from typing import Any, TypeVar, cast
 
 from ..accounts.model import Account
 from ..accounts.pool import AccountPool, Lease
+from ..core.models import IMAGE_V2, MEDIA_V2
 from ..drivers.base import ChatRequest, ImageRequest, MediaResult, MuseDriver, VideoRequest
-from ..errors import UpstreamError, UpstreamRefused, UpstreamTimeout
-
+from ..errors import AccountUnavailable, UpstreamError, UpstreamRefused, UpstreamTimeout
 from .events import EventBus, current_job_id
 from .request_log import note_account
 from .resources import ResourceController
+from .tasks import media_dispatched, note_media_phase
 
 # Only failures proving the generation was not accepted can move to another
 # account. A disconnect after clicking Send is not such proof.
@@ -26,12 +27,11 @@ _MEDIA_SAFE_FAILOVER = frozenset({
     "upstream_proxy_failed", "upstream_quota_exhausted",
 })
 
-from .tasks import note_media_phase
-
 log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 _ANONYMOUS = Account(id="anonymous", label="driver without accounts")
+MediaRequest = ImageRequest | VideoRequest
 
 
 _T = TypeVar("_T")
@@ -97,6 +97,34 @@ class Gateway:
         self.events = events
         self.resources = resources
 
+    def require_media_ready(self, req: MediaRequest) -> None:
+        """A ready chat composer alone is not proof that an explicit V2 job can run."""
+        if req.model not in MEDIA_V2:
+            return
+        caps = self.driver.capabilities
+        supported = caps.image_v2 if req.model == IMAGE_V2 else caps.video_v2
+        if self.driver.requires_account:
+            self.pool.require_media_ready(req)
+        elif self.driver.name != "mock":
+            raise AccountUnavailable(category="model_unverified")
+        if not supported:
+            raise AccountUnavailable(category="model_unverified")
+
+    def media_available(self, model: str) -> bool:
+        """A cheap rejection before fetching private reference URLs. Never authorizes a send."""
+        caps = self.driver.capabilities
+        supported = caps.image_v2 if model == IMAGE_V2 else caps.video_v2
+        if not supported or model not in MEDIA_V2:
+            return False
+        if not self.driver.requires_account:
+            return self.driver.name == "mock"
+        return self.pool.media_available(model)
+
+    def _filter(self, req: MediaRequest | None) -> dict[str, MediaRequest]:
+        if req is not None and req.model in MEDIA_V2 and self.driver.requires_account:
+            return {"media_request": req}
+        return {}
+
     def _note_leased(self, account: Account) -> None:
         note_account(account.id)
         note_media_phase(accountId=account.id, phase="leased", remoteRef=None, principalProof=None)
@@ -110,22 +138,22 @@ class Gateway:
 
     @_asynccontextmanager
     async def _lease(self, exclude: list[str], hint: str | None,
-                     kind: str | None = None) -> AsyncIterator[Lease]:
+                     kind: str | None = None, req: MediaRequest | None = None) -> AsyncIterator[Lease]:
         if not self.driver.requires_account and not self.pool.all():
             self._note_leased(_ANONYMOUS)
             yield Lease(_ANONYMOUS)
             return
-        async with self.pool.lease(exclude=exclude, hint=hint, kind=kind) as lease:
+        async with self.pool.lease(exclude=exclude, hint=hint, kind=kind, **self._filter(req)) as lease:
             self._note_leased(lease.account)
             yield lease
 
     def _should_retry(self, exc: UpstreamError, attempt: int, tried: list[str],
-                      kind: str | None = None) -> bool:
+                      kind: str | None = None, req: MediaRequest | None = None) -> bool:
         # With no other account to switch to, a retry would only replace the real
         # error with "no usable account in pool".
-        return ((kind not in ("image", "video") or exc.code in _MEDIA_SAFE_FAILOVER)
+        return ((kind not in ("image", "video") or (exc.code in _MEDIA_SAFE_FAILOVER and not media_dispatched()))
                 and exc.retryable and attempt < self.max_failover
-                and self.pool.has_alternative(tried, kind))
+                and self.pool.has_alternative(tried, kind, **self._filter(req)))
 
     async def chat_stream(self, req: ChatRequest) -> AsyncIterator[str]:
         tried: list[str] = []
@@ -154,16 +182,16 @@ class Gateway:
                                    hint=req.conversation_hint)
 
     async def _run(self, fn: Callable[[Account], Awaitable[T]], hint: str | None = None,
-                   kind: str | None = None) -> T:
+                   kind: str | None = None, req: MediaRequest | None = None) -> T:
         tried: list[str] = []
         for attempt in range(self.max_failover + 1):
-            async with self._lease(tried, hint, kind) as lease:
+            async with self._lease(tried, hint, kind, req) as lease:
                 try:
                     return await fn(lease.account)
                 except UpstreamError as exc:
                     lease.fail(exc)
                     tried.append(lease.account.id)
-                    if not self._should_retry(exc, attempt, tried, kind):
+                    if not self._should_retry(exc, attempt, tried, kind, req):
                         if kind == "video" and (
                             exc.code in {"video_workspace_stalled", "video_wait_expired"}
                             or (exc.code not in _MEDIA_SAFE_FAILOVER and exc.retryable)
@@ -178,6 +206,7 @@ class Gateway:
         raise AssertionError(message)
 
     async def generate_image(self, req: ImageRequest) -> list[MediaResult]:
+        self.require_media_ready(req)
         # Keep the same job and exclude each failing account for its entire lifetime.
         limit = max(0, self.max_failover)
         tried: list[str] = []
@@ -185,7 +214,7 @@ class Gateway:
             if req.cancel and req.cancel.is_set():
                 raise asyncio.CancelledError
             try:
-                async with self._lease(tried, None, "image") as lease:
+                async with self._lease(tried, None, "image", req) as lease:
                     try:
                         result = await self.driver.generate_image(lease.account, req)
                     except UpstreamError as exc:
@@ -199,9 +228,11 @@ class Gateway:
                 raise
             except (UpstreamError, ConnectionError, TimeoutError) as exc:
                 if isinstance(exc, UpstreamError) and exc.code == "media_preflight_connection":
+                    if media_dispatched():
+                        raise UpstreamTimeout("Submission requires reconciliation.", code="media_submission_unknown") from exc
                     if not exc.retryable or attempt >= (limit if self.pool.all() else min(2, limit)):
                         raise
-                    if self.pool.all() and not self.pool.has_alternative(tried, "image"):
+                    if self.pool.all() and not self.pool.has_alternative(tried, "image", **self._filter(req)):
                         raise
                     log.warning("Lỗi kết nối trước khi gửi ảnh, thử lại %d/%d", attempt + 1, limit)
                     await asyncio.sleep(min(2.0, 0.5 * 2**attempt))
@@ -219,7 +250,7 @@ class Gateway:
                 if isinstance(exc, UpstreamError) and exc.code in {
                     "upstream_auth_failed", "upstream_proxy_failed", "upstream_quota_exhausted",
                 }:
-                    if attempt < limit and self._should_retry(exc, attempt, tried, "image"):
+                    if attempt < limit and self._should_retry(exc, attempt, tried, "image", req):
                         continue
                     message = {
                         "upstream_auth_failed": "Muse AI không xác thực được tài khoản.",
@@ -237,10 +268,12 @@ class Gateway:
         raise AssertionError("unreachable")
 
     async def generate_video(self, req: VideoRequest) -> MediaResult:
-        return await self._run(lambda acc: self.driver.generate_video(acc, req), kind="video")
+        self.require_media_ready(req)
+        return await self._run(lambda acc: self.driver.generate_video(acc, req), kind="video", req=req)
 
     async def generate_video_on(self, account_id: str, req: VideoRequest) -> MediaResult:
         """One video on the named account, with no failover: tells whether it can."""
-        async with self.pool.lease_account(account_id) as lease:
+        self.require_media_ready(req)
+        async with self.pool.lease_account(account_id, **self._filter(req)) as lease:
             self._note_leased(lease.account)
             return await self.driver.generate_video(lease.account, req)

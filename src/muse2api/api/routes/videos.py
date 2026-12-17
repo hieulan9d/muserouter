@@ -7,38 +7,48 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Request
 
 from ...core.media import load_image_ref
-from ...core.models import resolve_model
+from ...core.media_refs import inspect_video
+from ...core.video_duration import VideoDurationError, resolve_video_duration
+from ...core.models import VIDEO_V2, resolve_model
 from ...drivers.base import InputImage, ProgressCallback, VideoRequest
-from ...errors import NotFound
+from ...errors import Conflict, InvalidRequest, NotFound
 from ...services.container import Services
 from ...services.events import current_job_id
-from ...services.tasks import Task, note_media_phase
+from ...services.tasks import note_media_phase
 from ..deps import get_services, public_base, require_api_key, submission_key
+from ..media_inputs import check_legacy
+from ..media_v2 import V2_DURATION_ERROR_DOC, V2_PARAMETERS, VIDEO_JOB_DOC, check_task_scope, submit_v2
+from ..media_v2 import task_view as _task_view
 from ..schemas import VideoCreateRequest
 
 router = APIRouter(tags=["videos"], dependencies=[Depends(require_api_key)])
 
 
-def _task_view(task: Task) -> dict[str, Any]:
-    return {
-        "id": task.id,
-        "object": "video",
-        "status": task.status.value,
-        "progress": task.progress,
-        "created_at": int(task.created_at),
-        "model": task.request.get("model"),
-        "result": task.result,
-        "error": task.error,
-        **({"execution": {key: task.execution[key] for key in ("state", "attempt", "delayMs", "recovery")
-                          if key in task.execution}} if task.execution else {}),
-    }
+async def _prompt_output(prompt: str, data: bytes) -> dict[str, Any]:
+    """Report chat output independently of model identity. Never replay a mismatch."""
+    try:
+        requested = resolve_video_duration(prompt).seconds
+    except VideoDurationError:
+        # The legacy endpoint also accepts lengths outside the V2 contract.
+        return {}
+    if requested is None:
+        return {}
+    try:
+        actual = (await inspect_video(data))["duration"]
+    except InvalidRequest:
+        actual = None
+    return {"requested_duration": requested, "actual_duration": actual,
+            "duration_match": None if actual is None else abs(actual - requested) <= 0.25}
 
 
-@router.post("/v1/videos")
+@router.post("/v1/videos", openapi_extra={"parameters": V2_PARAMETERS},
+             responses={200: VIDEO_JOB_DOC, 422: V2_DURATION_ERROR_DOC})
 async def create_video(body: VideoCreateRequest, request: Request,
                        svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    request.state.model = body.model  # logged even if it does not resolve
     spec = resolve_model(body.model, "video")
+    if spec.id == VIDEO_V2:
+        return await submit_v2(body, request, svc)
+    check_legacy(body)
     request.state.model = body.model or spec.id
     frame_ref = body.image or body.input_reference
     first_frame = InputImage(*(await load_image_ref(frame_ref))) if frame_ref else None
@@ -71,6 +81,7 @@ async def create_video(body: VideoCreateRequest, request: Request,
             note_media_phase(localArtifact={"routerResultId": name, "kind": "video", "mime": result.mime,
                                            "sha256": hashlib.sha256(result.data).hexdigest(), "size": len(result.data)})
             media_url = f"{base}/v1/media/{name}"
+            timing = await _prompt_output(body.prompt, result.data) if req.duration is None else {}
             svc.events.finish_job(
                 job_id,
                 status="succeeded",
@@ -79,7 +90,7 @@ async def create_video(body: VideoCreateRequest, request: Request,
                 total_tokens=total_tokens,
             )
             return {"url": media_url, "mime": result.mime,
-                    "width": result.width, "height": result.height}
+                    "width": result.width, "height": result.height, **timing}
         except BaseException as exc:
             svc.events.finish_job(
                 job_id,
@@ -93,7 +104,9 @@ async def create_video(body: VideoCreateRequest, request: Request,
     request_meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
                     "duration": body.duration or body.seconds, "has_first_frame": bool(first_frame)}
     key = submission_key(request)
-    if key and (existing := svc.tasks.find_by_key("video", key)):
+    if key and (existing := svc.tasks.find_persisted_by_key("video", key)):
+        if existing.request.get("model") == VIDEO_V2:
+            raise Conflict("Key already used with another model.", code="idempotency_conflict")
         request.state.task_id = existing.id
         return _task_view(existing)
     svc.pool.require_ready("video")
@@ -110,24 +123,26 @@ async def create_video(body: VideoCreateRequest, request: Request,
     return _task_view(task)
 
 
-@router.get("/v1/videos/{task_id}")
+@router.get("/v1/videos/{task_id}", responses={200: VIDEO_JOB_DOC})
 async def get_video(task_id: str, request: Request,
                     svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    task = svc.tasks.get(task_id)
+    task = svc.tasks.get_for_api(task_id)
+    message = f"video task '{task_id}' not found"
     if task is None or task.kind != "video":
-        message = f"video task '{task_id}' not found"
         raise NotFound(message)
+    check_task_scope(task, request, message)
     request.state.model = task.request.get("model")
     return _task_view(task)
 
 
-@router.get("/v1/videos/by-key/current")
+@router.get("/v1/videos/by-key/current", responses={200: VIDEO_JOB_DOC})
 async def lookup_video_submission(
     request: Request, svc: Annotated[Services, Depends(get_services)]
 ) -> dict[str, Any]:
     """Read only. A missing scoped key is not proof the provider never accepted it."""
-    task = svc.tasks.find_by_key("video", submission_key(request))
+    task = svc.tasks.find_persisted_by_key("video", submission_key(request))
     if task is None or task.kind != "video":
         raise NotFound("submission not found")
+    check_task_scope(task, request, "submission not found")
     request.state.model = task.request.get("model")
     return _task_view(task)

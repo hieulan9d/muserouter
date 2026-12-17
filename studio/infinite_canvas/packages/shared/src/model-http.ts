@@ -137,6 +137,14 @@ export type ModelTaskRecovery = {
     queuePosition?:number;
     attempt?:number;
     delayMs?:number;
+    media?: {
+        requestedModel: string;
+        actualModel?: string;
+        seconds?: number;
+        actualSeconds?: number;
+        output?: import("./muse-v2.js").MuseArtifact;
+        references: { kind: string; role: string; order: number; sha256: string; id: string }[];
+    };
 };
 
 export type ModelTask = {

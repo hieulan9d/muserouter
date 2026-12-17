@@ -15,12 +15,13 @@ import logging
 import time
 import types
 from collections import defaultdict
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Iterator
+from contextlib import AbstractAsyncContextManager, contextmanager
 from functools import wraps
-from typing import Any, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
 from ..errors import (
+    AccountUnavailable,
     Conflict,
     NoAccountAvailable,
     NotFound,
@@ -28,8 +29,13 @@ from ..errors import (
     UpstreamQuotaError,
     UpstreamTimeout,
 )
+from .media import MEDIA_MODELS, VIDEO, MediaDescriptor, MediaEvidence, active_media_lease
+from .media import kind_blocked_until as _kind_blocked_until
 from .model import Account, AccountStatus
 from .store import AccountStore
+
+if TYPE_CHECKING:
+    from ..drivers.base import ImageRequest, VideoRequest
 
 log = logging.getLogger(__name__)
 
@@ -37,13 +43,6 @@ WAKE_BLOCK_KIND = "video"
 WAKE_BLOCK_SECONDS = 600
 """How long an account whose VM wake was not confirmed is skipped for video: a video
 on a VM that is not RUNNING stalls for minutes."""
-
-def _kind_blocked_until(acc: Account, kind: str) -> float:
-    blocked = acc.meta.get("kind_blocked_until")
-    if isinstance(blocked, dict):
-        return float(cast(dict[str, Any], blocked).get(kind, 0.0))
-    return 0.0
-
 
 def note_wake(acc: Account, session_meta: dict[str, Any]) -> None:
     """Apply the VM wake outcome of one session renewal (``session_meta`` is that
@@ -208,19 +207,109 @@ class AccountPool:
         self._cond = asyncio.Condition()
         self.readiness_enabled = False
         self.readiness_scope = account_scope
+        self.login_pending: Callable[[str], bool] = lambda _: False
         self._readiness: dict[str, Readiness] = {}
         self._probing: set[str] = set()
+        # One long video per pool in addition to normal global/per-account
+        # constraints. Acquire this lane before reserving any account.
+        self._long_video_lane = asyncio.Semaphore(1)
 
     def readiness(self, account: Account) -> Readiness:
+        if self.login_pending(account.id):
+            return Readiness()
         item = self._readiness.get(account.id)
         return item if item is not None and item.account is account and item.scope == self.readiness_scope(account) else Readiness()
 
     def _eligible(self, account: Account, now: float) -> bool:
+        if self.login_pending(account.id):
+            return False
         if not self.readiness_enabled:
             return True
         row = self.readiness(account)
         return (row.state == "eligible"
-                and row.checked_monotonic is not None and time.monotonic()-row.checked_monotonic < FRESH_SECONDS)
+                and row.checked_monotonic is not None and 0 <= time.monotonic()-row.checked_monotonic < FRESH_SECONDS)
+
+    def _media_eligible(self, account: Account, model: str) -> bool:
+        now = time.time()
+        kind = "video" if model == VIDEO else "image"
+        return (model in MEDIA_MODELS and self.readiness_enabled
+                and self.get(account.id) is account and account.is_available(now)
+                and _kind_blocked_until(account, kind) <= now and self._eligible(account, now))
+
+    def media_available(self, model: str) -> bool:
+        """Catalog visibility is not permission to use arbitrary combinations."""
+        return any(self._media_eligible(a, model) and self.readiness(a).media.grants(model)
+                   for a in self.all())
+
+    def supports_media(self, account: Account, req: ImageRequest | VideoRequest) -> bool:
+        return self._media_eligible(account, req.model) and self.readiness(account).media.supports(req)
+
+    def preflight_media(self, model: str, duration: int | None, ratio: str | None,
+                        refs: tuple[MediaDescriptor, ...]) -> dict[str, Any]:
+        """No outbound requests or reservation. Evidence must come from one eligible account."""
+        matches: list[float] = []
+        observed: list[float] = []
+        for account in self.all():
+            if not self._media_eligible(account, model):
+                continue
+            row = self.readiness(account)
+            grants = row.media.grants(model)
+            if not grants or row.checked_at is None:
+                continue
+            observed.append(row.checked_at)
+            if any(c.accepts_descriptors(model, duration, ratio, refs) for c in grants):
+                matches.append(row.checked_at)
+        if matches:
+            return {"state": "ready", "checked_at": max(matches)}
+        if observed:
+            return {"state": "unavailable", "reason": "combination_unsupported",
+                    "checked_at": max(observed)}
+        availability = self.availability("video" if model == VIDEO else "image")
+        if availability["state"] != "ready":
+            return availability
+        return {"state": "unknown", "reason": "model_unverified"}
+
+    def require_media_ready(self, req: ImageRequest | VideoRequest) -> None:
+        if not any(self.supports_media(a, req) for a in self.all()):
+            kind = "video" if req.model == VIDEO else "image"
+            self.require_ready(kind)
+            raise AccountUnavailable(category="model_unverified")
+
+    @_asynccontextmanager
+    async def _media_limit(self, req: ImageRequest | VideoRequest | None) -> AsyncIterator[None]:
+        seconds = getattr(req, "duration", None)
+        # Auto may also produce a long video. Keep the queue conservative
+        # without substituting a number in the provider request.
+        if req is None or req.model != VIDEO or (seconds is not None and seconds <= 10):
+            yield
+            return
+        try:
+            await asyncio.wait_for(self._long_video_lane.acquire(), timeout=self.acquire_timeout)
+        except asyncio.TimeoutError:
+            raise NoAccountAvailable("long video lane is busy; no request dispatched") from None
+        try:
+            yield
+        finally:
+            self._long_video_lane.release()
+
+    @contextmanager
+    def _media_authorization(self, acc: Account, req: ImageRequest | VideoRequest | None) -> Iterator[None]:
+        if req is None:
+            yield
+            return
+        scope = self.readiness_scope(acc)
+        active = True
+
+        def authorized(account: Account, request: ImageRequest | VideoRequest) -> bool:
+            return (active and account is acc and request is req
+                    and self.readiness_scope(acc) == scope and self.supports_media(acc, req))
+
+        token = active_media_lease.set(authorized)
+        try:
+            yield
+        finally:
+            active = False
+            active_media_lease.reset(token)
 
     def availability(self, kind: str | None = None) -> dict:
         now=time.time()
@@ -230,9 +319,12 @@ class AccountPool:
             return {"state":"ready"}
         rows=[self.readiness(a) for a in self.all() if a.enabled]
         fresh=[r for r in rows if r.checked_monotonic is not None and time.monotonic()-r.checked_monotonic < FRESH_SECONDS]
-        definitive=not rows or (len(rows)==len(fresh) and all(r.state in ("signed_out","challenge") for r in fresh))
+        definitive=not rows or (len(rows)==len(fresh) and all(
+            r.state in ("signed_out","challenge","profile_required") for r in fresh))
         reasons={r.reason for r in fresh if r.reason}
         reason="account" if definitive else (next(iter(reasons)) if len(reasons)==1 else "unknown")
+        if definitive and fresh and all(r.state == "profile_required" for r in fresh):
+            reason = "profile_required"
         due=[r.next_monotonic for r in rows if r.next_monotonic is not None]
         return {"state":"unavailable" if definitive else "unknown", "reason":reason,
                 "retry_after_seconds":max(5,round(min(due)-time.monotonic())) if due else 5}
@@ -246,7 +338,7 @@ class AccountPool:
     async def reserve_probe(self, account: Account) -> AsyncIterator[bool]:
         async with self._cond:
             row=self.readiness(account)
-            allowed=(account.enabled and self._accounts.get(account.id) is account
+            allowed=(account.enabled and not self.login_pending(account.id) and self._accounts.get(account.id) is account
                      and not self._probing and not any(self._inflight.values())
                      and (row.next_monotonic is None or row.next_monotonic <= time.monotonic()))
             if allowed:
@@ -259,9 +351,36 @@ class AccountPool:
                     self._probing.discard(account.id)
                     self._cond.notify_all()
 
+    @_asynccontextmanager
+    async def reserve_media_trial(self, account: Account, req: ImageRequest | VideoRequest,
+                                  scope: str) -> AsyncIterator[Callable[[], bool]]:
+        """Private operator lane: no failover, account mutation, or unverified lease token."""
+        current = False
+
+        def still_current() -> bool:
+            return (current and self._media_eligible(account, req.model)
+                    and self.readiness_scope(account) == scope)
+
+        async with self._media_limit(req):
+            async with self._cond:
+                if (not self._media_eligible(account, req.model)
+                        or self.readiness_scope(account) != scope
+                        or self._probing or any(self._inflight.values())):
+                    raise AccountUnavailable(category="media_trial_unavailable")
+                self._probing.add(account.id)
+                current = True
+            try:
+                yield still_current
+            finally:
+                current = False
+                async with self._cond:
+                    self._probing.discard(account.id)
+                    self._cond.notify_all()
+
     async def record_readiness(self, account: Account, state: str, reason: str | None, scope: str, evidence: dict | None = None) -> None:
         async with self._cond:
-            if self._accounts.get(account.id) is not account or self.readiness_scope(account)!=scope:
+            if (self.login_pending(account.id) or self._accounts.get(account.id) is not account
+                    or self.readiness_scope(account) != scope):
                 return
             prior=self.readiness(account)
             now=time.time()
@@ -270,8 +389,28 @@ class AccountPool:
             mono=time.monotonic()
             due=now+delay
             recovered=now if state=="eligible" and prior.failures else prior.last_recovered_at
-            self._readiness[account.id]=Readiness(state,reason,now,due,recovered,failures,account,scope,evidence or {},mono,mono+delay)
+            # Only a fresh isolated browser check on this exact cookie set can
+            # recover a previously rejected session. Keep quota blocks intact.
+            restore = (state == "eligible" and account.enabled and account.status == AccountStatus.INVALID
+                       and self.readiness_enabled and evidence is not None
+                       and all(evidence.get(k) is True for k in
+                               ("same_origin","new_thread_path","target_visible","target_editable"))
+                       and not evidence.get("auth_ui") and not evidence.get("challenge_ui"))
+            if restore:
+                account.status = AccountStatus.COOLING if account.cooldown_until > now else AccountStatus.ACTIVE
+                account.last_error = None
+                recovered = now
+                scope = self.readiness_scope(account)
+            diagnostics = dict(evidence or {})
+            media = diagnostics.pop("_media", None)
+            self._readiness[account.id] = Readiness(
+                state, reason, now, due, recovered, failures, account, scope,
+                diagnostics, mono, mono + delay,
+                media if state == "eligible" and isinstance(media, MediaEvidence) else MediaEvidence(),
+            )
             self._cond.notify_all()
+        if restore:
+            await self.persist()
 
     # ---- lifecycle / CRUD ----
     async def load(self) -> None:
@@ -326,6 +465,7 @@ class AccountPool:
 
     def _candidates(
         self, exclude: Iterable[str], kind: str | None = None,
+        *, media_request: ImageRequest | VideoRequest | None = None,
     ) -> tuple[list[Account], bool, float | None]:
         """Returns (free candidates, whether a usable account is merely busy, and the
         earliest time a cooling account comes back, if any)."""
@@ -337,6 +477,8 @@ class AccountPool:
         for acc in self._accounts.values():
             if acc.id in excluded or not acc.enabled or acc.status == AccountStatus.INVALID or not self._eligible(acc, now):
                 continue
+            if media_request is not None and not self.supports_media(acc, media_request):
+                continue
             if not acc.is_available(now):  # cooling down
                 back_at = acc.cooldown_until if back_at is None else min(back_at, acc.cooldown_until)
                 continue
@@ -346,11 +488,13 @@ class AccountPool:
             free.append(acc)
         return free, busy, back_at
 
-    def has_alternative(self, exclude: Iterable[str], kind: str | None = None) -> bool:
+    def has_alternative(self, exclude: Iterable[str], kind: str | None = None, *,
+                        media_request: ImageRequest | VideoRequest | None = None) -> bool:
         """Busy accounts can free up, but do not route retries to cooling accounts."""
         now = time.time()
         excluded = set(exclude) | self._kind_blocked(kind, now)
         return any(a.id not in excluded and a.is_available(now) and self._eligible(a,now)
+                   and (media_request is None or self.supports_media(a, media_request))
                    for a in self._accounts.values())
 
     def _reserve(self, free: list[Account], hint: str | None) -> Account:
@@ -380,12 +524,13 @@ class AccountPool:
 
     async def acquire(
         self, *, exclude: Iterable[str] = (), hint: str | None = None, kind: str | None = None,
+        media_request: ImageRequest | VideoRequest | None = None,
     ) -> Account:
         exclude = tuple(exclude)
         deadline = time.monotonic() + self.acquire_timeout
         async with self._cond:
             while True:
-                free, busy, back_at = self._candidates(exclude, kind)
+                free, busy, back_at = self._candidates(exclude, kind, media_request=media_request)
                 if free:
                     return self._reserve(free, hint)
                 self._fail_fast(deadline, busy=busy, back_at=back_at)
@@ -396,15 +541,29 @@ class AccountPool:
                 except asyncio.TimeoutError:
                     continue
 
-    async def release(self, account: Account, error: BaseException | None = None) -> None:
+    async def release(self, account: Account, error: BaseException | None = None, *,
+                      scope: str | None = None) -> None:
         async with self._cond:
             self._inflight[account.id] = max(0, self._inflight[account.id] - 1)
-            self._apply_result(account, error)
+            # Re-login may replace the credentials in place while an older
+            # request is outstanding. Its 401 must not quarantine the new login.
+            if (not self.login_pending(account.id) and self.get(account.id) is account
+                    and (scope is None or self.readiness_scope(account) == scope)):
+                self._apply_result(account, error)
             self._cond.notify_all()
         await self.persist()
 
     def _apply_result(self, acc: Account, error: BaseException | None) -> None:
         now = time.time()
+        if isinstance(error, AccountUnavailable):
+            # A missing/stale media control is not an authentication failure.
+            row = self.readiness(acc)
+            if error.category == "profile_required":
+                row.state = row.reason = "profile_required"
+            row.media = MediaEvidence(temporary_error=True)
+            row.next_monotonic = time.monotonic() + 15
+            row.next_probe_at = now + 15
+            return
         if error is None:
             acc.success_count += 1
             # A sibling request may have started before this account was quarantined.
@@ -435,11 +594,20 @@ class AccountPool:
     @_asynccontextmanager
     async def lease(
         self, *, exclude: Iterable[str] = (), hint: str | None = None, kind: str | None = None,
+        media_request: ImageRequest | VideoRequest | None = None,
     ) -> AsyncIterator[Lease]:
-        acc = await self.acquire(exclude=exclude, hint=hint, kind=kind)
+        async with self._media_limit(media_request):
+            acc = await self.acquire(exclude=exclude, hint=hint, kind=kind, media_request=media_request)
+            async with self._leased(acc, media_request) as lease:
+                yield lease
+
+    @_asynccontextmanager
+    async def _leased(self, acc: Account, req: ImageRequest | VideoRequest | None) -> AsyncIterator[Lease]:
         lease = Lease(acc)
+        scope = self.readiness_scope(acc)
         try:
-            yield lease
+            with self._media_authorization(acc, req):
+                yield lease
         except (asyncio.CancelledError, GeneratorExit):
             # Client went away; not the account's fault.
             raise
@@ -447,30 +615,28 @@ class AccountPool:
             lease.error = lease.error or exc
             raise
         finally:
-            await self.release(acc, lease.error)
+            await self.release(acc, lease.error, scope=scope)
 
     @_asynccontextmanager
-    async def lease_account(self, account_id: str) -> AsyncIterator[Lease]:
+    async def lease_account(self, account_id: str, *,
+                            media_request: ImageRequest | VideoRequest | None = None) -> AsyncIterator[Lease]:
         """Lease one named account, even a disabled or cooling one: for testing it.
         The result counts towards its health exactly like a pooled request."""
-        async with self._cond:
-            acc = self._accounts.get(account_id)
-            if acc is None:
-                message = f"account '{account_id}' not found"
-                raise NotFound(message)
-            if acc.id in self._probing or self._inflight[acc.id] >= self.max_concurrency:
-                message = "the account is busy with other requests, try again later"
-                raise Conflict(message)
-            self._inflight[acc.id] += 1
-            acc.last_used_at = time.time()
-        lease = Lease(acc)
-        try:
-            yield lease
-        except (asyncio.CancelledError, GeneratorExit):
-            raise
-        except BaseException as exc:
-            lease.error = lease.error or exc
-            raise
-        finally:
-            await self.release(acc, lease.error)
+        async with self._media_limit(media_request):
+            async with self._cond:
+                acc = self._accounts.get(account_id)
+                if acc is None:
+                    message = f"account '{account_id}' not found"
+                    raise NotFound(message)
+                if self.login_pending(account_id):
+                    raise AccountUnavailable(category="account")
+                if media_request is not None and not self.supports_media(acc, media_request):
+                    raise AccountUnavailable(category="model_unverified")
+                if acc.id in self._probing or self._inflight[acc.id] >= self.max_concurrency:
+                    message = "the account is busy with other requests, try again later"
+                    raise Conflict(message)
+                self._inflight[acc.id] += 1
+                acc.last_used_at = time.time()
+            async with self._leased(acc, media_request) as lease:
+                yield lease
 

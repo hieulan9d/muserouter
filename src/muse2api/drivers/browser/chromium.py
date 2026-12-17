@@ -157,7 +157,8 @@ class ProcessScan:
 def _run_scan_command(argv: list[str], timeout: float = 15) -> tuple[str, str | None]:
     """Run an enumeration command; (stdout, error) — error is None on success."""
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return "", f"{argv[0]} process scan timed out after {timeout:g}s"
     except OSError as exc:
@@ -173,7 +174,8 @@ def scan_processes(platform: str | None = None) -> ProcessScan:
     """Snapshot running processes, reporting scan failure instead of hiding it."""
     platform = platform or sys.platform
     if platform == "win32":
-        script = ("Get-CimInstance Win32_Process | "
+        script = ("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+                  "Get-CimInstance Win32_Process | "
                   "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }")
         stdout, error = _run_scan_command(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script])

@@ -1,0 +1,11 @@
+{
+  "model": "muse-video-2.0",
+  "prompt": "Tiếp nối clip đã duyệt, giữ góc máy.",
+  "duration": 10,
+  "aspect_ratio": "16:9",
+  "previous_video": {
+    "file_id": "<APPROVED_VIDEO_FILE_ID>",
+    "role": "previous_video",
+    "order": 0
+  }
+}

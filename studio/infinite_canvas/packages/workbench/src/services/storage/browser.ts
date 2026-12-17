@@ -5,6 +5,7 @@ import { pluginSyncStorageKey } from "@infinite-canvas/shared/sync-data";
 import { applyAssetEdits, assetLibraryEditsSchema, assetLibraryKey } from "@infinite-canvas/shared/sync-records";
 import { canCompareWorkSync, nextRecordUpdatedAt, sameWorkOwner, serializeStandaloneWork, storedWorkSyncRecord, StorageError, workSyncChangeSchema } from "@infinite-canvas/shared/storage-data";
 import { appDatabase, browserStorageTransaction, pluginDataDatabase, pluginFilesDatabase, readIDBRequest } from "@workbench/utils/indexed-db";
+import { browserMuseJournal } from "./browser-muse-journal";
 import { createBrowserChats } from "./browser-chats";
 import { browserStores, pluginOwnerStore, pluginVideoTaskStore, prepareBrowserStorage } from "./browser-stores";
 import { readPluginVideoReceipt, savePluginVideoReceipt } from "./browser-plugin-video-tasks";
@@ -46,6 +47,7 @@ export function createBrowserStorage(): StorageAdapter {
 
     return {
         kind: "browser",
+        museJournal: browserMuseJournal,
         pluginVideoTasks: { prepare: prepareBrowserStorage, read: readPluginVideoReceipt, save: savePluginVideoReceipt },
         async canvasVideoConnection(task, identity, originalFingerprint) {
             const key = ["canvas", task.projectId, task.nodeId, task.runId];

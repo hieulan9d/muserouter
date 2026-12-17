@@ -21,6 +21,7 @@ from .gateway import Gateway
 from .request_log import RequestLog, current_record
 from .resources import ResourceController
 from .tasks import Task, TaskManager
+from .uploads import UploadStore
 
 
 @dataclass
@@ -31,6 +32,8 @@ class Services:
     gateway: Gateway
     tasks: TaskManager
     media: MediaStore
+    private_media: MediaStore
+    uploads: UploadStore
     matting: Matting
     keys: KeyStore
     requests: RequestLog
@@ -71,16 +74,23 @@ class Services:
         license_mgr = LicenseManager(settings)
         updater = UpdateManager(settings, license_mgr, auto_restart=(settings.driver != "mock"))
         events = EventBus()
+        media = MediaStore(settings.media_dir)
+        private_root = settings.data_dir / "v2-results"
+        private_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_media = MediaStore(private_root)
 
         return cls(
             settings=settings,
             driver=driver,
             pool=pool,
             gateway=Gateway(pool, driver, max_failover=settings.max_failover, events=events, resources=resources),
-            tasks=TaskManager(settings.tasks_file, on_finish=record_outcome, resources=resources,
+            tasks=TaskManager(settings.tasks_file, on_finish=record_outcome, resources=resources, media=media,
+                              private_media=private_media,
                               reconcile=getattr(driver, "reconcile_media", None)),
             resources=resources,
-            media=MediaStore(settings.media_dir),
+            media=media,
+            private_media=private_media,
+            uploads=UploadStore(settings.data_dir / "v2-uploads" / "references.db"),
             matting=Matting(settings.matting_model),
             keys=KeyStore(settings.keys_file),
             requests=requests,

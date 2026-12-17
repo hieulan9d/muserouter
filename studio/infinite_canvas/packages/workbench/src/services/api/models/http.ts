@@ -1,3 +1,4 @@
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
 import { createParser } from "eventsource-parser";
 import { assertModelTaskTarget, modelAssetUrl, modelErrorMessages, ModelExecutionError, type LocalModelRequest, type ModelAsset, type ModelErrorCode, type ModelMediaInput, type ModelSource, type ModelStreamEvent, type ModelTask } from "@infinite-canvas/shared/model-http";
 import type { ModelCall, ModelTextEvent } from "@infinite-canvas/shared/model-execution";
@@ -151,7 +152,7 @@ export function createHttpModels(): ModelAdapter {
         try {
             await Promise.all([channelWrites.flush(), callScriptsSaved, workspaceConfigWrites.flush()]);
             options?.signal?.throwIfAborted();
-            if (options?.taskId || action === "video") {
+            if (options?.taskId || action === "video" || (action === "image" && isMuseV2(model))) {
                 const taskId = options?.taskId ?? crypto.randomUUID();
                 await options?.beforeSubmit?.();
                 options?.signal?.throwIfAborted();
@@ -168,7 +169,9 @@ export function createHttpModels(): ModelAdapter {
                     // 等本地服务完成提交，调用记录才能带上实际请求；提交失败时与网页模式一样直接报错。
                     while (submitted.status === "running" && !submitted.upstream) submitted = await waitForChange(submitted, options?.signal);
                     reportUpstream(submitted);
-                    if (submitted.status === "failed") throw new ModelExecutionError(submitted.code!, submitted.message);
+                    if (submitted.status === "failed" && !hasUnsettledSubmission(submitted)) {
+                        throw new ModelExecutionError(submitted.code!, submitted.message);
+                    }
                     return { id: taskId } as T;
                 }
                 const snapshot = await tasks.wait(taskId, {
@@ -215,6 +218,7 @@ export function createHttpModels(): ModelAdapter {
     return observeModels({
         tasks,
         async generateImages(request, options) {
+            if (options?.museLookupOnly) throw new ModelExecutionError("MODEL_IMAGE_TASK_PAUSED");
             const images = await Promise.all(request.images.map((image) => source(image, "images", options?.signal)));
             return (await execute<ModelAsset[]>("image", request.call, { prompt: request.prompt, images, options: request.options }, options)).map(modelAssetUrl);
         },

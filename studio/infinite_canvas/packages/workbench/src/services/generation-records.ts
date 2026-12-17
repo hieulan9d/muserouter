@@ -54,6 +54,7 @@ type RecordStatus = {
     taskId?: string;
     task?: { id: string; channelFingerprint?: string };
     tasks?: Array<{ taskId: string }>;
+    browserMuse?: boolean;
     successCount?: number;
     failCount?: number;
 };
@@ -74,7 +75,7 @@ export async function readGenerationRecords<T extends RecordStatus>(kind: "image
     const records: T[] = [];
     try {
         await collection.iterate<T, void>((record) => {
-            records.push(record.status === "pending" && (kind === "audio" || !record.tasks?.length && !record.taskId && !record.task) && !submittingRecords.has(record.id) ? { ...record, status: "interrupted" } : record);
+            records.push(record.status === "pending" && !record.browserMuse && (kind === "audio" || !record.tasks?.length && !record.taskId && !record.task) && !submittingRecords.has(record.id) ? { ...record, status: "interrupted" } : record);
         });
     } finally { signal?.throwIfAborted(); }
     return records.sort((a, b) => b.createdAt - a.createdAt);
@@ -118,6 +119,8 @@ export async function readWorkbenchStatus(kind: "image" | "video" | "audio", rec
             else if (states.includes("interrupted")) status = "interrupted";
             else if (states.every((state) => state === "cancelled")) status = "cancelled";
             else status = "failed";
+        } else if (record.browserMuse && record.status === "pending" && !submittingRecords.has(record.id)) {
+            status = "paused";
         } else if ((kind === "video" && hasUnverifiedVideoTask(record)) || (record.status === "pending" && !record.task && !submittingRecords.has(record.id))) {
             status = "interrupted";
         }

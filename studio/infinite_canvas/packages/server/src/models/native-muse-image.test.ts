@@ -287,3 +287,91 @@ test("legacy failed codes and cancelled are unknown unless trusted proof is expl
     }})),(error:unknown)=>error instanceof NativeRecoveryError &&
         error.recovery.phase==="failed" && error.recovery.acceptance==="not_created");
 });
+
+test("V2 native Create: persisted image hold excludes duplicate across restart/Canvas; only verified artifact releases claim", async () => {
+    const storage = new Memory();
+    const model = "muse-image-2.0";
+    const input = { ...request, call: { ...call, model }, options: { size: "9:16", count: 1 } };
+    const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+    const target = { page: "image" as const, recordId: "image-a" };
+    let stage = 0, posts = 0, reads = 0, downloads = 0, issue: unknown;
+    const image = "fixture-pixels";
+    const router = createServer(async (req, res) => {
+        try {
+            res.setHeader("Content-Type", "application/json");
+            if (req.url === "/v1/models" && req.method === "GET") {
+                res.end(JSON.stringify({ data: [{ id: model, available: true, verification: "verified" }] }));
+                return;
+            }
+            if (req.url === "/v1/images/generations" && req.method === "POST") {
+                posts++;
+                assert.equal(req.headers["idempotency-key"], imageIntentKey("first"));
+                const record = storage.records.get("first") as { image: { v2: { inputDigest: string; references: unknown[] } } };
+                assert.match(record.image.v2.inputDigest, /^[a-f0-9]{64}$/);
+                const bytes = [];
+                for await (const chunk of req) bytes.push(chunk);
+                const body = JSON.parse(Buffer.concat(bytes).toString("utf8"));
+                assert.equal(body.async, true);
+                assert.equal(body.n, 1);
+                assert.equal(body.reference_images[0].role, "reference");
+                req.socket.destroy();
+                return;
+            }
+            if (req.url === "/v1/images/generations/by-key/current" && req.method === "GET") {
+                reads++;
+                assert.equal(req.headers["idempotency-key"], imageIntentKey("first"));
+                if (!stage) { res.statusCode = 404; res.end("{}"); return; }
+                res.end(JSON.stringify({
+                    id: "router_a", object: "image.task", status: "succeeded", model,
+                    actual_model: model, requested_model: model, verification: "verified",
+                    reference_receipts: [{ kind: "image", order: 0, role: "reference", id: "a", sha256: sha("test-reference-contents") }],
+                    output_check: { artifact_id: "frame.png", sha256: sha(image), size: image.length, width: 900, height: 1600, mime: "image/png" },
+                    result: { data: [{ url: "/v1/media/frame.png" }] },
+                }));
+                return;
+            }
+            if (req.url === "/v1/media/frame.png" && req.method === "GET") {
+                downloads++;
+                assert.equal(req.headers.authorization, undefined);
+                res.setHeader("Content-Type", "image/png");
+                res.end(stage === 1 ? image.toUpperCase() : image);
+                return;
+            }
+            throw new Error("unexpected network request");
+        } catch (error) { issue = error; res.statusCode = 500; res.end("{}"); }
+    });
+    router.listen(0, "127.0.0.1");
+    await once(router, "listening");
+    storage.channels = [{ id: "fixture", name: "Router", baseUrl: "http://127.0.0.1:" + (router.address() as { port: number }).port,
+        groups: [{ id: "fixture-group", name: "Native", apiKey: originalKey, models: [{ name: model, capability: "image", scriptId: "muse-image" }] }] }];
+    let tasks = new ModelTasks(storage as unknown as FsStorage, 60_000);
+    try {
+        await tasks.submit("first", input, target);
+        const held = await taskState(tasks, "first", "paused");
+        assert.equal(held.recovery?.acceptance, "unknown");
+        assert.deepEqual([posts, reads], [1, 1]);
+        await tasks.close();
+        tasks = new ModelTasks(storage as unknown as FsStorage, 60_000);
+        await tasks.submit("second", { ...input, images: [{ collection: "images", key: "renamed-copy" }] },
+            { page: "canvas", projectId: "test", nodeId: "node-b" });
+        assert.equal((await taskState(tasks, "second", "failed")).code, "MODEL_TASK_CONFLICT");
+        assert.deepEqual([posts, reads], [1, 1]);
+        stage = 1;
+        await tasks.resume("first");
+        await taskState(tasks, "first", "paused");
+        assert.equal(storage.assets.size, 0);
+        stage = 2;
+        await tasks.resume("first");
+        const completed = await taskState(tasks, "first", "completed");
+        assert.equal(completed.recovery?.media?.output?.sha256, sha(image));
+        assert.ok(Array.isArray(completed.result));
+        assert.equal(storage.assets.get(completed.result[0].key)?.toString(), image);
+        assert.deepEqual([posts, reads, downloads], [1, 3, 2]);
+        assert.doesNotMatch(JSON.stringify([...storage.records.values()]), new RegExp(originalKey + "|data:image/png;base64,"));
+        assert.ifError(issue);
+    } finally {
+        await tasks.close();
+        router.closeAllConnections();
+        await new Promise<void>(resolve => router.close(() => resolve()));
+    }
+});

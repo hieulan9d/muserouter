@@ -1,0 +1,508 @@
+{
+  "info": {
+    "name": "MuseRouter V2 · Client API (read-only by default)",
+    "description": "Set a secret local-only MUSE_ROUTER_API_KEY in your environment; do not sync/share it. Use an owned HTTPS endpoint or loopback. Preflight first; for each new paid operation save a unique operation_key locally before POST and enable exactly one CREATE with confirm_create=YES. On any missing reply use the GET by-key requests. Keep redirect following off in Postman settings, and clear the cookie jar or disable it for Router. Download only with the original credential and verify SHA-256/size against job metadata. See Vietnamese API docs. Upload/delete additionally require confirm_file_change=YES (one request only).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{MUSE_ROUTER_API_KEY}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const name = pm.info.requestName;",
+          "const key = pm.environment.get(\"MUSE_ROUTER_API_KEY\");",
+          "const url = pm.variables.get(\"base_url\") || \"\";",
+          "const safe = /^https:\\/\\/[^/@?#\\s]+(?:\\/[A-Za-z0-9_~-]+)*\\/v1$/.test(url) || /^http:\\/\\/(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::[0-9]{1,5})?(?:\\/[A-Za-z0-9_~-]+)*\\/v1$/.test(url);",
+          "if (!safe || !key) { console.warn(\"Set a safe base URL and a local-only secret environment key.\"); pm.execution.skipRequest(); }",
+          "if ([\"Upload one reusable file\",\"Delete reusable reference\"].includes(name)) {",
+          "  if (pm.environment.get(\"confirm_file_change\") !== \"YES\") pm.execution.skipRequest();",
+          "  pm.environment.set(\"confirm_file_change\",\"NO\");",
+          "}",
+          "if (name.startsWith(\"Poll \") || name === \"Download verified result\") {",
+          "  if (!/^task_[a-zA-Z0-9_-]{1,80}$/.test(pm.variables.get(\"task_id\") || \"\")) pm.execution.skipRequest();",
+          "}",
+          "if (name.startsWith(\"Recover \") && !pm.environment.get(\"operation_key\")) pm.execution.skipRequest();",
+          "if (name.startsWith(\"CREATE\")) {",
+          "  const receipt = pm.environment.get(\"operation_key\");",
+          "  const confirm = pm.environment.get(\"confirm_create\");",
+          "  if (!receipt || !/^[\\x21-\\x7e]{1,200}$/.test(receipt) || confirm !== \"YES\") {",
+          "    console.warn(\"Preflight first; save the operation key, then opt in for exactly one POST.\"); pm.execution.skipRequest();",
+          "  }",
+          "  pm.environment.set(\"confirm_create\",\"NO\");",
+          "}"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:18610/v1"
+    },
+    {
+      "key": "file_id",
+      "value": ""
+    },
+    {
+      "key": "task_id",
+      "value": ""
+    },
+    {
+      "key": "image_id",
+      "value": ""
+    },
+    {
+      "key": "video_id",
+      "value": ""
+    },
+    {
+      "key": "audio_id",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Models",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/models"
+      }
+    },
+    {
+      "name": "Availability",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/availability?kind=video"
+      }
+    },
+    {
+      "name": "Preflight prompt-only 30s video (no create)",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/media/preflight",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"muse-video-2.0\",\n  \"prompt\": \"Tạo video dài 30 giây, một cô gái giới thiệu sản phẩm.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Uses the exact prompt, with no duration/seconds fields. Read duration_source and requested_duration from preflight. A successful readiness result does not confirm a real Muse clip. Choose a new operation_key only for a separate approved request."
+      }
+    },
+    {
+      "name": "CREATE prompt-only 30s video",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{operation_key}}"
+          }
+        ],
+        "url": "{{base_url}}/videos",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"muse-video-2.0\",\n  \"prompt\": \"Tạo video dài 30 giây, một cô gái giới thiệu sản phẩm.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Uses the exact prompt, with no duration/seconds fields. Read duration_source and requested_duration from preflight. A successful readiness result does not confirm a real Muse clip. Choose a new operation_key only for a separate approved request."
+      }
+    },
+    {
+      "name": "Preflight auto duration video (no create)",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/media/preflight",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"muse-video-2.0\",\n  \"prompt\": \"Quay chiếc đèn trên bàn gỗ, ánh sáng dịu, máy quay tiến chậm.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Uses the exact prompt, with no duration/seconds fields. Read duration_source and requested_duration from preflight. A successful readiness result does not confirm a real Muse clip. Choose a new operation_key only for a separate approved request."
+      }
+    },
+    {
+      "name": "CREATE auto duration video",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{operation_key}}"
+          }
+        ],
+        "url": "{{base_url}}/videos",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"muse-video-2.0\",\n  \"prompt\": \"Quay chiếc đèn trên bàn gỗ, ánh sáng dịu, máy quay tiến chậm.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Uses the exact prompt, with no duration/seconds fields. Read duration_source and requested_duration from preflight. A successful readiness result does not confirm a real Muse clip. Choose a new operation_key only for a separate approved request."
+      }
+    },
+    {
+      "name": "Preflight exact mixed refs (no create)",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/media/preflight",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"muse-video-2.0\",\n  \"prompt\": \"Giữ @Linh, xem động tác @Mau và chất giọng @GiongLinh.\",\n  \"duration\": 15,\n  \"aspect_ratio\": \"9:16\",\n  \"reference_images\": [\n    {\n      \"file_id\": \"{{image_id}}\",\n      \"role\": \"character\",\n      \"name\": \"Linh\",\n      \"order\": 0\n    }\n  ],\n  \"reference_videos\": [\n    {\n      \"file_id\": \"{{video_id}}\",\n      \"role\": \"motion\",\n      \"name\": \"Mau\",\n      \"order\": 1\n    }\n  ],\n  \"reference_audios\": [\n    {\n      \"file_id\": \"{{audio_id}}\",\n      \"role\": \"voice\",\n      \"name\": \"GiongLinh\",\n      \"order\": 2\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Upload one reusable file",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{base_url}}/files",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "kind",
+              "value": "image",
+              "type": "text"
+            },
+            {
+              "key": "file",
+              "src": [],
+              "type": "file"
+            }
+          ]
+        },
+        "description": "Use Send only after choosing a fixture; not a media generation request."
+      }
+    },
+    {
+      "name": "File metadata",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/files/{{file_id}}"
+      }
+    },
+    {
+      "name": "Delete reusable reference",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "DELETE",
+        "header": [],
+        "url": "{{base_url}}/files/{{file_id}}",
+        "description": "Manually Send only when the file is no longer needed."
+      }
+    },
+    {
+      "name": "CREATE image",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{operation_key}}"
+          }
+        ],
+        "url": "{{base_url}}/images/generations",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"muse-image-2.0\",\n  \"prompt\": \"A simple desk lamp.\",\n  \"size\": \"1:1\",\n  \"async\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "CREATE multipart edit",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "{{operation_key}}"
+          }
+        ],
+        "url": "{{base_url}}/images/edits",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "model",
+              "value": "muse-image-2.0",
+              "type": "text"
+            },
+            {
+              "key": "prompt",
+              "value": "Keep the shape of the lamp, simplify background.",
+              "type": "text"
+            },
+            {
+              "key": "async",
+              "value": "true",
+              "type": "text"
+            },
+            {
+              "key": "image",
+              "src": [],
+              "type": "file"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "CREATE image-to-video",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{operation_key}}"
+          }
+        ],
+        "url": "{{base_url}}/videos",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"muse-video-2.0\",\n  \"prompt\": \"Camera slowly approaches the lamp.\",\n  \"size\": \"16:9\",\n  \"duration\": 10,\n  \"reference_images\": [\n    {\n      \"file_id\": \"{{image_id}}\",\n      \"role\": \"first_frame\",\n      \"order\": 0\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "CREATE mixed video",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{operation_key}}"
+          }
+        ],
+        "url": "{{base_url}}/videos",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"muse-video-2.0\",\n  \"prompt\": \"Giữ @Linh, xem động tác @Mau và chất giọng @GiongLinh.\",\n  \"duration\": 15,\n  \"aspect_ratio\": \"9:16\",\n  \"reference_images\": [\n    {\n      \"file_id\": \"{{image_id}}\",\n      \"role\": \"character\",\n      \"name\": \"Linh\",\n      \"order\": 0\n    }\n  ],\n  \"reference_videos\": [\n    {\n      \"file_id\": \"{{video_id}}\",\n      \"role\": \"motion\",\n      \"name\": \"Mau\",\n      \"order\": 1\n    }\n  ],\n  \"reference_audios\": [\n    {\n      \"file_id\": \"{{audio_id}}\",\n      \"role\": \"voice\",\n      \"name\": \"GiongLinh\",\n      \"order\": 2\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "CREATE continuation",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{operation_key}}"
+          }
+        ],
+        "url": "{{base_url}}/videos",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"muse-video-2.0\",\n  \"prompt\": \"Continue this approved clip.\",\n  \"size\": \"16:9\",\n  \"duration\": 10,\n  \"previous_video\": {\n    \"file_id\": \"{{video_id}}\",\n    \"role\": \"previous_video\",\n    \"order\": 0\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Poll an image",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/images/generations/{{task_id}}"
+      }
+    },
+    {
+      "name": "Poll a video",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/videos/{{task_id}}"
+      }
+    },
+    {
+      "name": "Recover image by original key",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "{{operation_key}}"
+          }
+        ],
+        "url": "{{base_url}}/images/generations/by-key/current"
+      }
+    },
+    {
+      "name": "Recover video by original key",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "{{operation_key}}"
+          }
+        ],
+        "url": "{{base_url}}/videos/by-key/current"
+      }
+    },
+    {
+      "name": "Download verified result",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/jobs/{{task_id}}/result",
+        "description": "Use Send and Download. Compare SHA-256 and size via Get-FileHash/Get-Item to output_check and X-Muse-SHA256. Never follow a redirect with this API key."
+      }
+    }
+  ]
+}

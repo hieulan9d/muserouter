@@ -11,6 +11,8 @@ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { PromptMasonry } from "@workbench/components/prompts/prompt-masonry";
 import { usePromptList } from "@workbench/components/prompts/use-prompt-list";
 import { PromptDetailDialog } from "@workbench/components/prompts/prompt-detail-dialog";
+import { useMuseInputs } from "@workbench/pages/create/muse-inputs";
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
 import { CreateComposer } from "@workbench/pages/create/components/create-composer";
 import { CanvasProjectCard } from "@workbench/components/canvas/canvas-project-card";
 import { CanvasDeleteProjectsDialog } from "@workbench/components/canvas/canvas-delete-projects-dialog";
@@ -53,6 +55,7 @@ export default function HomePage() {
     const pageSignal = useRef(new AbortController());
     const pageAbort = () => pageSignal.current.signal;
     const { references, setReferences, acceptReferences, addReferenceFiles, pasteReferenceImages, readReference } = useReferenceImages(undefined, { registerAssets: true });
+    const muse = useMuseInputs(type, config, references, setReferences, "home", pageSignal);
     const { preview, open: openPreview } = useGroupedImagePreview();
     useReferencePaste((files) => void addReferenceFiles(files, pageAbort()), () => void pasteReferenceImages(pageAbort()));
 
@@ -74,6 +77,14 @@ export default function HomePage() {
     const startCreate = async () => {
         const text = prompt.trim();
         if (!text || preparing) return;
+        if (muse.error) return void toast.warning(muse.error);
+        const model = type === "image" ? config.imageModel : type === "video" ? config.videoModel : "";
+        if (isMuseV2(model)) {
+            // Hand off the existing keys/roles, not a second upload or an auto-submit URL.
+            stageCreateDraft({ type, files: [], muse: { model, prompt: text, images: references, media: muse.media } });
+            navigate("/create");
+            return;
+        }
         setPreparing(true);
         try {
             const files = [];
@@ -126,6 +137,8 @@ export default function HomePage() {
             <motion.section key={mode} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: HOME_SECTION_EASE }} className="mt-8" aria-label={mode === "create" ? "Bắt đầu sáng tạo" : "Bảng vẽ gần đây"}>
                 {mode === "create" ? <CreateComposer
                     inline
+                    museControls={muse.controls}
+                    museBlocked={Boolean(muse.error)}
                     type={type}
                     onTypeChange={setType}
                     prompt={prompt}

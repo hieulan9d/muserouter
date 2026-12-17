@@ -17,6 +17,17 @@ router = APIRouter(tags=["dashboard"])
 _PAGE = Path(__file__).resolve().parents[2] / "web" / "dashboard.html"
 
 
+@router.get("/api-docs", response_class=HTMLResponse, include_in_schema=False)
+def api_docs() -> HTMLResponse:
+    return HTMLResponse(_PAGE.with_name("api-docs.html").read_text(encoding="utf-8"), headers={
+        "Cache-Control": "no-cache",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                                   "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    })
+
+
 @lru_cache(maxsize=1)
 def _html() -> str:
     return _PAGE.read_text(encoding="utf-8")

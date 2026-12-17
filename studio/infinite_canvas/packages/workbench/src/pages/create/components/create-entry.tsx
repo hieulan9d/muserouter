@@ -27,6 +27,7 @@ export type CreateEntryActions = {
     onDownloadAudio: (audio: StoredOutputAudio) => Promise<void>;
     onReuse: (log: CreateLog) => void;
     onRegenerate: (log: CreateLog) => void;
+    onWaitImage: (log: ImageLog) => void;
     onWaitVideo: (log: VideoLog) => void;
 };
 
@@ -52,7 +53,9 @@ export function CreateEntry({ log, actions, hidePrompt = false }: { log: CreateL
                 <div className="flex min-w-0 items-center gap-x-2 overflow-hidden whitespace-nowrap text-[11px] text-muted-foreground">
                     {entrySummary(log).map((value) => <span key={value} className="truncate">{value}</span>)}
                 </div>
-                <Button variant="ghost" size="xs" className="shrink-0" onClick={() => actions.onReuse(log)}><RotateCcw data-icon="inline-start" />Dùng lại prompt</Button>
+                <Button variant="ghost" size="xs" className="shrink-0"
+                    disabled={(log.kind === "image" && log.slots.some(item => !!item.held)) || (log.status === "pending" && log.kind !== "audio")}
+                    onClick={() => actions.onReuse(log)}><RotateCcw data-icon="inline-start" />Dùng lại prompt</Button>
             </div>
             <CreateEntryResults log={log} actions={actions} />
         </article>
@@ -78,13 +81,17 @@ function ImageResults({ log, actions }: { log: ImageLog; actions: CreateEntryAct
                     {log.slots.map((slot, index) => {
                         const image = log.images.find((item) => item.id === slot.id);
                         if (image) return <ImageResult key={slot.id} log={log} image={image} index={index} actions={actions} />;
+                        if (slot.held) return <ResultMessage key={slot.id} tone="muted" text={slot.held} />;
                         if (slot.error) return <ResultMessage key={slot.id} tone="error" text={slot.error} />;
                         if (log.status === "interrupted") return <ResultMessage key={slot.id} tone="error" text="Trang vừa được mở lại, không thể xác nhận kết quả ảnh này." />;
                         return <PendingResult key={slot.id} kind="image" />;
                     })}
                 </div>
             </div>
-            {log.slots.some((slot) => slot.error) || log.status === "failed" || log.status === "interrupted" ? <div className="mt-2"><Button variant="ghost" size="xs" onClick={() => actions.onRegenerate(log)}>Tạo lại</Button></div> : null}
+            {log.slots.some(slot => slot.held) ? (log.browserMuse || log.tasks?.length
+                ? <Button variant="outline" size="xs" className="mt-2" onClick={() => actions.onWaitImage(log)}>Đối soát lại ảnh</Button>
+                : <p className="mt-2 text-xs text-muted-foreground">Giữ nguyên dữ liệu trình duyệt. Yêu cầu giống hệt chỉ đối soát mã đã lưu.</p>)
+                : log.status !== "pending" && (log.slots.some((slot) => slot.error) || log.status === "failed" || log.status === "interrupted") ? <div className="mt-2"><Button variant="ghost" size="xs" onClick={() => actions.onRegenerate(log)}>Tạo lại</Button></div> : null}
         </>
     );
 }
@@ -195,6 +202,11 @@ function ResultMessage({ tone, text }: { tone: "error" | "muted"; text: string }
 }
 
 function entrySummary(log: CreateLog) {
+    if (log.kind === "video" && modelOptionName(log.model) === "muse-video-2.0") return [
+        modelOptionName(log.model), videoSizeLabel(log.config.size), videoSecondsLabel(log.config.videoSeconds),
+        log.references.length + " ảnh", (log.museMedia?.filter(ref => ref.kind === "video").length ?? 0) + " video",
+        (log.museMedia?.filter(ref => ref.kind === "audio").length ?? 0) + " âm thanh",
+    ];
     if (log.kind === "audio") return [
         modelOptionName(log.config.audioModel || log.model),
         audioVoiceLabel(log.config.audioVoice),

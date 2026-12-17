@@ -1,0 +1,14 @@
+{
+  "model": "muse-image-2.0",
+  "prompt": "Giữ màu và hướng nhìn theo ảnh mẫu.",
+  "size": "1:1",
+  "async": true,
+  "reference_images": [
+    {
+      "file_id": "<IMAGE_FILE_ID>",
+      "role": "reference",
+      "name": "Mau",
+      "order": 0
+    }
+  ]
+}

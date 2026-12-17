@@ -19,9 +19,12 @@ if TYPE_CHECKING:
     import asyncio
 
     from ..accounts.model import Account
+    from ..core.media_refs import MediaReference
 
 ProgressCallback = Callable[[int], None]
 """Receives a 0-100 progress estimate."""
+
+DurationSource = Literal["prompt", "api", "both", "auto"]
 
 
 @dataclass
@@ -54,6 +57,8 @@ class ImageRequest:
     timeout: float = 240.0
     on_progress: ProgressCallback | None = None
     cancel: asyncio.Event | None = None
+    references: list[MediaReference] = field(default_factory=list, repr=False)
+    """V2 only: complete ordered list, never send reference_images in addition."""
 
 
 @dataclass
@@ -66,6 +71,10 @@ class VideoRequest:
     timeout: float = 600.0
     on_progress: ProgressCallback | None = None
     cancel: asyncio.Event | None = None
+    references: list[MediaReference] = field(default_factory=list, repr=False)
+    """V2 only: complete ordered list, including any first frame."""
+    duration_source: DurationSource | None = None
+    """V2 normalized output intent. None preserves legacy/internal callers."""
 
 
 @dataclass
@@ -76,6 +85,7 @@ class MediaResult:
     width: int | None = None
     height: int | None = None
     revised_prompt: str | None = None
+    actual_model: str | None = None
 
 
 @dataclass
@@ -95,6 +105,8 @@ class DriverCapabilities:
     video: bool = False
     renew_session: bool = False
     quota: bool = False
+    image_v2: bool = False
+    video_v2: bool = False
 
 
 class MuseDriver(ABC):

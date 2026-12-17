@@ -1,4 +1,5 @@
 import {useEffect,useState} from "react";
+import {LocalAudio} from "./local-audio";
 import {Button} from "@infinite-canvas/plugin-sdk/ui/button";
 import {swarmFileUrl,askDirector,productionBook,type SwarmProject,type SwarmRun,type ProductionBook} from "@workbench/services/api/swarm";
 
@@ -45,6 +46,7 @@ export function Production({project,openRun,run,expanded,onReferences}:{onRefere
         <summary className="cursor-pointer font-semibold">Trung tâm sản xuất · {data?.series||project.name} · {data?.plans.length??0} kế hoạch</summary>
         {error&&<p className="my-3 text-destructive" role="alert">{error}</p>}
         {data&&<div className="mt-4 grid gap-4">
+            {project.packId==="nam-drama-muse-v52"&&<LocalAudio key={project.id} projectId={project.id}/>}
             <form className="grid gap-3" onSubmit={e=>{e.preventDefault();void send({action:"plan",brief,count,seconds})}}>
                 <div aria-live="polite" className="max-h-52 space-y-2 overflow-auto">{history.map((text,i)=>
                     <p key={i} className={i%2?"rounded-xl bg-primary/10 p-3":"p-2"}><strong>{i%2?"Muse Director":"Bạn"}</strong> · {text}</p>)}</div>

@@ -8,6 +8,7 @@ import type { CommandContext, PluginCommand } from "@infinite-canvas/plugin-sdk"
 import { bindHostActions } from "@workbench/lib/canvas/host-actions";
 import { commands, nodeGenerate, nodeRetry, nodeStop, nodeOpenPanel, nodeSetTextContent } from "@infinite-canvas/plugin-sdk/builtin";
 import { PluginError, getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { CanvasNodeType, isCanvasTaskBinding, isWebVideoTaskOwner, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeImage, type CanvasNodeText, type CanvasWebVideoTask } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { NODE_DEFAULT_SIZE } from "@infinite-canvas/shared/canvas/schema/node-specs";
@@ -357,6 +358,16 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 openConfigDialog(true, "builtin:channels", generationConfig.model);
                 throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+            }
+
+            // A fresh Generate would overwrite the durable bindings below. Retry uses the existing
+            // owner/target-checked GET path; do not orphan an unresolved receipt on this node.
+            if ((sourceNode.type === mode || definition?.useBuiltinPanel?.writeBackToSelf) &&
+                (sourceNode.metadata?.tasks?.length || sourceNode.metadata?.webVideoTask || sourceNode.metadata?.webVideoSubmissionId)) {
+                throw new ModelExecutionError("MODEL_TASK_CONFLICT", "Nút còn tác vụ chưa xác minh. Kiểm tra tác vụ hiện có trước khi tạo mới.");
+            }
+            if (mode === "image" && isMuseV2(generationConfig.model) && generationConfig.count !== "1") {
+                throw new ModelExecutionError("MODEL_FAILED", "Đổi số lượng về 1 ảnh trước khi tạo với Muse Image 2.");
             }
 
             // useBuiltinPanel.writeBackToSelf reuses built-in generation while writing the result back to the plugin node.

@@ -6,13 +6,13 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager, nullcontext
-import re
 from contextvars import ContextVar
 from enum import Enum
 from itertools import islice
@@ -21,9 +21,12 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, ValidationError
 
-from ..errors import Muse2APIError
+from ..core.models import MEDIA_V2
+from ..errors import Conflict, Muse2APIError
+from .writer_lease import WriterLease
 
 if TYPE_CHECKING:
+    from ..core.media import MediaStore
     from .resources import ResourceController
 
 log = logging.getLogger(__name__)
@@ -71,11 +74,16 @@ class Task(BaseModel):
 class TaskManager:
     def __init__(self, path: Path, *, max_kept: int = 500,
                  resources: ResourceController | None = None,
+                 media: MediaStore | None = None,
+                 private_media: MediaStore | None = None,
                  reconcile: Reconciler | None = None,
                  on_finish: Callable[[Task], Awaitable[None]] | None = None) -> None:
         self.path = path
         self.max_kept = max_kept
         self.resources = resources
+        self.media = media
+        self.private_media = private_media
+        self._writer_lease = WriterLease(path)
         self.reconcile = reconcile
         self._recovery_worker: asyncio.Task[None] | None = None
         # Runs in the task's own context, so it still sees the submitting request's state.
@@ -115,6 +123,9 @@ class TaskManager:
             return
         if task.status == TaskStatus.SUCCEEDED:
             task.execution.update(state="completed")
+        elif task.execution.get("phase") == "output_rejected" and task.error:
+            task.error.update(category="output_invalid", retryable=False, acceptance="accepted")
+            task.execution.update(state="output_rejected")
         elif (task.status == TaskStatus.CANCELLED or
               (task.execution.get("phase") == "dispatching" and
                task.execution.get("state") != "confirmed_failure")) or (task.error or {}).get("code") in (
@@ -129,6 +140,16 @@ class TaskManager:
                                   recovery="manual_redacted" if task.execution.get("recovery") == "manual_redacted" else
                                   "scheduled_lookup" if all(task.execution.get(k) for k in
                                   ("remoteRef", "principalProof", "accountId")) else "manual_unmatchable")
+        elif (task.status == TaskStatus.FAILED and task.request.get("model") in MEDIA_V2
+              and task.execution.get("state") != "confirmed_failure"):
+            task.execution.update(state="failed_before_send")
+            if task.error:
+                code = task.error.get("code", "")
+                task.error.setdefault("acceptance", "not_created")
+                task.error.setdefault("retryable", code in (
+                    "account_unavailable", "no_account_available", "media_preflight_connection",
+                    "upstream_auth_failed", "upstream_proxy_failed", "upstream_quota_exhausted",
+                ))
 
     @staticmethod
     def _interrupt(task: Task) -> bool:
@@ -152,6 +173,7 @@ class TaskManager:
             with db:
                 db.execute("CREATE TABLE IF NOT EXISTS tasks "
                            "(id TEXT PRIMARY KEY, body TEXT NOT NULL, digest TEXT)")
+                db.execute("CREATE TABLE IF NOT EXISTS retired_media_keys (digest TEXT PRIMARY KEY)")
                 if db.execute("PRAGMA user_version").fetchone()[0] == 0:
                     self._import_json(db)
                     db.execute("PRAGMA user_version=1")
@@ -166,9 +188,17 @@ class TaskManager:
         with self._lock, self._open() as db:
             for body, digest in db.execute("SELECT body, digest FROM tasks").fetchall():
                 task = Task.model_validate_json(body)
+                if (not task.finished and task.request.get("model") in MEDIA_V2
+                        and self._writer_lease.is_alive(task.execution.get("writerId"))):
+                    # A different worker is alive. Don't adopt or trim its running job.
+                    continue
                 if self._interrupt(task):
+                    # Don't overwrite a peer's newer state between the snapshot and this update.
+                    written = db.execute("UPDATE tasks SET body=? WHERE id=? AND body=?",
+                                         (task.model_dump_json(), task.id, body))
+                    if not written.rowcount:
+                        continue
                     interrupted.append(task.id)
-                    db.execute("UPDATE tasks SET body=? WHERE id=?", (task.model_dump_json(), task.id))
                 elif task.finished and (task.error or task.status == TaskStatus.CANCELLED):
                     old_execution = dict(task.execution)
                     self._normalize_outcome(task)
@@ -212,14 +242,37 @@ class TaskManager:
             except Exception:
                 continue
             # The trusted adapter must return exact identity on every positive look-up.
+            if task.execution is not execution or execution.get("state") != "paused_unknown":
+                continue  # owner cleared the history while the lookup was pending
             if not isinstance(outcome, dict) or any(outcome.get(k) != v for k, v in (
                 ("accountId", execution["accountId"]), ("kind", task.kind), ("remoteRef", execution["remoteRef"]),
                 ("principalProof", execution["principalProof"])
             )):
                 continue
-            if outcome.get("status") == "completed" and self._valid_recovery_result(task.kind, outcome.get("result")):
+            v2 = task.request.get("model") in MEDIA_V2
+            if outcome.get("status") == "completed" and self._valid_recovery_result(task.kind, outcome.get("result"), v2=v2):
+                result = outcome["result"]
+                if v2:
+                    from .media_output import verify_recovered
+
+                    try:
+                        store = self.private_media if task.request.get("private_output") else self.media
+                        review = await verify_recovered(task, store, result) if store else None
+                    except Exception:
+                        review = None
+                    if task.execution is not execution or execution.get("state") != "paused_unknown":
+                        continue
+                    if not review:
+                        self._note_phase(task, recovery="pending_artifact_verification")
+                        continue
+                    self._note_phase(task, recovery="matched_artifact", **review["execution"])
+                    if review.get("error"):
+                        task.status, task.error = TaskStatus.FAILED, review["error"]
+                        await self._complete(task)
+                        continue
+                    result = review["result"]
                 task.status = TaskStatus.SUCCEEDED
-                task.progress, task.result, task.error = 100, outcome["result"], None
+                task.progress, task.result, task.error = 100, result, None
                 await self._complete(task)
             elif outcome.get("status") in ("confirmed_not_accepted", "provider_terminal_failure"):
                 task.status = TaskStatus.FAILED
@@ -230,12 +283,12 @@ class TaskManager:
                 await self._complete(task)
 
     @staticmethod
-    def _valid_recovery_result(kind: str, result) -> bool:
+    def _valid_recovery_result(kind: str, result, *, v2: bool = False) -> bool:
         def valid_media(item):
             return (isinstance(item, dict) and isinstance(item.get("url"), str) and
                     re.fullmatch(r"/v1/media/[A-Za-z0-9_-]+\.(?:" + suffix + r")", item["url"], re.ASCII))
 
-        suffix = "mp4|webm" if kind == "video" else "png|jpe?g|webp"
+        suffix = ("mp4|webm|mov" if v2 else "mp4|webm") if kind == "video" else "png|jpe?g|webp"
         if not isinstance(result, dict):
             return False
         if kind == "video":
@@ -246,15 +299,24 @@ class TaskManager:
     @contextmanager
     def track_phase(self, task: Task):
         token = media_phase.set(lambda **fields: self._note_phase(task, **fields))
+        active = _active_task.set(task)
         try:
             yield
         finally:
+            _active_task.reset(active)
             media_phase.reset(token)
 
     def _delete(self, ids: set[str]) -> None:
         if not ids:
             return
         with self._lock, self._open() as db:
+            # A history retention policy must not convert a previously used V2 key
+            # into a fresh paid generation. Keep only the scoped one-way digest.
+            db.executemany(
+                "INSERT OR IGNORE INTO retired_media_keys(digest) "
+                "SELECT digest FROM tasks WHERE id=? AND digest IS NOT NULL",
+                ((i,) for i in ids if self._tasks[i].request.get("model") in MEDIA_V2),
+            )
             db.executemany("DELETE FROM tasks WHERE id=?", ((i,) for i in ids))
         for task_id in ids:
             self._tasks.pop(task_id, None)
@@ -270,8 +332,20 @@ class TaskManager:
 
     def _insert(self, task: Task, digest: str | None = None) -> None:
         with self._lock, self._open() as db:
-            db.execute("INSERT INTO tasks(id, body, digest) VALUES (?, ?, ?)",
-                       (task.id, task.model_dump_json(), digest))
+            # One write statement is the reservation, even across processes. Unlike a UNIQUE
+            # migration, this leaves existing histories (including any old duplicates) intact.
+            inserted = db.execute(
+                "INSERT INTO tasks(id, body, digest) SELECT ?, ?, ? "
+                "WHERE ? IS NULL OR (NOT EXISTS(SELECT 1 FROM tasks WHERE digest=?) "
+                "AND NOT EXISTS(SELECT 1 FROM retired_media_keys WHERE digest=?))",
+                (task.id, task.model_dump_json(), digest, digest, digest, digest),
+            )
+            if not inserted.rowcount:
+                if digest and db.execute("SELECT 1 FROM retired_media_keys WHERE digest=?", (digest,)).fetchone():
+                    raise Conflict("Prior V2 submission history removed. No automatic replay.",
+                                   code="idempotency_retired")
+                raise Conflict("Another Router has reserved this operation; reconcile before retrying.",
+                               code="idempotency_conflict")
         self._tasks[task.id] = task
         if digest:
             self._keys[digest] = task.id
@@ -305,6 +379,30 @@ class TaskManager:
     def get(self, task_id: str) -> Task | None:
         return self._tasks.get(task_id)
 
+    def _persisted_v2_view(self, body: str) -> Task:
+        task = Task.model_validate_json(body)
+        if not task.finished and not self._writer_lease.is_alive(task.execution.get("writerId")):
+            # A read never writes task metadata or triggers a new job.
+            self._interrupt(task)
+        return task
+
+    def get_for_api(self, task_id: str) -> Task | None:
+        """V2 polling may use another Router process, including after a restart."""
+        with self._lock:
+            row = self._open().execute("SELECT body FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row:
+            task = Task.model_validate_json(row[0])
+            if task.request.get("model") in MEDIA_V2:
+                if not task.finished and not self._writer_lease.is_alive(task.execution.get("writerId")):
+                    self._interrupt(task)
+                return task
+        return self.get(task_id) if (legacy := self.get(task_id)) and legacy.request.get("model") not in MEDIA_V2 else None
+
+    async def wait(self, task: Task) -> None:
+        """A disconnected synchronous HTTP client must not cancel submitted work."""
+        if running := self._running.get(task.id):
+            await asyncio.shield(running)
+
     def list(self, limit: int = 100) -> list[Task]:
         return sorted(self._tasks.values(), key=lambda t: t.created_at, reverse=True)[:limit]
 
@@ -315,12 +413,61 @@ class TaskManager:
     def find_by_key(self, kind: str, key: str | None) -> Task | None:
         return self.get(self._keys.get(self._digest(kind, key), "")) if key else None
 
+    def find_persisted_by_key(self, kind: str, key: str | None) -> Task | None:
+        """Return the exact reserved V2 job without new work. Fail closed on old ambiguous rows."""
+        if not key:
+            return None
+        with self._lock:
+            rows = self._open().execute("SELECT body FROM tasks WHERE digest=? LIMIT 2",
+                                        (self._digest(kind, key),)).fetchall()
+        if len(rows) > 1:
+            raise Conflict("Không thể xác định tác vụ duy nhất của khóa này.", code="idempotency_conflict")
+        if not rows:
+            return None
+        task = Task.model_validate_json(rows[0][0])
+        if task.request.get("model") in MEDIA_V2:
+            return self._persisted_v2_view(rows[0][0])
+        return task
+
+    def guard_legacy_sync(self, kind: str, key: str) -> None:
+        """A legacy sync job cannot consume a key belonging to live or retired V2 work."""
+        digest = self._digest(kind, key)
+        with self._lock:
+            db = self._open()
+            if db.execute("SELECT 1 FROM retired_media_keys WHERE digest=?", (digest,)).fetchone():
+                raise Conflict("Prior V2 submission history removed.", code="idempotency_retired")
+            if any(Task.model_validate_json(row[0]).request.get("model") in MEDIA_V2
+                   for row in db.execute("SELECT body FROM tasks WHERE digest=?", (digest,))):
+                raise Conflict("Key already used with another model.", code="idempotency_conflict")
+
+    def reject_retired_key(self, kind: str, key: str) -> None:
+        """Avoid another outbound reference download, even before the atomic insertion barrier."""
+        with self._lock:
+            if self._open().execute("SELECT 1 FROM retired_media_keys WHERE digest=?",
+                                    (self._digest(kind, key),)).fetchone():
+                raise Conflict("Prior V2 submission history removed.", code="idempotency_retired")
+
+    def ensure_admission_unclaimed(self, kind: str, key: str) -> None:
+        """Supplying a novel validation error must not eclipse a persisted prior receipt."""
+        digest = self._digest(kind, key)
+        with self._lock:
+            db = self._open()
+            if db.execute("SELECT 1 FROM retired_media_keys WHERE digest=?", (digest,)).fetchone():
+                raise Conflict("Prior V2 submission history removed.", code="idempotency_retired")
+            if db.execute("SELECT 1 FROM tasks WHERE digest=?", (digest,)).fetchone():
+                raise Conflict("A Router reserved this operation; reconcile before retrying.",
+                               code="idempotency_conflict")
+
     def submit(self, kind: str, request: dict[str, Any], runner: Runner, *,
                idempotency_key: str | None = None) -> Task:
-        existing = self.find_by_key(kind, idempotency_key)
+        # V2's admission adapter checks persisted rows and compares signatures.
+        # Never return an unchecked cached row to this caller instead of insertion.
+        v2 = bool(request.get("private_output"))
+        existing = None if v2 else self.find_by_key(kind, idempotency_key)
         if existing is not None:
             return existing
-        task = Task(kind=kind, request=request)
+        execution = {"writerId": self._writer_lease.acquire()} if v2 else {}
+        task = Task(kind=kind, request=request, execution=execution)
         self._insert(task, self._digest(kind, idempotency_key) if idempotency_key else None)
         self._unstarted.add(task.id)
         self._running[task.id] = asyncio.create_task(self._run(task, runner))
@@ -353,12 +500,21 @@ class TaskManager:
         await self._complete(task)
 
     async def _run(self, task: Task, runner: Runner) -> None:
+        last_write = 0.0
+
         def progress(p: int) -> None:
+            nonlocal last_write
+            previous = task.progress
             task.progress = max(task.progress, min(99, p))
             task.updated_at = time.time()
+            # Save observed—not synthetic—progress for another worker serving a poll.
+            if task.request.get("private_output") and task.progress != previous and time.monotonic() - last_write >= 0.25:
+                self._note_phase(task)
+                last_write = time.monotonic()
 
         self._unstarted.remove(task.id)
         token = media_phase.set(lambda **fields: self._note_phase(task, **fields))
+        active = _active_task.set(task)
         try:
             async with self.resources.slot(task.kind) if self.resources else nullcontext():
                 task.status = TaskStatus.RUNNING
@@ -370,12 +526,14 @@ class TaskManager:
             task.status = TaskStatus.CANCELLED
         except Muse2APIError as exc:
             task.status = TaskStatus.FAILED
-            task.error = {"message": exc.message, "code": exc.code}
+            task.error = exc.to_body()["error"]
+            task.error.pop("type", None)
         except Exception as exc:
             log.exception("task %s crashed", task.id)
             task.status = TaskStatus.FAILED
             task.error = {"message": str(exc), "code": "internal_error"}
         finally:
+            _active_task.reset(active)
             media_phase.reset(token)
             self._running.pop(task.id, None)
             await self._complete(task)
@@ -388,7 +546,7 @@ class TaskManager:
         for task in self._tasks.values():
             if task.execution.get("state") != "paused_unknown" or (failed_only and task.status != TaskStatus.FAILED):
                 continue
-            task.request = {k: v for k, v in task.request.items() if k == "model"}
+            task.request = {k: v for k, v in task.request.items() if k in {"model", "scope", "signature"}}
             task.execution = {"state": "paused_unknown", "recovery": "manual_redacted"}
             if task.error:
                 task.error = {k: v for k, v in task.error.items()
@@ -425,3 +583,13 @@ class TaskManager:
         if self._db is not None:
             self._db.close()
             self._db = None
+        self._writer_lease.close()
+
+
+_active_task: ContextVar[Task | None] = ContextVar("active_media_task", default=None)
+
+
+def media_dispatched() -> bool:
+    """Once dispatch begins, a later auth/proxy error cannot authorize replay."""
+    task = _active_task.get()
+    return bool(task and (task.execution.get("dispatchHistory") or task.execution.get("phase") == "dispatching"))

@@ -1,3 +1,4 @@
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
 import { CheckCircle2, Clock3, Image as ImageIcon, LoaderCircle, Music, SlidersHorizontal, Video, XCircle } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
@@ -11,7 +12,7 @@ import { VideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeL
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@workbench/lib/audio-generation";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { selectableModelsByCapability, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
-import { clampVideoSeconds, computeMediaSize, computeVideoSize } from "@workbench/lib/media-size";
+import { computeMediaSize, computeVideoSize } from "@workbench/lib/media-size";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import type { CreateAgentItem } from "@workbench/services/create/agent-logs";
 import type { CreateLog } from "@workbench/services/create/logs";
@@ -44,20 +45,20 @@ function draftValues(kind: GenerationKind | null, input: unknown, config: AiConf
     const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
     const values: Partial<AiConfig> = {};
     const model = typeof raw.model === "string" ? raw.model : "";
-    if (model && selectableModelsByCapability(config, kind).includes(model)) {
+    if (model && (isMuseV2(model) || selectableModelsByCapability(config, kind).includes(model))) {
         if (kind === "image") values.imageModel = model;
         else if (kind === "video") values.videoModel = model;
         else values.audioModel = model;
     }
     if (kind === "image") {
         if (typeof raw.quality === "string" && raw.quality) values.quality = raw.quality;
-        if (typeof raw.ratio === "string" && raw.ratio) values.size = computeMediaSize(typeof raw.scale === "string" ? raw.scale : "auto", raw.ratio);
+        if (typeof raw.ratio === "string" && raw.ratio) values.size = isMuseV2(values.imageModel || config.imageModel) ? raw.ratio : computeMediaSize(typeof raw.scale === "string" ? raw.scale : "auto", raw.ratio);
         if (typeof raw.count === "number" && Number.isFinite(raw.count)) values.count = String(Math.max(1, Math.min(10, Math.floor(raw.count))));
     } else if (kind === "video") {
         const resolution = typeof raw.resolution === "string" ? raw.resolution : undefined;
         if (resolution) values.vquality = resolution;
-        if (typeof raw.ratio === "string" && raw.ratio) values.videoSize = computeVideoSize(resolution ?? "720", raw.ratio);
-        if (typeof raw.seconds === "number" && Number.isFinite(raw.seconds)) values.videoSeconds = clampVideoSeconds(String(raw.seconds));
+        if (typeof raw.ratio === "string" && raw.ratio) values.videoSize = isMuseV2(values.videoModel || config.videoModel) ? raw.ratio : computeVideoSize(resolution ?? "720", raw.ratio);
+        if (typeof raw.seconds === "number" && Number.isFinite(raw.seconds)) values.videoSeconds = String(raw.seconds);
         if (typeof raw.generateAudio === "boolean") values.videoGenerateAudio = String(raw.generateAudio);
         if (typeof raw.watermark === "boolean") values.videoWatermark = String(raw.watermark);
         if (raw.mode === "frames" || raw.mode === "reference") values.videoMode = raw.mode;
@@ -76,6 +77,8 @@ function readPrompt(input: unknown) {
 }
 
 function summary(kind: GenerationKind, config: AiConfig) {
+    if (kind === "video" && isMuseV2(config.videoModel)) return [config.videoSize, config.videoSeconds + "s", "V2 · chưa xác minh âm thanh, watermark, độ phân giải"].join(" · ");
+    if (kind === "image" && isMuseV2(config.imageModel)) return [config.size, "V2 · 1 ảnh"].join(" · ");
     if (kind === "image") return `${imageQualityLabel(config.quality || "auto")} · ${imageSizeLabel(config.size || "auto")} · ${Math.max(1, Number(config.count) || 1)} ảnh`;
     if (kind === "video") return `${videoResolutionLabel(config.vquality)} · ${videoSizeLabel(config.videoSize)} · ${videoSecondsLabel(config.videoSeconds)}`;
     return `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;

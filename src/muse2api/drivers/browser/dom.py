@@ -21,7 +21,89 @@ STOP_BUTTON = 'button[aria-label*="Stop" i]'
 APPROVAL_CARD = '[data-testid="hatch-inline-approval-card"]'
 FILE_INPUT = 'input[type="file"]'
 
-LOGIN_HINTS = ("log in", "sign in", "create an account", "use another account")
+# Observation only: visible, explicitly labelled controls local to the fresh
+# composer. No opening menus, reading history, or returning arbitrary strings.
+# A closed menu with "Auto" selected is NOT proof that no other model exists.
+MEDIA_CONTROLS = r"""(() => {
+  if (!['https://muse.ai','https://www.muse.ai'].includes(location.origin) ||
+      location.pathname !== '/thread/new') return null;
+  const visible = n => !!n && n.getClientRects().length > 0 &&
+    getComputedStyle(n).visibility !== 'hidden' && !n.closest('[hidden],[aria-hidden=true]');
+  const usable = n => !n.matches(':disabled,[readonly],[aria-disabled="true"]');
+  const composers = [...document.querySelectorAll('textarea')].filter(n => visible(n) && usable(n));
+  if (composers.length !== 1) return null;
+  const ta = composers[0];
+  const scope = ta.closest('form,[role="form"]') || ta.parentElement;
+  if (!scope || scope === document.body) return null;
+  const models = new Set(), ratios = new Set(), durations = new Set(), fileInputs = new Set();
+  let autoOnly = false;
+  const text = n => (n.innerText || n.textContent || '').trim().replace(/\s+/g,' ');
+  const model = value => {
+    if (/^muse[ -]image[ -]2(?:\.0)?$/i.test(value)) models.add('muse-image-2.0');
+    if (/^muse[ -]video[ -]2(?:\.0)?$/i.test(value)) models.add('muse-video-2.0');
+  };
+  for (const el of scope.querySelectorAll('select,button,[role="combobox"],[role="radio"]')) {
+    if (!visible(el) || !usable(el)) continue;
+    const label = (el.getAttribute('aria-label') || el.getAttribute('name') ||
+      (el.labels && el.labels.length === 1 && text(el.labels[0])) || '').trim();
+    const native = el.tagName === 'SELECT';
+    const values = native ? [...el.options].filter(n => usable(n) && !n.hidden).map(text) : [text(el)];
+    if (/^(model|choose model|select model|mô hình|chọn mô hình)$/i.test(label)) {
+      values.forEach(model);
+      if (native && values.length === 1 && /^auto$/i.test(values[0])) autoOnly = true;
+    } else if (!native) {
+      model(text(el));
+    }
+    if (/^(duration|seconds|thời lượng)$/i.test(label)) {
+      for (const v of values) {
+        const m = /^(\d{1,2})(?:\s*(?:s|sec|seconds?|giây))?$/i.exec(v);
+        if (m && Number(m[1]) >= 4 && Number(m[1]) <= 30) durations.add(Number(m[1]));
+      }
+    }
+    if (/^(aspect ratio|ratio|tỷ lệ|tỉ lệ)$/i.test(label))
+      values.forEach(v => { if (/^(9:16|16:9|1:1|4:3|3:4|21:9)$/.test(v)) ratios.add(v); });
+  }
+  for (const input of scope.querySelectorAll('input[type="file"]')) {
+    if (!usable(input)) continue;
+    for (const value of (input.accept || '').toLowerCase().split(',')) {
+      const match = /^(image|video|audio)\//.exec(value.trim());
+      if (match) fileInputs.add(match[1]);
+    }
+  }
+  return {composer:true,models:[...models],autoOnly:autoOnly && models.size === 0,
+          durations:[...durations],ratios:[...ratios],fileInputs:[...fileInputs]};
+})()"""
+
+# Return only an opaque thread id, never links, query strings or page text.
+# A thread id cannot be used as a verified generation id for reconciliation.
+MEDIA_THREAD_ID = r"""(() => {
+  if (!['https://muse.ai','https://www.muse.ai'].includes(location.origin)) return null;
+  const match = /^\/thread\/([A-Za-z0-9_-]{1,128})\/?$/.exec(location.pathname);
+  return match && match[1] !== 'new' ? match[1] : null;
+})()"""
+
+# Never enter a name or accept account setup on someone's behalf. Match only
+# the actual visible blocking form, never a message discussing that screen.
+PROFILE_REQUIRED = r"""(() => {
+  if (!['https://muse.ai','https://www.muse.ai'].includes(location.origin)) return false;
+  const visible = n => !!n && n.getClientRects().length > 0 && getComputedStyle(n).visibility !== 'hidden';
+  return [...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].some(d => {
+    if (!visible(d) || !/(add your full name|first and last name|thêm họ và tên)/i.test(d.innerText || '')) return false;
+    const fields = [...d.querySelectorAll('input')].filter(n => visible(n) && !n.disabled);
+    return fields.length >= 2 && [...d.querySelectorAll('button,[role=button]')]
+      .some(n => visible(n) && /^(continue|tiếp tục)$/i.test((n.innerText || '').trim()));
+  });
+})()"""
+
+# Ignore incidental "log in" text in a conversation or sidebar.
+LOGIN_REQUIRED = r"""(() => {
+  if (!['https://muse.ai','https://www.muse.ai'].includes(location.origin) ||
+      !['/login','/signin','/sign-in','/auth/login','/'].includes(location.pathname)) return false;
+  const visible = n => !!n && n.getClientRects().length > 0 && getComputedStyle(n).visibility !== 'hidden';
+  return ![...document.querySelectorAll('textarea,[role=textbox],[contenteditable=true]')].some(visible) &&
+    [...document.querySelectorAll('button,a')].some(n => visible(n) &&
+      /^(sign in|log in|continue with google|đăng nhập|tiếp tục với google)$/i.test((n.innerText || '').trim()));
+})()"""
 QUOTA_HINTS = ("out of credits", "usage limit", "limit reached", "token limit")
 STALL_HINTS = ("Still sending", "Connecting...")
 
@@ -32,11 +114,14 @@ def q(value: str) -> str:
 
 
 PAGE_STATE = f"""(() => {{
+  if (!['https://muse.ai','https://www.muse.ai'].includes(location.origin)) return {{ready:false}};
   const body = document.body ? document.body.innerText : '';
   const hydration = document.querySelector('[data-hatch-shell-hydration-state]');
   const input = document.querySelector({q(INPUT)});
+  const profileRequired = {PROFILE_REQUIRED};
+  const loginRequired = {LOGIN_REQUIRED};
   return {{
-    ready: document.readyState === 'complete' && !!document.querySelector({q(INPUT)})
+    ready: !profileRequired && !loginRequired && document.readyState === 'complete' && !!document.querySelector({q(INPUT)})
            && (!hydration || hydration.getAttribute('data-hatch-shell-hydration-state') === 'hydrated')
            && !body.includes('Connecting...'),
     hasInput: !!input,
@@ -45,7 +130,7 @@ PAGE_STATE = f"""(() => {{
     hydration: !hydration ? 'absent' : hydration.getAttribute('data-hatch-shell-hydration-state') === 'hydrated' ? 'hydrated' : 'pending',
     connecting: body.includes('Connecting...'),
     path: location.pathname,
-    head: body.slice(0, 800),
+    profileRequired, loginRequired,
   }};
 }})()"""
 
@@ -53,8 +138,9 @@ PAGE_STATE = f"""(() => {{
 # reloads the app, and the first reply on a reloaded page waits for the workspace
 # connection to be re-established. Returns false when the router is not available.
 SOFT_NEW_THREAD = """(() => {
+  if (!['https://muse.ai','https://www.muse.ai'].includes(location.origin)) return false;
   const router = window.next && window.next.router;
-  if (!location.hostname.endsWith('muse.ai') || !router || typeof router.push !== 'function') return false;
+  if (!router || typeof router.push !== 'function') return false;
   router.push('/thread/new');
   return true;
 })()"""
@@ -90,7 +176,8 @@ CHAT_STATE = f"""(() => {{
     }};
   }});
   const tail = document.body ? document.body.innerText.slice(-600) : '';
-  return {{ agentCount: bubbles.length, lastText: last, lastHtml,
+  return {{ agentCount: bubbles.length, lastText: last, lastHtml, threadId: {MEDIA_THREAD_ID},
+            profileRequired: {PROFILE_REQUIRED},
             generating: !!document.querySelector({q(STOP_BUTTON)}),
             approval: !!document.querySelector({q(APPROVAL_CARD)}),
             attachments: atts, tail }};
@@ -136,28 +223,6 @@ CLOSE_DIALOG = """(() => {
 })()"""
 
 
-DISMISS_FULL_NAME_MODAL = """(() => {
-  const text = (document.body ? document.body.innerText : '') || '';
-  if (!text.includes('Add your full name') && !text.includes('first and last name')) return false;
-  const visible = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
-  const dlg = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].find(visible);
-  const scope = dlg || document;
-  const inputs = [...scope.querySelectorAll('input')].filter(visible);
-  if (inputs.length < 2) return false;
-  const first = inputs.find(i => /first/i.test((i.placeholder || '') + ' ' + (i.name || '') + ' ' + (i.getAttribute('aria-label') || ''))) || inputs[0];
-  const last = inputs.find(i => i !== first && /last/i.test((i.placeholder || '') + ' ' + (i.name || '') + ' ' + (i.getAttribute('aria-label') || ''))) || inputs[1];
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-  for (const [el, val] of [[first, 'Minh'], [last, 'Nguyen']]) {
-    setter.call(el, val);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-  const btn = [...scope.querySelectorAll('button,[role=button]')]
-    .find(b => visible(b) && /^continue$/i.test((b.innerText || '').trim()));
-  if (!btn || btn.disabled) return false;
-  btn.click();
-  return true;
-})()"""
 
 
 DIAGNOSE_ATTACHMENTS = f"""(() => {{
@@ -205,6 +270,8 @@ LAST_BUBBLE_MEDIA = f"""(() => {{
 def fill_input(text: str) -> str:
     """Set the textarea value through the native setter so React picks it up."""
     return f"""(() => {{
+  if (!['https://muse.ai','https://www.muse.ai'].includes(location.origin)) return {{ok:false,err:'wrong-origin'}};
+  if ({PROFILE_REQUIRED}) return {{ ok: false, err: 'profile-required' }};
   const ta = document.querySelector({q(INPUT)});
   if (!ta) return {{ ok: false, err: 'no-input' }};
   ta.focus();
@@ -218,6 +285,8 @@ def fill_input(text: str) -> str:
 
 
 CLICK_SEND = """(() => {
+  if (!['https://muse.ai','https://www.muse.ai'].includes(location.origin)) return 'wrong-origin';
+  if (PROFILE_BLOCK) return 'profile-required';
   const btn = [...document.querySelectorAll('button,[role=button]')]
     .filter(b => b.offsetParent !== null)
     .find(b => /send|发送|發送|submit/i.test((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('data-testid') || '')));
@@ -225,7 +294,7 @@ CLICK_SEND = """(() => {
   if (btn.disabled) return 'disabled';
   btn.click();
   return 'clicked';
-})()"""
+})()""".replace("PROFILE_BLOCK", PROFILE_REQUIRED)
 
 INPUT_EMPTY = f"!(document.querySelector({q(INPUT)}) || {{value: ''}}).value"
 
@@ -233,6 +302,8 @@ INPUT_EMPTY = f"!(document.querySelector({q(INPUT)}) || {{value: ''}}).value"
 def attach_file(b64: str, mime: str, filename: str) -> str:
     return f"""(() => {{
   try {{
+    if (!['https://muse.ai','https://www.muse.ai'].includes(location.origin)) return {{ok:false,err:'wrong-origin'}};
+    if ({PROFILE_REQUIRED}) return {{ok:false,err:'profile-required'}};
     const input = document.querySelector({q(FILE_INPUT)});
     if (!input) return {{ ok: false, err: 'no-file-input' }};
     const bin = atob({q(b64)});
@@ -247,17 +318,39 @@ def attach_file(b64: str, mime: str, filename: str) -> str:
 }})()"""
 
 
-def fetch_as_base64(url: str) -> str:
-    """Fetch a (possibly blob:) URL inside the page context and return base64 bytes."""
-    return f"""(async () => {{
+def fetch_as_base64(url: str, origin: str, limit: int) -> str:
+    """Bound decoded bytes in-page too; never follow a new, unverified origin."""
+    return rf"""(async () => {{
   try {{
-    const r = await fetch({q(url)});
-    const b = await r.blob();
-    const buf = new Uint8Array(await b.arrayBuffer());
-    let s = '';
-    for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-    return {{ ok: true, mime: b.type || '', b64: btoa(s) }};
-  }} catch (e) {{ return {{ ok: false, err: String(e) }}; }}
+    const u = new URL({q(url)});
+    if (!['https://muse.ai','https://www.muse.ai'].includes(location.origin) ||
+        u.origin !== {q(origin)} || (u.protocol === 'blob:' && u.origin !== location.origin))
+      return {{ok:false}};
+    const r = await fetch(u, {{redirect:'error',referrerPolicy:'no-referrer',credentials:'same-origin'}});
+    const limit = {int(limit)};
+    if (r.status !== 200 || r.redirected || !r.body ||
+        Number(r.headers.get('content-length') || 0) > limit) {{
+      if (r.body) await r.body.cancel();
+      return {{ok:false}};
+    }}
+    const reader = r.body.getReader(), parts = [];
+    let size = 0, carry = '';
+    while (true) {{
+      const {{done,value}} = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > limit) {{ await reader.cancel(); return {{ok:false}}; }}
+      for (let i=0; i<value.length; i+=24576) {{
+        const s = carry + String.fromCharCode.apply(null, value.subarray(i,i+24576));
+        const cut = s.length - s.length % 3;
+        parts.push(btoa(s.slice(0,cut)));
+        carry = s.slice(cut);
+      }}
+    }}
+    if (carry) parts.push(btoa(carry));
+    const mime = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    return {{ok:size>0, mime:/^(image|video)\/[a-z0-9.+-]+$/.test(mime) ? mime : '', b64:parts.join('')}};
+  }} catch {{ return {{ok:false}}; }}
 }})()"""
 
 

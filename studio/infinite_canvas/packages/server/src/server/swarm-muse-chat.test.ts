@@ -3,7 +3,8 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import {requestQcReport} from "./swarm-workflow.js";
+import {createHash} from "node:crypto";
+import {generateSwarmImage,expandStoryTemplate,plannedEpisodeIssue,requestQcReport,sceneReportPrompt,targetClipRetakes,selectedV52Media} from "./swarm-workflow.js";
 import {requestSwarmChat,validPlannedSceneCount,plannedSceneIssue,parsePlannedShots} from "./swarm-muse-chat.js";
 
 async function withServer(
@@ -128,4 +129,103 @@ test("six-shot pilot preserves explicit IDs and distinguishes malformed, missing
     assert.match(plannedSceneIssue(parsePlannedShots({shots:[{id:"s02"},...shots.slice(1)]}),6)!,/trùng mã/);
     assert.equal(validPlannedSceneCount(parsePlannedShots({scenes:[{scene_id:"S01"}]}),1),true);
     assert.equal(validPlannedSceneCount(parsePlannedShots({shots:[{shot_id:"S01",scene_id:"S02"}]}),1),false);
+});
+
+test("stock and legacy V52 prompt carries the actual brief exactly once; reject invalid rewrites",()=>{
+    const brief="Chiếc áo cuối mùa, chỉ xanh, một cửa bên phải.";
+    for (const raw of ["{{title}}: {{brief}}","{{title}}"]) {
+        const prompt=expandStoryTemplate(raw,{title:"Tập 1",brief});
+        assert.equal(prompt.split(brief).length,2);
+    }
+    const shots=Array.from({length:6},(_,i)=>({id:"S0"+(i+1),dur:7,
+        prop_continuity:[{id:"tray",before:"left",after:"left"}]}));
+    const bp={shots,target_duration_sec:42};
+    assert.equal(plannedEpisodeIssue(bp,6),undefined);
+    assert.match(plannedEpisodeIssue({...bp,target_duration_sec:50},6)!,/Thời lượng/);
+    assert.match(plannedEpisodeIssue({...bp,shots:shots.slice(1)},6)!,/5 cảnh/);
+    const revised=structuredClone(bp);
+    revised.shots[2].prop_continuity[0].before="right";
+    assert.match(plannedEpisodeIssue(revised,6)!,/Đạo cụ/);
+    assert.equal(plannedEpisodeIssue(bp,6),undefined);
+});
+
+const locks=["identity","wardrobe","placement","environment","props","action"];
+const ids=["S01","S02","S03","S04","S05","S06"];
+const keyed=()=>Object.fromEntries(locks.map(lock=>[lock,{status:"pass",evidence:"observed "+lock}]));
+const reply=(checks:unknown)=>JSON.stringify({choices:[{message:{content:JSON.stringify({
+    score:98,notes:"film",hard_fails:[],verdict:"PASS",redo_shots:[],
+    scenes:ids.map(id=>({id,score:96,checks,findings:[]})),
+})}}]});
+
+test("six-scene Gate 1: lossless explicit check maps and complete example; no invented lock",async()=>{
+    const prompt=sceneReportPrompt(ids,false);
+    for(const key of locks) assert.ok(prompt.includes('"lock":"'+key+'"'));
+    for(const id of ids) assert.ok(prompt.includes(id));
+    let calls=0;
+    const result=await requestQcReport(async()=>{calls++;return reply(keyed());},async()=>{},new AbortController().signal,ids,false,true);
+    assert.equal(calls,1);
+    assert.equal(result.scenes!.length,6);
+    assert.deepEqual(result.scenes![3].checks,locks.map(lock=>({lock,...keyed()[lock]})));
+});
+
+test("malformed or contradictory checks remain blocked after one bounded correction",async()=>{
+    const list=locks.map(lock=>({lock,...keyed()[lock]}));
+    for (const checks of [undefined,{},true,"fixture-no-log",list.slice(0,5),
+        [...list.slice(0,5),list[0]],{...keyed(),other:keyed().props},
+        {...keyed(),props:{lock:"action",...keyed().props}},
+        {...keyed(),props:{status:"pass",evidence:"   "}},
+        {...keyed(),props:{status:"fail",evidence:"tray on wrong side"}}]) {
+        let calls=0;
+        await assert.rejects(requestQcReport(async correction=>{
+            assert.doesNotMatch(correction,/fixture-no-log/);
+            if(calls++) assert.match(correction,/6 đối tượng/);
+            return reply(checks);
+        },async msg=>{assert.doesNotMatch(msg,/fixture-no-log/);},new AbortController().signal,ids,false,true),/Chưa thể duyệt/);
+        assert.equal(calls,2);
+    }
+});
+
+test("Gate 2 distinguishes clip problems from post-only audio/timeline",()=>{
+    const block=(category:string)=>({severity:"blocking",category});
+    assert.deepEqual(targetClipRetakes([{id:"S01",findings:[block("audio")]},
+        {id:"S02",findings:[block("timeline"),block("transition")]},
+        {id:"S05",findings:[block("prop_state")]},{id:"S06",findings:[block("source_continuity")]}]),["S05","S06"]);
+});
+
+test("V52 pins explicit V2 roles, profile and duration before requesting media",()=>{
+    assert.deepEqual(selectedV52Media(),{image:"muse-image",video:"muse-video",profile:"balanced"});
+    assert.throws(()=>selectedV52Media({director:{model:"muse-video-2.0"}}),/đúng/);
+    assert.throws(()=>selectedV52Media({producer:{model:"muse-video-2"}}),/đúng/);
+    const settings={director:{model:"muse-image-2.0"},producer:{model:"muse-video-2.0",shotProfile:"economy" as const}};
+    assert.deepEqual(selectedV52Media(settings),{image:"muse-image-2.0",video:"muse-video-2.0",profile:"economy"});
+    for(const dur of [3,4,10,15,20,30,31,12.5]) {
+        const bp={shots:[{id:"A",dur},{id:"B",dur:20},{id:"C",dur:15}]};
+        assert.equal(Boolean(plannedEpisodeIssue(bp,3,true)),dur<4 || dur>30 || !Number.isInteger(dur));
+    }
+});
+
+test("V52 V2 master accepts only exact Router artifact and matching hash; no post on resume",async()=>{
+    const image=Buffer.concat([Buffer.from("89504e470d0a1a0a","hex"),Buffer.alloc(150)]);
+    const model="muse-image-2.0";
+    const sha256=createHash("sha256").update(image).digest("hex");
+    let mismatch=false;
+    const requests:string[]=[];
+    await withServer(async(req,res)=>{
+        requests.push(req.method+" "+req.url);
+        if(req.url==="/v1/jobs/active/result"){assert.equal(req.headers.authorization,"Bearer fixture");res.end(image);return;}
+        if(req.url!=="/v1/images/generations/active"){res.writeHead(400).end();return;}
+        res.end(JSON.stringify({status:"succeeded",id:"active",requested_model:model,actual_model:model,verification:"verified",
+            reference_receipts:[],output_check:{artifact_id:"img_original.png",size:image.length,sha256:mismatch?"a".repeat(64):sha256},
+            result:{data:[{url:"/v1/jobs/active/result"}]}}));
+    },async url=>{
+        const saved:unknown[]=[];
+        const run=()=>generateSwarmImage({baseUrl:new URL(url).origin,apiKey:"fixture"},
+            {model},new AbortController().signal,{key:"same",taskId:"active",status:"submitted"},
+            async p=>{saved.push(p);});
+        assert.equal((await run()).data?.[0].b64_json,image.toString("base64"));
+        mismatch=true;
+        await assert.rejects(run(),/không khớp/);
+        assert.equal(saved.length,1);
+    });
+    assert.deepEqual(requests,Array(2).fill(["GET /v1/images/generations/active","GET /v1/jobs/active/result"]).flat());
 });

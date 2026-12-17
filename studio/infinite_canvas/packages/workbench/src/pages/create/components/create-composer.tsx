@@ -1,3 +1,4 @@
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
 import { BookOpen, FolderPlus, LoaderCircle, Plus, Send, SlidersHorizontal, Square, X } from "lucide-react";
 import { useId, useRef, type ReactNode } from "react";
 import { motion } from "motion/react";
@@ -25,7 +26,9 @@ const createTypes = [["agent", "Chế độ Agent", "Agent"], ["image", "Tạo �
 
 type UpdateAiConfig = <K extends Exclude<keyof AiConfig, "channels">>(key: K, value: AiConfig[K]) => unknown;
 
-export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, references, running, config, updateConfig, onGenerate, onAddFiles, onRemoveReference, onPreviewReference, onOpenPrompts, onOpenAssets, openConfigDialog, onStop, inline = false }: {
+export function CreateComposer({ museControls, museBlocked, type, onTypeChange, prompt, onPromptChange, references, running, config, updateConfig, onGenerate, onAddFiles, onRemoveReference, onPreviewReference, onOpenPrompts, onOpenAssets, openConfigDialog, onStop, inline = false }: {
+    museControls: ReactNode;
+    museBlocked: boolean;
     type: CreateMode;
     onTypeChange: (type: CreateMode) => void;
     prompt: string;
@@ -48,11 +51,11 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
     // 输入框会在空白页和底部之间换位，按实例区分滑动指示条，避免跨位置飞入。
     const typeIndicatorId = useId();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const disabled = !prompt || running;
+    const disabled = !prompt || running || museBlocked;
     const summary = type === "agent" ? "" : type === "image"
         ? `${imageSizeLabel(config.size).replace(/^(\d+)k/i, "$1K")} · ${Math.max(1, Math.min(10, Number(config.count) || 1))} ảnh`
         : type === "video"
-            ? `${videoResolutionLabel(config.vquality)} · ${videoSizeLabel(config.videoSize)} · ${videoSecondsLabel(config.videoSeconds)}`
+            ? `${isMuseV2(config.videoModel) ? "" : videoResolutionLabel(config.vquality) + " · "} ${videoSizeLabel(config.videoSize)} · ${videoSecondsLabel(config.videoSeconds)}`
             : `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
     const modelKey = type === "agent" ? "textModel" : type === "image" ? "imageModel" : type === "video" ? "videoModel" : "audioModel";
     return (
@@ -102,6 +105,7 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                         ))}
                     </TooltipProvider>
                 </div>
+                {museControls}
                 <CreationPromptEditor
                     value={prompt}
                     references={references}

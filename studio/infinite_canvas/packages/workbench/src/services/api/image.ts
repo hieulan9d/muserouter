@@ -1,3 +1,4 @@
+import { isMuseV2, museV2Ratio } from "@infinite-canvas/shared/muse-v2";
 import { nanoid } from "nanoid";
 
 import { channelWrites, resolveModelRequestConfig, type AiConfig } from "@workbench/stores/use-config-store";
@@ -74,10 +75,12 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
         prompt: config.systemPrompt ? `${config.systemPrompt}\n\n${prompt}` : prompt,
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
         options: {
-            size: resolveRequestSize(config.size),
+            ...(isMuseV2(requestConfig.model) ? {
+                museReferences: references.map((image, index) => ({ kind: "image" as const, index, role: image.museRole ?? "reference" as const, name: image.museName })),
+            } : {}),
+            size: isMuseV2(requestConfig.model) ? museV2Ratio(config.size) : resolveRequestSize(config.size),
             ratio,
-            resolution,
-            quality: config.quality,
+            ...(!isMuseV2(requestConfig.model) ? { resolution, quality: config.quality } : {}),
             count: Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1))),
             background: config.background,
         },

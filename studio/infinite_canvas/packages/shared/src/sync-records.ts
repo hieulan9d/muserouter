@@ -111,7 +111,7 @@ function portableMedia<T extends { storageKey?: string; url?: string; dataUrl?: 
     return { ...item, ...(remoteUrl && { url: remoteUrl }), ...(inlineUrl && { dataUrl: inlineUrl }) };
 }
 
-const reference = z.object({ id: text, name: text, type: text, storageKey: key, url: text.optional(), dataUrl: text.optional() }).transform(portableMedia);
+const reference = z.object({ id: text, name: text, type: text, museRole: text.optional(), museName: text.optional(), storageKey: key, url: text.optional(), dataUrl: text.optional() }).transform(portableMedia);
 const result = media.extend({ id: text, durationMs: number });
 const outputImage = result.extend({ dataUrl: text.optional() }).strict().refine((image) => image.storageKey ? image.dataUrl === undefined : Boolean(image.dataUrl && /^https?:\/\//i.test(image.dataUrl)));
 export type StoredOutputImage = z.infer<typeof outputImage>;
@@ -135,6 +135,7 @@ export const generationRecordSchemas = {
         images: z.array(result.extend({ dataUrl: text.optional() }).transform(portableMedia)),
     }),
     video: record.extend({
+        museMedia: z.array(z.object({ id: text, name: text, type: text, kind: z.enum(["video", "audio"]), storageKey: text.min(1), museRole: text, museName: text.optional() })).optional(),
         config: config.extend({ videoModel: text, vquality: text, videoSeconds: text, videoGenerateAudio: text, videoWatermark: text, videoMode: text }),
         resolution: text, seconds: text, video: result.extend({ url: text.optional() }).transform(portableMedia).optional(),
     }),
@@ -155,6 +156,7 @@ export function portableGenerationRecord(kind: "image" | "video" | "audio", valu
 
 export function generationResources(kind: "image" | "video" | "audio", log: StoredGenerationRecord): ArchiveResource[] {
     const files: ArchiveResource[] = [];
+    if ("museMedia" in log) for (const ref of log.museMedia ?? []) files.push({ collection: "media", key: ref.storageKey });
     for (const ref of log.references) if (ref.storageKey) files.push({ collection: "images", key: ref.storageKey });
     if (kind === "image" && "images" in log) {
         for (const image of log.images) if (image.storageKey) files.push({ collection: "images", key: image.storageKey });

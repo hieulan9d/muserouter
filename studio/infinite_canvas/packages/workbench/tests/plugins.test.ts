@@ -58,7 +58,8 @@ test("构建后的插件共享宿主 React、Hooks 和标准 JSX 运行时", asy
     const { buildPlugin } = await import("@infinite-canvas/plugin-sdk/build");
     const directory = await mkdtemp(join(tmpdir(), "canvas-plugin-react-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
-    await writeFile(join(directory, "package.json"), JSON.stringify({ infiniteCanvas: { client: "client.js" } }));
+    await writeFile(join(directory, "package.json"), JSON.stringify({ name: "canvas-plugin-react-fixture", version: "1.0.0" }));
+    await writeFile(join(directory, "plugin.json"), JSON.stringify({ name: "React fixture" }));
     await writeFile(join(directory, "entry.tsx"), `import React, { useState } from "react";
 import { jsxDEV } from "react/jsx-dev-runtime";
 export const shared = React;
@@ -69,7 +70,7 @@ export default function Content() { const [value] = useState("shared"); return <
     const previous = target.InfiniteCanvasRuntime;
     target.InfiniteCanvasRuntime = { React, jsxRuntime: await import("react/jsx-runtime"), jsxDevRuntime: await import("react/jsx-dev-runtime") };
     try {
-        const source = await readFile(join(directory, "client.js"), "utf8");
+        const source = await readFile(join(directory, "dist", "client.js"), "utf8");
         const plugin = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
         assert.equal(plugin.shared, React);
         assert.match(renderToString(React.createElement(plugin.default)), /shared/);

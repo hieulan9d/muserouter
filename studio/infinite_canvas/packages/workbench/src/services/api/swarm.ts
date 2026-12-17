@@ -101,6 +101,7 @@ export interface SwarmPackDetail {
 }
 
 export interface SwarmMuseOverride {
+    shotProfile?: "balanced" | "economy" | "quality";
     baseUrl?: string;
     apiKey?: string;
     model?: string;
@@ -351,6 +352,24 @@ export function updateSwarmProject(projectId: string, patch: { teamNames?:Record
 
 export function deleteSwarmProject(projectId: string) {
     return apiJson<{ ok: boolean }>(`/api/swarm/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" });
+}
+
+export interface V52Audio {
+    revision:string;
+    profile:{
+        schemaVersion:1;
+        mode:"hybrid"|"recorded"|"muse";
+        show_cta:boolean;
+        tracks:Array<{kind:"music"|"sfx"|"dialogue";sha256:string;scene?:string;line?:string;
+            character?:string;offset_sec:number;db:number}>;
+        library:Array<{kind:"voice"|"performance";character:string;sha256:string;authorized:true;scenes?:string[]}>;
+        shot_modes?:Array<{scene:string;mode:"storyboard"|"direct"|"continuation"|"hybrid";
+            previous?:{runId:string;scene:string}}>;
+    };
+}
+export function swarmAudio(projectId:string,data?:V52Audio){
+    return apiJson<V52Audio>('/api/swarm/projects/'+encodeURIComponent(projectId)+'/v52-audio',
+        data?{method:"POST",body:JSON.stringify(data)}:undefined);
 }
 
 export function uploadSwarmInput(projectId: string, filename: string, dataUrl: string) {

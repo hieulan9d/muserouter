@@ -127,12 +127,13 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
         res.json(await saveChannels(storage, input.data.channels, input.data.clientId));
     });
     app.post("/api/channels/models", async (req, res) => {
-        const input = z.object({ groupId: z.string(), format: z.enum(["openai", "gemini"]) }).safeParse(req.body);
+        const input = z.object({ groupId: z.string(), format: z.enum(["openai", "gemini"]), verifiedMuseOnly: z.boolean().optional() }).safeParse(req.body);
         if (!input.success) return void res.sendStatus(400);
         const signal = requestSignal(res);
         try {
             const { channel, group } = await findChannelGroup(storage, input.data.groupId);
-            res.json(await fetchChannelModels(channel.baseUrl, group.apiKey, input.data.format, (url) => url, signal));
+            const names = await fetchChannelModels(channel.baseUrl, group.apiKey, input.data.format, (url) => url, signal, input.data.verifiedMuseOnly);
+            res.json(input.data.verifiedMuseOnly ? { verified: names } : names);
         } catch (error) {
             if (signal.aborted) return;
             if (error instanceof ModelExecutionError) return void res.status(502).json({ error: { code: error.code } });

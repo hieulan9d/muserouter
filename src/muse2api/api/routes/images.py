@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import base64
+import hashlib
 import mimetypes
 import time
 from dataclasses import replace
@@ -15,13 +15,16 @@ from starlette.datastructures import FormData, UploadFile
 
 from ...core.image_checks import validate_prompt
 from ...core.media import load_image_ref
-from ...core.models import resolve_model
+from ...core.models import IMAGE_V2, resolve_model
 from ...drivers.base import ImageRequest, InputImage, ProgressCallback
-from ...errors import InvalidRequest, Muse2APIError, NotFound
+from ...errors import Conflict, InvalidRequest, Muse2APIError, NotFound
 from ...services.container import Services
 from ...services.events import current_job_id
-from ...services.tasks import Task, note_media_phase
+from ...services.tasks import note_media_phase
 from ..deps import get_services, public_base, require_api_key, submission_key
+from ..media_inputs import check_legacy, edit_sources
+from ..media_v2 import V2_PARAMETERS, check_task_scope, submit_v2
+from ..media_v2 import task_view as _task_view
 from ..schemas import ImageGenerationRequest
 
 router = APIRouter(tags=["images"], dependencies=[Depends(require_api_key)])
@@ -32,21 +35,6 @@ MAX_REFERENCE_IMAGES = 4
 # Asking muse.ai for a "transparent background" makes it reply with text only, so
 # ask for an easy-to-cut plain background and remove it locally instead.
 _CUTOUT_HINT = "Isolated subject on a plain, uncluttered studio background."
-
-
-def _task_view(task: Task) -> dict[str, Any]:
-    return {
-        "id": task.id,
-        "object": "image.task",
-        "status": task.status.value,
-        "progress": task.progress,
-        "created_at": int(task.created_at),
-        "model": task.request.get("model"),
-        "result": task.result,
-        "error": task.error,
-        **({"execution": {key: task.execution[key] for key in ("state", "attempt", "delayMs", "recovery")
-                          if key in task.execution}} if task.execution else {}),
-    }
 
 
 async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
@@ -65,6 +53,8 @@ async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
     request.state.prompt_tokens = prompt_tokens
     request.state.completion_tokens = completion_tokens
     request.state.total_tokens = total_tokens
+    if not body.async_ and (key := submission_key(request)):
+        svc.tasks.guard_legacy_sync("image", key)
     if body.async_:
         return _submit(body, refs, request, svc, total_tokens=total_tokens)
     svc.pool.require_ready("image")
@@ -146,7 +136,9 @@ def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Reque
     meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
                              "n": body.n, "references": len(refs)}
     key = submission_key(request)
-    if key and (existing := svc.tasks.find_by_key("image", key)):
+    if key and (existing := svc.tasks.find_persisted_by_key("image", key)):
+        if existing.request.get("model") == IMAGE_V2:
+            raise Conflict("Key already used with another model.", code="idempotency_conflict")
         request.state.task_id = existing.id
         return _task_view(existing)
     svc.pool.require_ready("image")
@@ -204,9 +196,12 @@ async def _run_media(body: ImageGenerationRequest, refs: list[InputImage], base:
     )
 
 
-@router.post("/v1/images/generations")
+@router.post("/v1/images/generations", openapi_extra={"parameters": V2_PARAMETERS})
 async def generate_images(body: ImageGenerationRequest, request: Request,
                           svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    if resolve_model(body.model, "image").id == IMAGE_V2:
+        return await submit_v2(body, request, svc)
+    check_legacy(body)
     if isinstance(body.image, list):
         refs = body.image
     elif body.image:
@@ -222,6 +217,8 @@ async def generate_images(body: ImageGenerationRequest, request: Request,
         raise InvalidRequest("Không kết nối được khi tải ảnh mẫu. Kiểm tra đường dẫn hoặc tải ảnh trực tiếp.",
                              code="reference_connection_failed") from exc
     except (InvalidRequest, httpx.HTTPStatusError) as exc:
+        if isinstance(exc, InvalidRequest) and exc.code == "reference_connection_failed":
+            raise
         raise InvalidRequest("Không đọc được ảnh tham chiếu. Kiểm tra tệp hoặc đường dẫn.",
                              code="invalid_reference") from exc
     return await _generate(body, loaded, request, svc)
@@ -229,18 +226,25 @@ async def generate_images(body: ImageGenerationRequest, request: Request,
 
 def _parse_edit_form(form: FormData) -> tuple[list[UploadFile], dict[str, str]]:
     """Split an edit multipart form into image files and string fields."""
+    if any(len(form.getlist(key)) > 1 for key in ("model", "n", "size", "aspect_ratio", "prompt", "async")):
+        raise InvalidRequest("Repeated multipart control field.", code="invalid_request")
     if form.get("mask") is not None:
         message = "mask is not supported; muse.ai cannot inpaint a region"
         raise InvalidRequest(message)
-    files = [f for key in ("image", "image[]") for f in cast(list[Any], form.getlist(key))
-             if isinstance(f, UploadFile)]
+    allowed = {"image", "image[]"}
+    v2 = form.get("model") == IMAGE_V2
+    if v2:
+        allowed.update({"reference_images", "reference_images[]"})
+    files = [f for key, f in form.multi_items() if key in allowed and isinstance(f, UploadFile)]
+    if any(isinstance(value, UploadFile) and key not in allowed for key, value in form.multi_items()):
+        raise InvalidRequest("Unknown multipart file field.", code="invalid_reference")
     if not files:
         message = "Cần đính kèm ít nhất một ảnh để chỉnh sửa."
         raise InvalidRequest(message, code="missing_reference")
     fields = {
         k: v
         for k, v in form.items()
-        if isinstance(v, str) and k not in ("image", "image[]")
+        if isinstance(v, str) and k not in allowed and not (v2 and k in {"role", "name"})
     }
     return files, fields
 
@@ -256,14 +260,40 @@ async def _reference_images(files: list[UploadFile]) -> list[InputImage]:
     return refs
 
 
-@router.post("/v1/images/edits")
+@router.post("/v1/images/edits", openapi_extra={"parameters": V2_PARAMETERS, "requestBody": {
+    "required": True, "content": {"multipart/form-data": {"schema": {
+        "type": "object", "required": ["prompt"],
+        "properties": {
+            "model": {"type": "string", "description": "muse-image or muse-image-2.0"},
+            "prompt": {"type": "string", "minLength": 1},
+            "async": {"type": "boolean", "default": False}, "size": {"type": "string"},
+            "aspect_ratio": {"type": "string", "description": "V2 alias for size; both must match."},
+            "n": {"type": "integer", "minimum": 1, "maximum": 4, "default": 1,
+                  "description": "V2 accepts n=1 only."},
+            "response_format": {"type": "string", "enum": ["url", "b64_json"]},
+            "image": {"type": "array", "items": {"type": "string", "format": "binary"},
+                      "description": "Repeat image/image[] in upload order (1–4 legacy, 1–10 V2)."},
+            "image[]": {"type": "array", "items": {"type": "string", "format": "binary"}},
+            "reference_images[]": {"type": "array", "items": {"type": "string", "format": "binary"},
+                                   "description": "Alternative file field for V2 only."},
+            "role": {"type": "array", "items": {"type": "string"},
+                     "description": "V2: omit or repeat exactly once per file in upload order."},
+            "name": {"type": "array", "items": {"type": "string"},
+                     "description": "V2: omit or repeat exactly once per file, names unique case-insensitively."},
+        },
+    }}},
+}})
 async def edit_images(request: Request, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
     """OpenAI-style multipart edit: ``image`` / ``image[]`` files plus a prompt.
 
     muse.ai has no inpainting, so the images act as references for a new image
     and ``mask`` is rejected rather than silently ignored.
     """
-    form = await request.form()
+    async with request.form(max_files=20) as form:
+        return await _edit_form(form, request, svc)
+
+
+async def _edit_form(form: FormData, request: Request, svc: Services) -> dict[str, Any]:
     files, fields = _parse_edit_form(form)
     try:
         body = ImageGenerationRequest(**cast(Any, fields))
@@ -271,6 +301,9 @@ async def edit_images(request: Request, svc: Annotated[Services, Depends(get_ser
         if exc.errors()[0]["loc"] == ("prompt",):
             raise InvalidRequest("Cần nhập mô tả chỉnh sửa ảnh.", code="incomplete_prompt") from exc
         raise InvalidRequest(exc.errors()[0].get("msg", "invalid request")) from exc
+    if resolve_model(body.model, "image").id == IMAGE_V2:
+        return await submit_v2(body, request, svc, await edit_sources(form, files))
+    check_legacy(body)
     if len(files) > MAX_REFERENCE_IMAGES:
         raise InvalidRequest(f"Chỉ hỗ trợ tối đa {MAX_REFERENCE_IMAGES} ảnh tham chiếu.")
     refs = await _reference_images(files)
@@ -280,10 +313,11 @@ async def edit_images(request: Request, svc: Annotated[Services, Depends(get_ser
 @router.get("/v1/images/generations/{task_id}")
 async def get_image_task(task_id: str, request: Request,
                          svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    task = svc.tasks.get(task_id)
+    task = svc.tasks.get_for_api(task_id)
+    message = f"image task '{task_id}' not found"
     if task is None or task.kind != "image":
-        message = f"image task '{task_id}' not found"
         raise NotFound(message)
+    check_task_scope(task, request, message)
     request.state.model = task.request.get("model")
     return _task_view(task)
 
@@ -293,8 +327,9 @@ async def lookup_image_submission(
     request: Request, svc: Annotated[Services, Depends(get_services)]
 ) -> dict[str, Any]:
     """Read only. A missing scoped key is not proof the provider never accepted it."""
-    task = svc.tasks.find_by_key("image", submission_key(request))
+    task = svc.tasks.find_persisted_by_key("image", submission_key(request))
     if task is None or task.kind != "image":
         raise NotFound("submission not found")
+    check_task_scope(task, request, "submission not found")
     request.state.model = task.request.get("model")
     return _task_view(task)

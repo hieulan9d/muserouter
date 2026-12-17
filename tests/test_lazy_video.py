@@ -115,7 +115,7 @@ async def test_download_still_closes_dialog_on_fetch_error(tmp_path: Path) -> No
     assert session.dialog_closed is True
 
 
-async def test_dismiss_modals_and_pending_attachment_timeout_guard(tmp_path: Path, monkeypatch) -> None:
+async def test_manual_profile_and_pending_attachment_timeout_guard(tmp_path: Path, monkeypatch) -> None:
     from muse2api.drivers.browser import driver as drv_mod
 
     drv = BrowserDriver(Settings(_env_file=None, data_dir=tmp_path))  # type: ignore[call-arg]
@@ -125,14 +125,18 @@ async def test_dismiss_modals_and_pending_attachment_timeout_guard(tmp_path: Pat
 
         async def evaluate(self, expression: str, *, await_promise: bool = False, timeout: float = 30.0) -> Any:
             _ = await_promise, timeout
-            if expression == dom.DISMISS_FULL_NAME_MODAL:
-                return True
+            if expression == dom.CHAT_STATE:
+                return {"profileRequired": True}
             if expression == dom.DIAGNOSE_ATTACHMENTS:
                 return '<div data-testid="hatch-chat-attachment-presentation-video"></div>'
             return None
 
     tab = _Tab("a0", "ctx", "t0", _ModalSession())  # type: ignore[arg-type]
-    assert await drv._dismiss_modals(tab) is True
+    with pytest.raises(UpstreamError) as caught:
+        await drv._wait_media(tab, {}, "video", 2, on_progress=None, cancel=None)
+    assert caught.value.code == "media_submission_unknown" and not caught.value.retryable
+    assert tab.stale
+    assert ".click(" not in dom.PROFILE_REQUIRED and "dispatchEvent" not in dom.PROFILE_REQUIRED
 
     now = [1000.0]
     monkeypatch.setattr(drv_mod.time, "monotonic", lambda: now[0])

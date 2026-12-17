@@ -1,13 +1,22 @@
 from __future__ import annotations
 
 import hmac
+import hashlib
 
-from fastapi import Request
+from fastapi import Request, Security
+from fastapi.security import APIKeyHeader, HTTPBearer, HTTPAuthorizationCredentials
 
 from ..errors import Unauthorized
 from ..services.container import Services
 
 _INVALID_OR_MISSING_API_KEY = "invalid or missing API key"
+_CUSTOMER_BEARER = HTTPBearer(
+    auto_error=False, scheme_name="RouterBearer", description="Customer Router API key, not Muse cookies or an admin key."
+)
+_CUSTOMER_LEGACY_HEADER = APIKeyHeader(
+    name="X-API-Key", auto_error=False, scheme_name="RouterLegacyApiKey",
+    description="Legacy alternative to Authorization: Bearer. New clients should use Bearer.",
+)
 
 
 def get_services(request: Request) -> Services:
@@ -18,6 +27,12 @@ def submission_key(request: Request) -> str | None:
     """Scope retry tokens to the authenticated client. TaskManager hashes the value."""
     token = request.headers.get("idempotency-key", "").strip()
     return f"{request.state.key_id}:{token}" if token else None
+
+
+def credential_scope(request: Request) -> str:
+    """Same authenticated owner for files, jobs and results; static ids survive key rotation."""
+    return hmac.new(_bearer(request).encode(), f"media-v2:{request.state.key_id}".encode(),
+                    hashlib.sha256).hexdigest()
 
 
 def _bearer(request: Request) -> str:
@@ -42,8 +57,14 @@ def _identify(request: Request, key_id: str, key_name: str) -> None:
     request.state.key_name = key_name
 
 
-def require_api_key(request: Request) -> None:
+def require_api_key(
+    request: Request,
+    _documented_bearer: HTTPAuthorizationCredentials | None = Security(_CUSTOMER_BEARER),
+    _documented_legacy_key: str | None = Security(_CUSTOMER_LEGACY_HEADER),
+) -> None:
     """Accept the admin key, the legacy single ``api_key``, or any active stored key."""
+    # Keep the existing precedence and errors; optional security dependencies
+    # make both accepted header transports explicit in live OpenAPI.
     svc = get_services(request)
     s = svc.settings
     provided = _bearer(request)

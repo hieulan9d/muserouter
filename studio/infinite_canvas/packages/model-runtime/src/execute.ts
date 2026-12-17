@@ -1,4 +1,5 @@
 import axios from "axios";
+import { isMuseV2, museV2Seconds } from "@infinite-canvas/shared/muse-v2";
 import { ModelExecutionError, modelErrorMessages, type ModelErrorCode } from "@infinite-canvas/shared/model-http";
 import type { CallScript, ModelCapability } from "@infinite-canvas/shared/models";
 import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
@@ -74,13 +75,19 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
     const { action, signal } = run;
     const capability = (action === "video-query" ? "video" : action) as ModelCapability;
     const modelName = String(run.config.model || "").trim().toLowerCase();
-    if (action === "image" && modelName !== "muse-image") {
+    const v2 = isMuseV2(modelName);
+    if (v2 && (run.config.model !== modelName || modelName !== "muse-" + capability + "-2.0" || run.call.scriptId !== "muse-" + capability ||
+        !builtinCallScripts.some(script => script.id === run.call.scriptId && script.source === run.call.script))) {
+        throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+    }
+    if (action === "video" && v2) museV2Seconds(run.options ?? {});
+    if (action === "image" && !v2 && modelName !== "muse-image") {
         throw new ModelExecutionError("MODEL_FAILED", "Muse Studio chỉ cho phép tạo ảnh bằng model muse-image.");
     }
-    if ((action === "video" || action === "video-query") && modelName !== "muse-video") {
+    if ((action === "video" || action === "video-query") && !v2 && modelName !== "muse-video") {
         throw new ModelExecutionError("MODEL_FAILED", "Muse Studio chỉ cho phép tạo video bằng model muse-video.");
     }
-    if (action === "video" && run.options?.seconds !== undefined) {
+    if (action === "video" && !v2 && run.options?.seconds !== undefined) {
         const sec = Number(run.options.seconds);
         if (!Number.isFinite(sec) || sec < 1 || sec > 10) {
             throw new ModelExecutionError("MODEL_FAILED", "Muse AI chỉ hỗ trợ video tối đa 10 giây (1..10s).");
@@ -105,7 +112,7 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
             options: run.options,
             signal,
             onDelta,
-            onUpstream: run.onUpstream,
+            onUpstream: v2 ? undefined : run.onUpstream, // no signed media URLs, raw data or keys in plugin traces
             taskId: action === "video-query" ? run.taskId : undefined,
         }, host);
     } catch (error) {

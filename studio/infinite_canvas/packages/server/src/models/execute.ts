@@ -1,3 +1,5 @@
+import { readMuseV2Artifact } from "@infinite-canvas/model-runtime/muse-v2";
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
@@ -10,7 +12,7 @@ import type { WorkspaceConfig } from "@infinite-canvas/shared/workspace-config";
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { findChannelGroup } from "./channels.js";
-import {mediaIntentKey,lookupNativeMuseMedia,submitNativeMuseImage,submitNativeMuseVideo,type NativeMediaIntent} from "./native-muse-image.js";
+import {mediaIntentKey,lookupNativeMuseMedia,submitNativeMuseV2,submitNativeMuseImage,submitNativeMuseVideo,type NativeMediaIntent} from "./native-muse-image.js";
 
 export type RemoteVideo = { upstreamId: string; channelFingerprint: string; call: LocalModelRequest["call"] };
 type TaskOptions = { taskId?: string; remote?: RemoteVideo; nativeIntent?:NativeMediaIntent;
@@ -34,7 +36,7 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
     const { channel, group } = await findChannelGroup(storage, freshCall.groupId);
     if (freshRemote && freshRemote.channelFingerprint !== await modelConnectionFingerprint(taskId!, channel, group)) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
     if (nativeIntent && (!taskId || nativeIntent.routerKey!==mediaIntentKey(taskId,nativeIntent.kind) ||
-        (nativeIntent.kind??"image")!==request.action || nativeIntent.channelFingerprint!==await modelConnectionFingerprint(taskId,channel,group))) {
+        nativeIntent.call.model !== freshCall.model || (nativeIntent.kind??"image")!==request.action || nativeIntent.channelFingerprint!==await modelConnectionFingerprint(taskId,channel,group))) {
         throw new ModelExecutionError(request.action==="video"?"MODEL_VIDEO_CONNECTION_CHANGED":"MODEL_IMAGE_CONNECTION_CHANGED");
     }
     const model = group.models.find((item) => item.name === freshCall.model);
@@ -97,8 +99,11 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
         });
     };
     const scripts = savedScripts?.value?.state ?? { scripts: [], removedBuiltinIds: [], pluginScripts: [] };
+    const v2 = isMuseV2(freshCall.model);
+    if (v2 && (!taskId || !persistNativeIntent || freshCall.model !== "muse-" + request.action + "-2.0" ||
+        freshCall.scriptId !== "muse-" + request.action)) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
     if ((request.action==="image" || request.action==="video") && taskId && persistNativeIntent &&
-        freshCall.scriptId==="muse-"+request.action && freshCall.model.trim().toLowerCase()==="muse-"+request.action) {
+        freshCall.scriptId==="muse-"+request.action && (v2 || freshCall.model.trim().toLowerCase()==="muse-"+request.action)) {
         const conn={baseUrl:config.baseUrl,apiKey:config.apiKey};
         if (nativeIntent) {
             const result=await lookupNativeMuseMedia(conn,nativeIntent,signal);
@@ -107,7 +112,11 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
                 await observeRecovery?.(result.recovery);
                 return {pending:true};
             }
-            const assets=await saveMedia(result.urls,request.action==="image"?"images":"media",request.action,true);
+            const proof = result.recovery.media?.output;
+            if (v2 && !proof) throw new ModelExecutionError("MODEL_RESULT_MISSING");
+            const sources = proof ? [await readMuseV2Artifact(result.urls[0], proof, signal, fetch,
+                result.authenticateResult ? conn.apiKey : undefined)] : result.urls;
+            const assets=await saveMedia(sources,request.action==="image"?"images":"media",request.action,true);
             await observeRecovery?.(result.recovery);
             return request.action==="image"?assets:assets[0];
         }
@@ -117,7 +126,11 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
             routerKey:mediaIntentKey(taskId,request.action)};
         const submission={connection:conn,intent,signal,prompt:request.prompt,options:request.options,
             images:request.images?.map(sourceUrl)??[],persist:persistNativeIntent,trace:onUpstream};
-        if (request.action==="image") await submitNativeMuseImage({...submission,toBlob});
+        if (v2) await submitNativeMuseV2({
+            ...submission, host, videos: request.videos?.map(sourceUrl), audios: request.audios?.map(sourceUrl),
+        });
+        else if (request.videos?.length || request.audios?.length) throw new ModelExecutionError("SCRIPT_VIDEO_REFERENCES_UNSUPPORTED");
+        else if (request.action==="image") await submitNativeMuseImage({...submission,toBlob});
         else await submitNativeMuseVideo({...submission,toDataUrl});
         return {submittedNativeMedia:true};
     }

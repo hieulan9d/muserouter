@@ -62,11 +62,12 @@ class Settings(BaseSettings):
     browser_profile_dir: Path | None = None
     page_ready_timeout: float = 45.0
     warm_threads: int = Field(
-        default=2,
+        default=0,
         description="Pre-started muse.ai threads kept per account. A new thread takes muse.ai "
         "20-40s to answer its first message, a started one about 5s, so a chat that opens a new "
         "thread goes into a warm one instead. Each costs one extra short message of quota. "
-        "Needs MUSE2API_ACCOUNT_MAX_CONCURRENCY of at least 2; 0 disables.",
+        "Opt in explicitly; requires MUSE2API_ACCOUNT_MAX_CONCURRENCY of at least 2. "
+        "Leave at 0 for no-submit readiness checks.",
     )
     warm_prompt: str = Field(default="Hi", description="Message that starts a warm thread.")
     tab_idle_timeout: float = Field(

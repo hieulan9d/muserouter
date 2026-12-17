@@ -22,6 +22,7 @@
 
 - [Overview](#overview)
 - [Status](#status)
+- [Muse media V2](#muse-media-v2)
 - [Architecture](#architecture)
 - [Project layout](#project-layout)
 - [Quick start](#quick-start)
@@ -70,6 +71,12 @@ The project focuses on **clean engineering and easy collaboration**:
 | Cookie import browser extension | ✅ Implemented | MV3 popup in `src/muse2api/web/extension/`, downloadable from the dashboard |
 | Storage backends (SQLite / Redis) | 🚧 Reserved | Accounts still use a JSON store; the request log is SQLite |
 | Prometheus metrics | 🚧 Reserved | Basic aggregates exist at `/admin/stats` |
+
+## Muse media V2
+
+The gateway distinguishes a requested model from the model verified for a particular browser account. `muse-image-2.0` and `muse-video-2.0` are explicit requests, never aliases for the legacy models. A catalogue entry, an Auto label, or a limit documented for Meta's separate Model API does not authorize a request through the Muse web channel. Check `/v1/models` and the Dashboard; the adapter rejects combinations that it cannot verify rather than downgrading them.
+
+See the [local acceptance notes](docs/muse-v2-acceptance.md) for offline tests, the evidence required for web activation, and the guarded Studio build procedure.
 
 ## Architecture
 
@@ -204,7 +211,7 @@ print(resp.choices[0].message.content)
 
 **Multi-turn conversations**
 
-Chat is stateless by default: each request opens a new muse.ai thread and sends the full `messages` history, so clients never share a thread. Pass a stable `user` to keep one conversation on one thread; follow-ups then send only the new user turn, which is faster. The key is scoped by API key, so two keys sending the same `user` stay apart. Each account serves `MUSE2API_ACCOUNT_MAX_CONCURRENCY` conversations at once (default 4), one tab each, and keeps `MUSE2API_WARM_THREADS` started threads (default 2) so a new conversation answers in about 5s instead of 20-40s. Each muse.ai account runs on one cloud VM, and conversations on the same account slow each other down: measured on one account, one request at a time took about 5s, three at once about 20s each, and ten at once 33-95s with a timeout. More tabs per account do not help; for about 10 people use 3 or more accounts, which the pool spreads requests across.
+Chat is stateless by default: each request opens a new muse.ai thread and sends the full `messages` history, so clients never share a thread. Pass a stable `user` to keep one conversation on one thread; follow-ups then send only the new user turn, which is faster. The key is scoped by API key, so two keys sending the same `user` stay apart. Each account serves `MUSE2API_ACCOUNT_MAX_CONCURRENCY` conversations at once (default 4), one tab each, and can optionally keep `MUSE2API_WARM_THREADS` started threads (default 0, disabled) so a new conversation answers in about 5s instead of 20-40s. Each muse.ai account runs on one cloud VM, and conversations on the same account slow each other down: measured on one account, one request at a time took about 5s, three at once about 20s each, and ten at once 33-95s with a timeout. More tabs per account do not help; for about 10 people use 3 or more accounts, which the pool spreads requests across.
 
 **Text to image**
 
@@ -366,7 +373,7 @@ All settings come from environment variables (prefix `MUSE2API_`) or a `.env` fi
 | `MUSE2API_POOL_STRATEGY` | `lru` | Account scheduling: `lru` / `round_robin` / `affinity` |
 | `MUSE2API_MAX_FAILOVER` | `2` | Maximum number of retries on another account |
 | `MUSE2API_ACCOUNT_MAX_CONCURRENCY` | `4` | Parallel requests per account (browser driver: one tab each, about 300 MB of memory per tab) |
-| `MUSE2API_WARM_THREADS` | `2` | Pre-started threads kept per account. A new muse.ai thread takes 20-40s to answer its first message, a started one about 5s, so chats that need a new thread go into a warm one. Each costs one extra short message of quota; needs a concurrency of at least 2 |
+| `MUSE2API_WARM_THREADS` | `0` | Opt-in only; set to 0 for no-submit health checks. Existing environment settings override this default. Pre-started threads kept per account. A new muse.ai thread takes 20-40s to answer its first message, a started one about 5s, so chats that need a new thread go into a warm one. Each costs one extra short message of quota; needs a concurrency of at least 2 |
 | `MUSE2API_CHROMIUM_PATH` | auto-detected | Path to the browser executable |
 | `MUSE2API_KEEPALIVE_ENABLED` | `true` | Periodically renew sessions and wake each account's VM in the background |
 | `MUSE2API_KEEPALIVE_INTERVAL` | `600` | Seconds between keepalive rounds |

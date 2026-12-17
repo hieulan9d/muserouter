@@ -11,6 +11,7 @@ import uuid
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -79,8 +80,17 @@ def http_json(method: str, url: str, api_key: str, body=None, timeout: int = 300
         headers["Content-Type"] = "application/json"
         data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8")
+    v2 = os.environ.get("SWARM_IMAGE_MODEL")=="muse-image-2.0" or os.environ.get("SWARM_VIDEO_MODEL")=="muse-video-2.0"
+    open_router = urllib.request.build_opener(_LocalOnly).open if v2 else urllib.request.urlopen
+    with open_router(req, timeout=timeout) as resp:
+        if v2:
+            limit=8*1024*1024
+            blob=resp.read(limit+1)
+            if len(blob)>limit:
+                raise RuntimeError("Router V2 reply exceeded limit")
+            raw=blob.decode("utf-8")
+        else:
+            raw=resp.read().decode("utf-8")
     payload = json.loads(raw) if raw else {}
     if isinstance(payload, dict) and "code" in payload and payload["code"] not in (0, "0", None):
         raise RuntimeError(str(payload.get("msg") or payload.get("message") or payload))
@@ -189,13 +199,160 @@ def download_binary(url: str, origin_root: str, api_key: str, out_path: str, tim
     return os.path.getsize(out_path)
 
 
-MAX_IMAGE_REFERENCES = 4  # MuseRouter api/routes/images.py
+MAX_IMAGE_REFERENCES = 4  # Legacy. V2 ceilings do not grant permission to submit.
+IMAGE_V2, VIDEO_V2 = "muse-image-2.0", "muse-video-2.0"
+
+
+def media_model(kind):
+    legacy = "muse-" + kind
+    chosen = os.environ.get("SWARM_" + kind.upper() + "_MODEL", legacy)
+    if chosen not in (legacy, legacy + "-2.0"):
+        raise ValueError("Unsupported Muse media model; no fallback")
+    return chosen
+
+
+def video_seconds(raw):
+    if media_model("video") == VIDEO_V2:
+        if type(raw) is not int or not 4 <= raw <= 30:
+            raise ValueError("Muse Video 2 requires an integer duration of 4 to 30 seconds")
+        return raw
+    return max(1, min(10, round(float(raw))))
+
+
+def _preflight_v2(base, key, body, manifest):
+    result = http_json("POST", base + "/media/preflight", key, body, timeout=90)
+    if (result.get("object") != "media.preflight" or result.get("model") != body["model"]
+            or result.get("verification") != "verified" or result.get("available") is not True
+            or result.get("size") != body["size"]
+            or (body["model"] == VIDEO_V2 and result.get("duration") != body["duration"])):
+        reason = result.get("reason", "unverified")
+        if not isinstance(reason, str) or not re.fullmatch("[a-z0-9_]{1,80}", reason):
+            reason = "unverified"
+        raise RuntimeError("Router V2 preflight not eligible (" + reason + "); no generation sent")
+    rows = result.get("references")
+    if not isinstance(rows,list) or len(rows) != len(manifest):
+        raise RuntimeError("Incomplete preflight references; no generation sent")
+    for i, (row, ref) in enumerate(zip(rows, manifest)):
+        if (not isinstance(row,dict) or row.get("order") != i or row.get("verification") != "verified"
+                or row.get("kind") != ref.get("kind","image") or row.get("role") != ref["role"]
+                or row.get("sha256") != ref["sha256"]):
+            raise RuntimeError("Preflight reference differs from expected bytes; no generation sent")
+
+
+def _upload_v2_reference(base, key, ref):
+    # ref is from a verified project snapshot, never the model's paths.
+    raw = Path(ref["path"]).read_bytes()
+    kind = ref["kind"]
+    if hashlib.sha256(raw).hexdigest() != ref["sha256"]:
+        raise ValueError("V52 reference bytes changed")
+    boundary = "v52" + uuid.uuid4().hex
+    ext,mime = ("wav","audio/wav") if kind=="audio" else ("mp4","video/mp4")
+    data = (f'--{boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\n{kind}\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="reference.{ext}"\r\n'
+            f'Content-Type: {mime}\r\n\r\n').encode()+raw+f'\r\n--{boundary}--\r\n'.encode()
+    req = urllib.request.Request(base+"/files", data=data, headers={"Authorization":"Bearer "+key,
+        "Content-Type":"multipart/form-data; boundary="+boundary})
+    with urllib.request.build_opener(_LocalOnly).open(req, timeout=90) as response:
+        result = json.loads(response.read(65536))
+    ident = result.get("id")
+    if (not isinstance(ident,str) or not re.fullmatch("file_[a-f0-9]{32}", ident)
+            or result.get("kind") != kind or result.get("sha256") != ref["sha256"]
+            or result.get("size") != len(raw)):
+        raise RuntimeError("Router reusable file metadata mismatch; no generation sent")
+    return ident
+
+
+def _role(ref):
+    name = str(ref.get("id", ""))
+    if name.startswith(("location:", "master:")):
+        return "environment"
+    if name.startswith("prop:"):
+        return "prop"
+    return "character" if name and ":" not in name else "reference"
+
+
+def _v2_attachments(images, references):
+    if len(images) != len(references) or len(images) > 10:
+        raise ValueError("Invalid V2 image manifest")
+    return [dict(source=src, role=_role(ref), order=i) for i, (src,ref) in enumerate(zip(images,references))]
+
+
+def _v2_proof(task, task_id, model, references, seconds=None):
+    """Copy only validated public receipts; never persist URLs, chats or file bodies."""
+    rows = task.get("reference_receipts")
+    info = task.get("output_check")
+    if (not task_id or task.get("id") != task_id or task.get("status") != "succeeded"
+            or task.get("requested_model") != model or task.get("actual_model") != model
+            or task.get("verification") != "verified" or not isinstance(rows,list)
+            or len(rows) != len(references) or not isinstance(info,dict)
+            or not re.fullmatch(r"[a-f0-9]{64}", str(info.get("sha256", "")))):
+        raise RuntimeError("Missing V2 model or artifact evidence; review required")
+    ids, proof = set(), []
+    for i, (row, expected) in enumerate(zip(rows, references)):
+        rid = row.get("id") if isinstance(row,dict) else None
+        if (not isinstance(rid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", rid) or rid in ids
+                or row.get("kind") != expected.get("kind","image") or row.get("role") != expected["role"]
+                or type(row.get("order")) is not int or row["order"] != i
+                or row.get("sha256") != expected["sha256"]):
+            raise RuntimeError("Invalid V2 attachment receipts; review required")
+        ids.add(rid)
+        proof.append({key:row[key] for key in ("id","kind","role","order","sha256")})
+    if seconds is not None and (info.get("requested_duration") != seconds
+            or type(info.get("duration")) not in (int,float) or not abs(info["duration"] - seconds) <= .25):
+        raise RuntimeError("V2 duration mismatch; review required")
+    return dict(model=model, verification="verified", taskId=task_id, receipts=proof, sha256=info["sha256"])
+
+
+class _LocalOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise RuntimeError("Unexpected Router artifact redirect")
+
+
+def _download_v2(base, api_key, task, proof, destination):
+    # Address the configured Router, never the provider URL in a response.
+    asset = task["output_check"].get("artifact_id")
+    if not isinstance(asset,str) or not re.fullmatch(r"(?:img|vid)_[A-Za-z0-9_-]+\.[a-z0-9]+", asset):
+        raise RuntimeError("Invalid V2 Router artifact")
+    tid = proof.get("taskId")
+    if not isinstance(tid,str) or not re.fullmatch("[A-Za-z0-9_-]{1,160}", tid):
+        raise RuntimeError("Unverified V2 task identifier")
+    result = task.get("result") or {}
+    rows = result.get("data") or []
+    declared = result.get("url") if proof["model"] == VIDEO_V2 else (rows[0].get("url") if rows else None)
+    private = "/jobs/" + tid + "/result"
+    # Support recovery of tasks persisted by the first V2 candidate, but only
+    # their exact artifact on the configured origin. No URL from any other origin.
+    old = "/media/" + asset
+    if declared in ("/v1" + private, base + private):
+        req = urllib.request.Request(base + private, headers={"Authorization":"Bearer " + api_key})
+    elif declared in ("/v1" + old, base + old):
+        req = urllib.request.Request(base + old)
+    else:
+        raise RuntimeError("Unknown Router artifact route; review required")
+    maximum = (50 if proof["model"] == VIDEO_V2 else 20) * 1024 * 1024
+    h = hashlib.sha256()
+    with urllib.request.build_opener(_LocalOnly).open(req, timeout=300) as stream, open(destination,"wb") as out:
+        for chunk in iter(lambda: stream.read(1024*1024), b""):
+            if out.tell()+len(chunk) > maximum:
+                raise RuntimeError("V2 artifact too large; review required")
+            h.update(chunk)
+            out.write(chunk)
+    if h.hexdigest() != proof["sha256"]:
+        raise RuntimeError("V2 artifact hash mismatch; review required")
+
+
+def video_signature(prompt, duration, source, extra=()):
+    if media_model("video") != VIDEO_V2:
+        return hashlib.sha256(json.dumps([prompt,duration]).encode() + source).hexdigest()
+    return hashlib.sha256(json.dumps([VIDEO_V2,prompt,duration,list(extra)], sort_keys=True).encode()+source).hexdigest()
+
 
 
 def _attachment_payload(ref_paths, reference_info):
     """Read once so the audit describes the exact JPEG bytes in this request."""
-    if len(ref_paths) > MAX_IMAGE_REFERENCES:
-        raise ValueError("MuseRouter: toi da 4 anh tham chieu, khong tu bo anh")
+    maximum = 10 if media_model("image") == IMAGE_V2 else MAX_IMAGE_REFERENCES
+    if len(ref_paths) > maximum:
+        raise ValueError(f"MuseRouter: toi da {maximum} anh tham chieu, khong tu bo anh")
     if reference_info is not None and len(reference_info) != len(ref_paths):
         raise ValueError("Reference manifest mismatch")
     images, records = [], []
@@ -315,6 +472,11 @@ def muse_gen_keyframe(sid: str, prompt: str, ref_paths: list[str], out_jpg: str,
         "image": images,
     }
     body["async"] = True
+    is_v2 = media_model("image") == IMAGE_V2
+    if is_v2:
+        body["model"] = IMAGE_V2
+        body["reference_images"] = _v2_attachments(body.pop("image"), references)
+        references = [dict(ref,role=entry["role"]) for ref,entry in zip(references,body["reference_images"])]
     signature = hashlib.sha256(json.dumps([api_base, body], sort_keys=True).encode()).hexdigest()
     # Router scopes idempotency to the caller. Salt each credential check with
     # the per-request UUID; never store the key used for Authorization.
@@ -323,6 +485,8 @@ def muse_gen_keyframe(sid: str, prompt: str, ref_paths: list[str], out_jpg: str,
         raise RuntimeError(f"{sid}: cần đối soát lần tạo ảnh trước khi gửi lại")
     scope = hmac.new(api_key.encode(), request_key.encode(), hashlib.sha256).hexdigest()
     if state is None:
+        if is_v2:
+            _preflight_v2(api_base, api_key, body, references)
         state = dict(status="submitting", scene=sid, key=request_key, signature=signature, credentialScope=scope,
                      endpointHash=hashlib.sha256(api_base.encode()).hexdigest(), references=references)
         checkpoint(intent, state)
@@ -368,16 +532,18 @@ def muse_gen_keyframe(sid: str, prompt: str, ref_paths: list[str], out_jpg: str,
         ):
             os.replace(intent, intent + ".rejected-" + str(time.time_ns()))
             reason = str(error.get("message") or "Không nhận được ảnh")[:320]
-            raise RuntimeError(f"{sid}: {reason} Đã gửi {len(body['image'])} ảnh mẫu.") from None
+            raise RuntimeError(f"{sid}: {reason} Đã gửi {len(images)} ảnh mẫu.") from None
         if isinstance(error, dict) and error.get("code") == "upstream_refused":
             os.replace(intent, intent + ".refused-" + str(time.time_ns()))
             raise RuntimeError(
                 f"{sid}: dịch vụ ảnh không tạo được ảnh (HTTP {exc.code}). "
-                f"Đã gửi {len(body['image'])} ảnh mẫu. Kiểm tra mô tả và ảnh tham chiếu trước khi chạy lại bước này."
+                f"Đã gửi {len(images)} ảnh mẫu. Kiểm tra mô tả và ảnh tham chiếu trước khi chạy lại bước này."
             ) from None
         raise RuntimeError(
             f"{sid}: HTTP {exc.code} khi tạo ảnh. Chưa xác định kết quả, cần đối soát trước khi gửi lại."
         ) from None
+    if is_v2 and not tid:
+        raise RuntimeError(f"{sid}: missing V2 image task id; reconcile first")
     if tid:
         deadline = time.monotonic() + 1800
         while time.monotonic() < deadline:
@@ -405,7 +571,12 @@ def muse_gen_keyframe(sid: str, prompt: str, ref_paths: list[str], out_jpg: str,
             raise RuntimeError(f"{sid}: còn chờ ảnh {tid}. Chạy lại để tiếp tục tải.")
     items = res.get("data") if isinstance(res.get("data"),list) else [res]
     item = items[0] if items else {}
-    if item.get("b64_json"):
+    if is_v2:
+        proof = _v2_proof(task,tid,IMAGE_V2,references)
+        source = out_jpg+".download"
+        _download_v2(api_base,api_key,task,proof,source)
+        state["v2Proof"] = proof
+    elif item.get("b64_json"):
         source=io.BytesIO(base64.b64decode(item["b64_json"]))
     elif item.get("url"):
         source=out_jpg+".download"
@@ -482,19 +653,38 @@ def clip_info(file):
     return None
 
 
-def muse_gen_video(sid, prompt, kf_jpg, duration_s, out_mp4, retries=4, *, approved_sha256=None, repair_note=None):
+def muse_gen_video(sid, prompt, kf_jpg, duration_s, out_mp4, retries=4, *, approved_sha256=None,
+                   repair_note=None, extra_images=(), media_refs=(), storyboard=True):
     file = Path(out_mp4)
     state_file = out_mp4 + ".scene.json"
     state = json.loads(Path(state_file).read_text(encoding="utf8")) if os.path.exists(state_file) else {}
-    duration = max(1, min(10, round(duration_s)))
+    duration = video_seconds(duration_s)
+    is_v2 = media_model("video") == VIDEO_V2
+    if (extra_images or media_refs or not storyboard) and not is_v2:
+        raise ValueError("Additional video references require Muse Video 2")
     source = Path(kf_jpg).read_bytes()
     frame_sha = hashlib.sha256(source).hexdigest()
     if approved_sha256 and frame_sha != approved_sha256:
         raise RuntimeError(f"{sid}: keyframe changed since Gate 1")
-    signature = hashlib.sha256(json.dumps([prompt,duration]).encode() + source).hexdigest()
+    pins = [{"role":ref["role"], "sha256":ref["sha256"]} for ref in extra_images]
+    media_pins = [{k:ref[k] for k in ("kind","role","name","sha256")} for ref in media_refs]
+    signature = video_signature(prompt,duration,source,pins+media_pins+
+                                ([{"storyboard":False}] if not storyboard else []))
+    expected = []
+    if is_v2:
+        frame_url = to_durl(io.BytesIO(source))
+        first = dict(role="first_frame",sha256=hashlib.sha256(base64.b64decode(frame_url.split(",")[1])).hexdigest())
+        expected = ([first] if storyboard else []) + pins + media_pins
+        if (len(pins)+int(storyboard)>10 or len({x["sha256"] for x in expected}) != len(expected)):
+            raise ValueError("Duplicate or excessive V2 references; no file dropped")
+        if (file.exists() or state) and (state.get("signature") != signature or state.get("v2Inputs") != expected):
+            raise RuntimeError(f"{sid}: cannot verify saved V2 inputs")
+
     if approved_sha256 and (file.exists() or state) and state.get("signature") != signature:
         raise RuntimeError(f"{sid}: cannot verify existing clip source; review before retake")
     def mark(status, **data):
+        if is_v2:
+            state.update(v2Inputs=expected,requestedDuration=duration,requestedModel=VIDEO_V2)
         state.update(status=status, scene=sid, signature=signature, imageSha256=frame_sha, repairNote=repair_note, **data)
         checkpoint(state_file,state)
         print(json.dumps(dict(event=status,scene=sid,taskId=state.get("taskId")),ensure_ascii=False),flush=True)
@@ -505,6 +695,9 @@ def muse_gen_video(sid, prompt, kf_jpg, duration_s, out_mp4, retries=4, *, appro
     # Cached scoped clips must be the exact artifact that the receipt certified.
     if file.exists() and file.stat().st_size and (not state or state.get("status") == "artifact_ready"):
         info=clip_info(file)
+        if is_v2 and ((state.get("v2Proof") or {}).get("sha256") != state.get("sha256")
+                      or not info or not abs(info["duration"]-duration) <= .25):
+            raise RuntimeError(f"{sid}: cached V2 artifact not verified")
         if info and (not state or state.get("sha256")==hashlib.sha256(file.read_bytes()).hexdigest()):
             mark("artifact_ready",sha256=hashlib.sha256(file.read_bytes()).hexdigest(),bytes=file.stat().st_size,media=info)
             return info
@@ -529,8 +722,34 @@ def muse_gen_video(sid, prompt, kf_jpg, duration_s, out_mp4, retries=4, *, appro
     if not tid:
         if state:
             raise RuntimeError(f"{sid}: thiếu mã tác vụ, cần kiểm tra")
-        body=dict(model="muse-video",prompt=prompt,size="9:16",aspect_ratio="9:16",
-                  seconds=duration,duration=duration,image=to_durl(io.BytesIO(source)))
+        body=dict(model=media_model("video"),prompt=prompt,size="9:16",aspect_ratio="9:16",
+                  seconds=duration,duration=duration)
+        if is_v2:
+            refs = [dict(source=frame_url,role="first_frame",order=0)] if storyboard else []
+            for i, ref in enumerate(extra_images,len(refs)):
+                encoded = to_durl(ref["path"])
+                if hashlib.sha256(base64.b64decode(encoded.split(",")[1])).hexdigest() != ref["sha256"]:
+                    raise ValueError(f"{sid}: stale V2 attachment")
+                refs.append(dict(source=encoded,role=ref["role"],order=i))
+            # Validate local hashes first so an invalid profile does not upload
+            # any related samples. The uploaded ID belongs only to this API key.
+            for ref in media_refs:
+                limit = (20 if ref["kind"]=="audio" else 50) * 1024 * 1024
+                source_file = Path(ref["path"])
+                if (not source_file.is_file() or source_file.stat().st_size > limit
+                        or hashlib.sha256(source_file.read_bytes()).hexdigest() != ref["sha256"]):
+                    raise ValueError(f"{sid}: missing, changed or oversized V2 profile attachment")
+            body["reference_images"] = refs
+            for i, ref in enumerate(media_refs,len(refs)):
+                payload = dict(file_id=_upload_v2_reference(api_base,api_key,ref),role=ref["role"],name=ref["name"],order=i)
+                if ref["role"]=="previous_video":
+                    body["previous_video"] = payload
+                else:
+                    field = "reference_audios" if ref["kind"]=="audio" else "reference_videos"
+                    body.setdefault(field,[]).append(payload)
+            _preflight_v2(api_base, api_key, body, expected)
+        else:
+            body["image"] = to_durl(io.BytesIO(source))
         request_key = str(uuid.uuid4())
         mark("submitting", requestKey=request_key,
              endpointHash=hashlib.sha256(api_base.encode()).hexdigest(),
@@ -538,7 +757,7 @@ def muse_gen_video(sid, prompt, kf_jpg, duration_s, out_mp4, retries=4, *, appro
         # Keep the pre-POST checkpoint on transport errors for read-only reconciliation.
         created=http_json("POST",api_base+"/videos",api_key,body,timeout=120,request_key=state["requestKey"])
         tid=str(created.get("id") or created.get("task_id") or "").strip()
-        vurl=pick_video_url(created)
+        vurl="" if is_v2 else pick_video_url(created)
         if not tid and not vurl:
             raise RuntimeError("Router không trả mã tác vụ")
         mark("remote_submitted",taskId=tid)
@@ -562,6 +781,14 @@ def muse_gen_video(sid, prompt, kf_jpg, duration_s, out_mp4, retries=4, *, appro
                     if status in ("failed","cancelled","canceled","error"):
                         mark("remote_failed")
                         raise RuntimeError(f"{sid}: Router báo {status}")
+                    if is_v2:
+                        if status=="succeeded":
+                            proof = _v2_proof(result,tid,VIDEO_V2,expected,duration)
+                            state["v2Proof"] = proof
+                            vurl = "validated"
+                            break
+                        time.sleep(5)
+                        continue
                     vurl=pick_video_url(result)
                     if not vurl and status in ("completed","succeeded","done","success"):
                         vurl=api_base+"/videos/"+urllib.parse.quote(tid,safe="")+"/content"
@@ -571,8 +798,14 @@ def muse_gen_video(sid, prompt, kf_jpg, duration_s, out_mp4, retries=4, *, appro
                 if not vurl:
                     raise RuntimeError(f"{sid}: hết thời gian chờ, tiếp tục bằng mã đã lưu")
             temp=out_mp4+".partial"
-            download_binary(vurl,origin_root,api_key,temp,timeout=300)
+            if is_v2:
+                _download_v2(api_base,api_key,result,proof,temp)
+            else:
+                download_binary(vurl,origin_root,api_key,temp,timeout=300)
             info=clip_info(temp)
+            if is_v2 and (not info or not abs(info["duration"]-duration) <= .25):
+                mark("needs_review", media=info, reason="output_duration_or_decode_mismatch")
+                raise RuntimeError(f"{sid}: video V2 không khớp; giữ tệp để đối soát, không tự quay lại")
             if not info:
                 raise ValueError("Tệp tải xuống không phải video hợp lệ")
             if file.exists():

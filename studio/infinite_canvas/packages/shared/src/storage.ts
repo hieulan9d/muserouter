@@ -27,6 +27,8 @@ export interface StorageCollection {
  * 应用启动时选定的业务存储，缓存和设备偏好独立管理。
  */
 export interface StorageAdapter {
+    /** Browser-only, device-bound V2 intents. Never carried in portable project archives. */
+    museJournal?: import("./muse-v2.js").MuseWebJournal;
     readonly kind: StorageMode;
     readonly state: StorageCollection;
     /** 仅 Web 宿主保存原渠道凭据的摘要；普通项目文档与插件均不携带它。 */

@@ -1,3 +1,4 @@
+import { museV2WaitMs } from "@infinite-canvas/shared/muse-v2";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { ModelExecutionError, type LocalModelRequest, type ModelTaskTarget, type ModelTask,type ModelTaskRecovery,type ModelErrorCode } from "@infinite-canvas/shared/model-http";
@@ -24,6 +25,8 @@ export class ModelTasks {
     private workers = new Map<string, Worker>();
     private opening = new Map<string, Promise<ModelTask>>();
     private closing = false;
+    // All native entry points share this worker. Rebuild only unfinished V2 claims on restart.
+    private readonly v2InFlight = new Map<string, string>();
     private writeFailures = new Set<string>();
     private observers = new Map<string, Set<() => void>>();
     private recoveryTimers = new Map<string,ReturnType<typeof setTimeout>>();
@@ -44,6 +47,8 @@ export class ModelTasks {
                 }
             }
             const { status, code } = record.snapshot;
+            const digest = (record.nativeVideo ?? record.image)?.v2?.inputDigest;
+            if (digest && (status === "running" || status === "paused")) this.v2InFlight.set(digest, row.key);
             if (record.remote && !record.remote.channelFingerprint && (status === "running" || status === "paused")) {
                 if (status !== "paused" || code !== "MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED") await this.storage.save("task", row.key, { ...record, snapshot: { ...record.snapshot, status: "paused", code: "MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED", updatedAt: Date.now(), revision: randomUUID() } }, "models");
                 continue;
@@ -92,7 +97,7 @@ export class ModelTasks {
         const checks=record.recoveryChecks??0;
         if(this.closing || this.recoveryTimers.has(taskId) || status!=="paused" ||
             (!record.image && !record.nativeVideo) || record.stopRecovery || checks>=8 ||
-            !["paused_unknown","reconciling"].includes(recovery?.phase??"") ||
+            !["paused_unknown","reconciling",...((record.nativeVideo ?? record.image)?.v2 ? ["queued","running"] : [])].includes(recovery?.phase??"") ||
             recovery?.category==="account" || recovery?.category==="content") return;
         const wait=Math.max(recovery?.delayMs??0,Math.min(60_000,this.recoveryDelayMs*2**Math.min(checks,3)));
         const timer=setTimeout(()=>{
@@ -120,6 +125,9 @@ export class ModelTasks {
             const snapshot = { ...record.snapshot, ...patch, updatedAt: Date.now(), revision: randomUUID() };
             await this.storage.save("task", taskId, { ...record, snapshot }, "models");
             record.snapshot = snapshot;
+            const digest = (record.nativeVideo ?? record.image)?.v2?.inputDigest;
+            if (digest && this.v2InFlight.get(digest) === taskId && (snapshot.status === "completed" ||
+                (snapshot.status === "failed" && snapshot.recovery?.acceptance !== "unknown"))) this.v2InFlight.delete(digest);
             for (const wake of this.observers.get(taskId) ?? []) wake();
         };
         const started = request || reconcileOnly ? Promise.resolve() : save({ status: "running", code: undefined, message: undefined });
@@ -141,6 +149,14 @@ export class ModelTasks {
                 if(JSON.stringify(record.snapshot.recovery)!==JSON.stringify(recovery)) await save({recovery});
             };
             const persistNativeIntent = async (intent:NativeMediaIntent) => {
+                const digest = intent.v2?.inputDigest;
+                if (digest) {
+                    const owner = this.v2InFlight.get(digest);
+                    if (owner && owner !== taskId) {
+                        throw new ModelExecutionError("MODEL_TASK_CONFLICT", "Đầu vào V2 này còn một tác vụ đang chạy hoặc chưa đối soát. Mở lại tác vụ gốc, chưa gửi lệnh mới.");
+                    }
+                    this.v2InFlight.set(digest, taskId);
+                }
                 if(intent.kind==="video") record.nativeVideo=intent;
                 else record.image=intent;
                 await save({recovery: intent.upstreamId
@@ -168,8 +184,11 @@ export class ModelTasks {
                     }
                 }
                 if (activeNative()) {
-                    const deadline=Date.now()+(record.nativeVideo?600_000:300_000);
-                    for (let attempt=0;attempt<(reconcileOnly?1:240) && Date.now()<deadline;attempt++) {
+                    const seconds = record.nativeVideo?.v2?.seconds;
+                    const waitMs = seconds ? museV2WaitMs(seconds) : record.nativeVideo ? 600_000 : 300_000;
+                    const deadline = Date.now() + waitMs;
+                    const limit = reconcileOnly ? 1 : Math.ceil(waitMs / 2500);
+                    for (let attempt=0;attempt<limit && Date.now()<deadline;attempt++) {
                         signal.throwIfAborted();
                         const nativeIntent=activeNative()!;
                         try {
