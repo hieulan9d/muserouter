@@ -94,6 +94,18 @@ VIDEO_SEND_WAIT = 180.0
 _FILE_EXT = MappingProxyType({"image/jpeg": "jpg", "video/quicktime": "mov"})
 
 
+async def _finish_probe_cleanup(operation: Any) -> None:
+    # A bare shield keeps running on cancellation but releases the slot
+    # early. Join cleanup before the scheduler may admit another probe.
+    cleanup = asyncio.ensure_future(operation)
+    try:
+        await asyncio.shield(cleanup)
+    except asyncio.CancelledError:
+        with contextlib.suppress(Exception):
+            await cleanup
+        raise
+
+
 def quota_cache_seconds() -> float:
     """``MUSE2API_QUOTA_CACHE_S`` (read here: config.py has no knob for it)."""
     try:
@@ -588,7 +600,11 @@ class BrowserDriver(MuseDriver):
             context_id = await self._context(account)
         # A window per tab: Chromium throttles background tabs of a shared window,
         # which made parallel requests on one account run one after another.
-        target = await self._browser_send(
+        # A lost response is not proof that creation failed. Do not open
+        # another temporary target; the isolated context owns partial opens.
+        create = ((await self._ensure_browser()).send
+                  if context_id in getattr(self, "_probe_contexts", ()) else self._browser_send)
+        target = await create(
             "Target.createTarget",
             {"url": "about:blank", "browserContextId": context_id, "newWindow": True},
         )
@@ -604,7 +620,7 @@ class BrowserDriver(MuseDriver):
             await session.send("Page.setWebLifecycleState", {"state": "active"})
             await self._set_cookies(session, account)
         except BaseException:
-            await asyncio.shield(self._close_probe_target(target_id,session))
+            await _finish_probe_cleanup(self._close_probe_target(target_id,session))
             raise
         tab = Tab(account.id, context_id, target_id, session)
         # The proxy changed while this tab was opening: serve one request, then close.
@@ -826,72 +842,24 @@ class BrowserDriver(MuseDriver):
         finally:
             try:
                 if context_id:
-                    await asyncio.shield(self._dispose_context(context_id))
+                    await _finish_probe_cleanup(self._dispose_context(context_id))
             finally:
                 self._probe_contexts.discard(context_id)
                 if relay:
-                    await asyncio.shield(relay.close())
+                    await _finish_probe_cleanup(relay.close())
 
     async def probe_readiness(self, account: Account) -> tuple[str, str | None, dict[str, Any]]:
-        """Read the app in a fresh tab, isolated from conversation tabs. Never click."""
-        tab = None
-        diagnostics: dict[str, Any] = {}
+        """Only navigate/read the privately owned temporary target; never send."""
+        from .readiness_probe import poll_page
+
+        started = time.monotonic()
         try:
             async with self._isolated_probe_context(account) as context_id:
-                tab = await self._open_tab(account,context_id=context_id)
-                await tab.session.send("Page.navigate", {"url": muse.NEW_THREAD_URL})
-                login_samples = 0
-                for _ in range(28):
-                    await asyncio.sleep(0.5)
-                    evidence = await tab.session.evaluate(r"""(() => {
-                      const u = location;
-                      const visible = n => !!n && !!n.getClientRects().length;
-                      const exact = /^(sign in|log in|continue with google|đăng nhập|tiếp tục với google)$/i;
-                      const account = [...document.querySelectorAll('button,a')].some(
-                        n => visible(n) && exact.test((n.innerText || '').trim()));
-                      const challenge = [...document.querySelectorAll('iframe[src]')].some(n =>
-                        visible(n) && /^https:\/\/(challenges\.cloudflare\.com|www\.google\.com)\/(?:cdn-cgi\/challenge|recaptcha\/(?:api2|enterprise)\/bframe)/i.test(n.src));
-                      const target=document.querySelector(INPUT_SELECTOR);
-                      const alternatives=[...document.querySelectorAll('textarea,[role="textbox"],[contenteditable="true"]')].filter(n=>n!==target&&visible(n));
-                      return {host:u.protocol === 'https:' && !u.port ? u.hostname : '',path:u.pathname,account,challenge,
-                              targetVisible:visible(target),targetEditable:!!target&&!target.matches(':disabled,[readonly],[aria-disabled="true"]'),
-                              alternatives:Math.min(5,alternatives.length)};
-                    })()""".replace("INPUT_SELECTOR",dom.q(dom.INPUT)), timeout=3.0) or {}
-                    host=evidence.get("host")
-                    known_origin=host in ("muse.ai","www.muse.ai")
-                    target_path=evidence.get("path")=="/thread/new"
-                    state = await tab.session.evaluate(dom.PAGE_STATE, timeout=3.0) or {}
-                    diagnostics={
-                        "same_origin": known_origin, "new_thread_path":target_path,
-                        "target_present":state.get("hasInput") is True,
-                        "target_visible":evidence.get("targetVisible") is True,
-                        "target_editable":evidence.get("targetEditable") is True,
-                        "alternate_visible_count":min(5,max(0,int(evidence.get("alternatives") or 0))),
-                        "hydrated":state.get("hydration")=="hydrated", "connecting":state.get("connecting") is True,
-                        "auth_ui":evidence.get("account") is True,
-                        "challenge_ui":evidence.get("challenge") is True,
-                        "profile_ui":state.get("profileRequired") is True,
-                    }
-                    if known_origin and evidence.get("challenge"):
-                        return "challenge", "account", diagnostics
-                    if known_origin and diagnostics["profile_ui"]:
-                        return "profile_required", "profile_required", diagnostics
-                    # Expired sessions also land on the public homepage. Allow
-                    # transient login UI to disappear during app hydration.
-                    login_page = (known_origin and not target_path and evidence.get("account")
-                                  and not diagnostics["target_visible"] and not state.get("ready")
-                                  and not diagnostics["connecting"] and not diagnostics["alternate_visible_count"])
-                    login_samples = login_samples + 1 if login_page else 0
-                    if login_samples >= 6:
-                        return "signed_out", "account", diagnostics
-                    if host in ("muse.ai","www.muse.ai") and evidence.get("path") in (
-                        "/login","/signin","/sign-in","/auth/login"
-                    ) and evidence.get("account"):
-                        return "signed_out", "account", diagnostics
-                    if (host in ("muse.ai","www.muse.ai") and evidence.get("path")=="/thread/new"
-                            and state.get("path")=="/thread/new" and state.get("ready")
-                            and state.get("inputEnabled") and diagnostics["target_visible"]
-                            and diagnostics["target_editable"] and not evidence.get("account")):
+                tab = await self._open_tab(account, context_id=context_id)
+                try:
+                    await tab.session.send("Page.navigate", {"url": muse.NEW_THREAD_URL})
+                    state, reason, diagnostics = await poll_page(tab.session)
+                    if state == "eligible":
                         try:
                             diagnostics["_media"] = await asyncio.wait_for(
                                 media_v2.observe(tab, getattr(self, "media_binding", None),
@@ -899,18 +867,27 @@ class BrowserDriver(MuseDriver):
                                                  scope=self.readiness_scope(account)), 3.0,
                             )
                         except Exception:
-                            # V2 controls are optional. A changed menu must
-                            # not revoke a working legacy composer or cookie.
+                            # Optional controls are not authentication evidence.
                             diagnostics["_media"] = MediaEvidence(temporary_error=True)
-                        return "eligible", None, diagnostics
-                return "unknown", "provider", diagnostics
+                    return state, reason, diagnostics
+                finally:
+                    # The target belongs to this isolated context, not to the
+                    # customer tab pool. Finish close *before* disposing it.
+                    await _finish_probe_cleanup(self._close_probe_target(tab.target_id, tab.session))
         except UpstreamAuthError:
-            return "signed_out", "account", diagnostics  # locally missing required session material
-        except (TimeoutError, UpstreamProxyError):
-            return "unknown", "network", diagnostics
-        finally:
-            if tab is not None:
-                await asyncio.shield(self._close_probe_target(tab.target_id,tab.session))
+            if muse.missing_session_cookies(account.cookies):
+                state, reason, cause = "signed_out", "account", "missing_session"
+            else:
+                state, reason, cause = "unknown", "unknown", "probe_error"
+        except (TimeoutError, ConnectionError, OSError, UpstreamProxyError):
+            state, reason, cause = "unknown", "network", "network"
+        except Exception:
+            state, reason, cause = "unknown", "unknown", "probe_error"
+        return state, reason, {
+            "wait_ms": min(45000, max(0, round((time.monotonic() - started) * 1000))),
+            "sample_count": 0, "transient_reads": 0, "final_reason": cause,
+            "unmet": ["read_failed"],
+        }
 
     async def _new_thread(self, tab: Tab) -> None:
         self._forget(tab)

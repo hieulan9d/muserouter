@@ -27,10 +27,18 @@ async def renew_account(pool: AccountPool, driver: MuseDriver, account_id: str, 
         return {"ok": False, "error": "not found"}
     if pool.login_pending(account_id):
         return {"ok": False, "error": "login in progress"}
+    async with pool.reserve_renewal(acc, automatic=automatic) as allowed:
+        if not allowed:
+            return {"ok": False, "error": "account busy or disabled"}
+        return await _renew_reserved(pool, driver, acc, account_id, automatic)
+
+
+async def _renew_reserved(pool, driver, acc, account_id, automatic):
     scope = pool.readiness_scope(acc)
+    epoch = pool.readiness(acc).epoch
     def stale() -> bool:
         return (pool.login_pending(account_id) or pool.get(account_id) is not acc
-                or pool.readiness_scope(acc) != scope)
+                or pool.readiness_scope(acc) != scope or pool.readiness(acc).epoch is not epoch)
     try:
         snapshot = acc.model_copy(deep=True)
         checked = getattr(driver, "renew_session_checked", None)
@@ -40,8 +48,9 @@ async def renew_account(pool: AccountPool, driver: MuseDriver, account_id: str, 
     except UpstreamProxyError as exc:
         if stale():
             return {"ok": False, "error": "session changed"}
-        # Says nothing about the session: keep the status, show why.
-        acc.last_error = exc.message
+        # A failed manual refresh cannot replace the cause of an existing cooldown.
+        if acc.cooldown_until <= pool.wall_time():
+            acc.last_error = exc.message
         await pool.upsert(acc)
         return {"ok": False, "error": exc.message}
     except UpstreamAuthError as exc:
@@ -59,8 +68,13 @@ async def renew_account(pool: AccountPool, driver: MuseDriver, account_id: str, 
     acc.meta.update(info.meta)
     acc.meta["renewed_at"] = time.time()
     if info.ok and not automatic and acc.status == AccountStatus.INVALID and not pool.readiness_enabled:
-        acc.status = AccountStatus.ACTIVE
-    if info.ok and (not automatic or acc.is_available()):
+        acc.status = AccountStatus.COOLING if acc.cooldown_until > pool.wall_time() else AccountStatus.ACTIVE
+    # Only a successful explicit retry of an identified proxy failure may
+    # retire an unexpired cooldown; a valid session does not prove quota.
+    proxy_recovered = (not automatic and acc.status == AccountStatus.COOLING
+                       and (acc.last_error or "").startswith("session request through the proxy failed ("))
+    if info.ok and (proxy_recovered or acc.cooldown_until <= pool.wall_time()) and (
+            not automatic or acc.is_available(pool.wall_time())):
         acc.last_error = None
         if acc.status == AccountStatus.COOLING:
             acc.status = AccountStatus.ACTIVE

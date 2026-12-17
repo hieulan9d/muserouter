@@ -18,7 +18,7 @@ from ..errors import AccountUnavailable, UpstreamError, UpstreamRefused, Upstrea
 from .events import EventBus, current_job_id
 from .request_log import note_account
 from .resources import ResourceController
-from .tasks import media_dispatched, note_media_phase
+from .tasks import active_generation, media_dispatched, note_media_phase
 
 # Only failures proving the generation was not accepted can move to another
 # account. A disconnect after clicking Send is not such proof.
@@ -145,7 +145,69 @@ class Gateway:
             return
         async with self.pool.lease(exclude=exclude, hint=hint, kind=kind, **self._filter(req)) as lease:
             self._note_leased(lease.account)
+            scope = epoch = None
+            # Only a reviewed browser binding can supply both provider and
+            # session identity. A legacy chat attachment alone cannot prove
+            # that it was freshly generated for this exact request.
+            if (req is not None and req.model in MEDIA_V2 and self.driver.requires_account
+                    and self.driver.name == "browser" and self.pool.readiness_enabled):
+                from ..drivers.browser.driver import BrowserDriver
+                from ..drivers.browser.verification import registered_binding
+
+                if (type(self.driver) is BrowserDriver and self.driver.settings.driver == "browser"
+                        and registered_binding(self.driver.media_binding) is not None):
+                    scope = self.pool.readiness_scope(lease.account)
+                    epoch = self.pool.readiness(lease.account).epoch
             yield lease
+            if scope and req is not None and lease.error is None:
+                try:
+                    if self.pool.readiness(lease.account).epoch is epoch:
+                        self._defer_generation(lease.account, scope, req)
+                except Exception:
+                    # An optional health signal must not mask returned media
+                    # or become an upstream failure or replay trigger.
+                    log.warning("No usable session freshness receipt")
+
+    def _defer_generation(self, account: Account, scope: str, req: MediaRequest) -> None:
+        """Bind fresh dispatch to the same current lease, then wait for full local QC."""
+        task = active_generation()
+        kind = "image" if isinstance(req, ImageRequest) else "video"
+        if (task is None or current_job_id.get() != task.id or task.kind != kind
+                or req.model not in MEDIA_V2 or task.request.get("model") != req.model
+                or task.request.get("simulated") is not False
+                or task._fresh_generation is not None or not media_dispatched()):
+            return
+        execution = task.execution
+        refs = ("remoteRef", "principalProof", "providerResultRef")
+        identity = tuple(execution.get(k) for k in refs)
+        if (execution.get("accountId") != account.id or execution.get("correlation") != "verified"
+                or execution.get("actualModel") != req.model
+                or execution.get("selectedModel") != req.model
+                or not all(isinstance(value, str) and value for value in identity)):
+            return
+        ticket = self.pool.issue_success_ticket(account, scope, kind=kind)
+        if not ticket:
+            return
+        cancel = req.cancel
+
+        async def confirmed() -> None:
+            evidence = task.execution
+            check = evidence.get("outputCheck") or {}
+            if (cancel is not None and cancel.is_set() or evidence.get("state") != "completed"
+                    or evidence.get("accountId") != account.id or evidence.get("correlation") != "verified"
+                    or tuple(evidence.get(k) for k in refs) != identity
+                    or evidence.get("actualModel") != task.request.get("model")
+                    or not check.get("artifact_id") or not check.get("sha256")
+                    or not any(artifact.get("kind") == kind
+                               and artifact.get("routerResultId") == check["artifact_id"]
+                               and artifact.get("sha256") == check["sha256"]
+                               for artifact in evidence.get("localArtifacts", []))):
+                return
+            await self.pool.record_generation_success(
+                account, scope, kind=kind, verified=True, ticket=ticket,
+            )
+
+        task._fresh_generation = confirmed
 
     def _should_retry(self, exc: UpstreamError, attempt: int, tried: list[str],
                       kind: str | None = None, req: MediaRequest | None = None) -> bool:

@@ -19,7 +19,7 @@ from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from ..core.models import MEDIA_V2
 from ..errors import Conflict, Muse2APIError
@@ -55,6 +55,9 @@ class TaskStatus(str, Enum):
 
 
 class Task(BaseModel):
+    # Ephemeral, single-use health evidence. Never serialized, reloaded from
+    # the ledger, or invoked by reconciliation / downloads of retained files.
+    _fresh_generation: Callable[[], Awaitable[None]] | None = PrivateAttr(default=None)
     id: str = Field(default_factory=lambda: "task_" + uuid.uuid4().hex[:16])
     kind: str
     status: TaskStatus = TaskStatus.QUEUED
@@ -536,7 +539,16 @@ class TaskManager:
             _active_task.reset(active)
             media_phase.reset(token)
             self._running.pop(task.id, None)
+            generation, task._fresh_generation = task._fresh_generation, None
             await self._complete(task)
+            if (generation is not None and task.status == TaskStatus.SUCCEEDED
+                    and task.result and task.error is None):
+                try:
+                    await generation()
+                except Exception:
+                    # Session scheduling is best effort, not a request failure,
+                    # and never a reason to replay an accepted operation.
+                    log.warning("Skipped session freshness update")
 
     def clear(self, *, failed_only: bool = False) -> int:
         """Forget finished tasks; queued and running ones always stay."""
@@ -587,6 +599,14 @@ class TaskManager:
 
 
 _active_task: ContextVar[Task | None] = ContextVar("active_media_task", default=None)
+
+
+def active_generation() -> Task | None:
+    """Only return the current, running foreground generation; never a replay."""
+    task = _active_task.get()
+    if task and task.status == TaskStatus.RUNNING and task.execution.get("state") == "running":
+        return task
+    return None
 
 
 def media_dispatched() -> bool:

@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from ... import __version__
 from ...accounts.keepalive import renew_account
 from ...accounts.model import Account, AccountStatus
+from ...accounts.pool import AccountPool
 from ...accounts.proxy_store import ProxyEntry
 from ...auth.keys import ApiKey
 from ...core.models import resolve_model
@@ -142,8 +143,37 @@ async def status(svc: Annotated[Services, Depends(get_services)]) -> dict[str, A
 
 @router.get("/accounts")
 async def list_accounts(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    return {"data": [{**a.public(), "readiness": svc.pool.readiness(a).public()} for a in svc.pool.all()],
-            "availability":svc.pool.availability()}
+    return accounts_snapshot(svc.pool)
+
+
+def accounts_snapshot(pool: AccountPool) -> dict[str, Any]:
+    """A single pool read per refresh, never a per-card request to the provider."""
+    ready = {a.id for a in pool._candidates((), "video")[0]}
+    rows = [{**a.public(), "readiness": pool.probe_status(a, video_candidates=ready)}
+            for a in pool.all()]
+    return {"data": rows, "availability": pool.availability(),
+            "probes": {"server_time": pool.wall_time(),
+                       "active": sum(row["readiness"]["probing"] for row in rows),
+                       "limit": pool.probe_limit}}
+
+
+@router.post("/accounts/{account_id}/probe")
+async def schedule_probe(account_id: str,
+                         svc: Annotated[Services, Depends(get_services)]) -> dict[str, bool]:
+    """Queue only one read-only session check; never renew, refresh quota, or submit."""
+    return {"ok": True, "changed": await svc.pool.request_probe(_get(svc, account_id))}
+
+
+@router.post("/accounts/{account_id}/probe/pause")
+async def pause_probe(account_id: str,
+                      svc: Annotated[Services, Depends(get_services)]) -> dict[str, bool]:
+    return {"ok": True, "changed": await svc.pool.set_probe_paused(_get(svc, account_id), True)}
+
+
+@router.post("/accounts/{account_id}/probe/resume")
+async def resume_probe(account_id: str,
+                       svc: Annotated[Services, Depends(get_services)]) -> dict[str, bool]:
+    return {"ok": True, "changed": await svc.pool.set_probe_paused(_get(svc, account_id), False)}
 
 
 def _healthy_proxies(svc: Services) -> list[ProxyEntry]:
@@ -386,12 +416,21 @@ async def account_quota(account_id: str,
     implement ``MuseDriver.quota`` raise ``FeatureNotImplemented`` (HTTP 501).
     """
     acc = _get(svc, account_id)
-    if refresh and (forget := getattr(svc.driver, "forget_quota", None)):
-        forget(acc.id)
-    snapshot = await svc.driver.quota(acc)
-    acc.meta["quota"] = {"checked_at": time.time(), **snapshot}
-    await svc.pool.upsert(acc)
-    return {"account_id": acc.id, "quota": acc.meta["quota"]}
+    async with svc.pool.reserve_renewal(acc, automatic=False) as allowed:
+        if not allowed:
+            raise Conflict("Account busy; read quota when it is idle.")
+        epoch = svc.pool.readiness(acc).epoch
+        forget = getattr(svc.driver, "forget_quota", None)
+        if refresh and forget:
+            forget(acc.id)
+        snapshot = await svc.driver.quota(acc.model_copy(deep=True))
+        if svc.pool.get(acc.id) is not acc or svc.pool.readiness(acc).epoch is not epoch:
+            if forget:
+                forget(acc.id)
+            raise Conflict("Account session changed during quota read.")
+        acc.meta["quota"] = {"checked_at": time.time(), **snapshot}
+        await svc.pool.persist()
+        return {"account_id": acc.id, "quota": acc.meta["quota"]}
 
 
 # ---- 1-click browser login ----

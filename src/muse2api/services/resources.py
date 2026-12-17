@@ -7,7 +7,7 @@ import logging
 import time
 from collections import deque
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -59,6 +59,7 @@ class ResourceController:
         data_dir.mkdir(parents=True, exist_ok=True)
         self._file = data_dir / "resources.json"
         self._active = 0
+        self._probe_active = 0
         self._waiting: deque[asyncio.Event] = deque()
         self._sample_at = 0.0
         self._cached: dict[str, float] = {}
@@ -126,6 +127,35 @@ class ResourceController:
         if self._waiting:
             self._waiting[0].set()
 
+    @contextmanager
+    def probe_slot(self, *, limit: int = 1):
+        """Try once without lining up in front of customers. No acquired ticket on deferral."""
+        if self._probe_active >= min(limit, 2):
+            yield "probe_busy"
+            return
+        if self._waiting:
+            yield "customers"
+            return
+        metrics = self._metrics()
+        slots, pressure = self._capacity(metrics)
+        if pressure == "paused" or metrics["ram_percent"] >= 85:
+            yield "ram"
+            return
+        if metrics["cpu_percent"] >= 90:
+            yield "cpu"
+            return
+        if (self._active + self._probe_active >= slots or
+                (self._probe_active and (pressure != "normal" or slots - self._active < 3
+                 or metrics["cpu_percent"] >= 70 or metrics["ram_percent"] >= 70))):
+            yield "capacity"
+            return
+        self._probe_active += 1
+        try:
+            yield None
+        finally:
+            self._probe_active -= 1
+            self._notify_head()
+
     @asynccontextmanager
     async def slot(self, kind: str) -> AsyncIterator[None]:
         if len(self._waiting) >= _QUEUE_SIZE:
@@ -141,7 +171,8 @@ class ResourceController:
             while True:
                 limit, pressure = self._capacity(self._metrics())
                 # A soft budget below the idle footprint must not deadlock the queue.
-                if self._active < limit or (not self._active and loop.time() >= deadline):
+                occupied = self._active + int(self._probe_active)
+                if occupied < limit or (not occupied and loop.time() >= deadline):
                     break
                 ticket.clear()
                 if pressure == "normal":

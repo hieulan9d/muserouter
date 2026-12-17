@@ -208,6 +208,10 @@ class BrowserLoginManager:
 
         existing: Account | None = None
         if account_id:
+            # start() has not yielded yet: exclude the reverse race with the
+            # pool reservation before publishing a login job on the event loop.
+            if self._pool.maintenance_pending(account_id):
+                raise Conflict("The account has a pending maintenance operation.")
             existing = self._pool.get(account_id)
             if existing is None:
                 message = f"account '{account_id}' not found"

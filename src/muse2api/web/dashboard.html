@@ -241,6 +241,55 @@ tr.builtin td:first-child b { font-family: var(--mono); font-size: 12.5px; }
 .reason.session-off { background: var(--panel-2); color: var(--muted); }
 .acc-actions { display: flex; gap: 6px; padding: 9px 14px 10px 16px; border-top: 1px solid var(--border); margin-top: auto; flex-wrap: wrap; }
 .acc-actions .spacer { flex: 1; }
+/* Session health belongs to the existing pool, not a second dashboard. */
+#pool-accounts { grid-template-columns: repeat(6,minmax(0,1fr)); }
+.pool-tab { text-align: left; cursor: pointer; line-height: 1.3; }
+.pool-tab .k { display:block; }
+.pool-tab .v { display:inline-block; }
+.pool-tab:hover { border-color: var(--border-strong); background: var(--panel-2); }
+.pool-tab[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); }
+.pool-tab small { font: 12px var(--sans); letter-spacing: normal; color: var(--muted); }
+.pool-tab[data-pool-filter=video] .v { color: var(--ok); }
+.pool-tab[data-pool-filter=busy] .v { color: var(--info); }
+.pool-tab[data-pool-filter=waiting] .v { color: var(--warn); }
+.pool-tab[data-pool-filter=overdue] .v { color: var(--accent-hover); }
+.pool-tools { display:flex; align-items:center; gap: 8px 12px; flex-wrap:wrap; margin: 0 0 12px; }
+.pool-tools .summary { margin: 0; flex:1 1 220px; }
+.pool-tools label { flex: 0 1 260px; max-width:100%; }
+#acc-search { width:100%; min-width:0; background:var(--panel); padding:6px 10px; border:1px solid var(--border-strong); border-radius:8px; font-size:13px; }
+#acc-shown { font-size:12px; color:var(--muted); }
+.acc-top .id { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.acc[data-phase=busy] { --rail:var(--info); }
+.acc[data-phase=waiting] { --rail:#d9ba30; }
+.acc[data-phase=rest] { --rail:#ed832a; }
+.acc[data-phase=login] { --rail:var(--err); }
+.acc[data-phase=ready] { --rail:var(--ok); }
+.acc[data-phase=off] { --rail:var(--border-strong); }
+.badge.b-rest { color:#97410e; background:#fff0db; }
+.badge.b-verify { color:#776000; background:#fff5c8; }
+:root[data-theme=dark] .badge.b-rest { color:#ffab65; background:#382410; }
+:root[data-theme=dark] .badge.b-verify { color:#f6d75f; background:#332d17; }
+.probe-wrap { margin:0 14px 10px 16px; font-size:12px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere; }
+.probe-line { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:1px 8px; }
+.probe-line strong { color:var(--text); font-weight:600; }
+.probe-line [data-probe-time] { font-variant-numeric:tabular-nums; }
+.probe-actions { display:flex; align-items:center; flex-wrap:wrap; gap:4px; margin-top:6px; }
+.probe-actions .btn.sm { font-size:12px; padding:3px 6px; }
+.probe-actions [aria-expanded=true] { background:var(--panel-3); color:var(--text); }
+.probe-details { border-top:1px solid var(--border); margin:7px 0 0; padding-top:5px; }
+.probe-details .acc-row b { font-weight:500; }
+.probe-details ul { padding:0; list-style:none; margin:4px 0; }
+.probe-details li { display:flex; gap:8px; align-items:baseline; }
+.probe-details time { font:11px var(--mono); color:var(--text); }
+#page-accounts :is(.pool-tab,button,#acc-search):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+@media (max-width:1120px) { #pool-accounts { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+@media (max-width:640px) {
+  #pool-accounts { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .pool-tab { padding:9px 12px; }
+  .pool-tools .summary { flex-basis:100%; }
+  .pool-tools label { flex:1 1 155px; }
+  .probe-actions .btn.sm { min-height:32px; }
+}
 /* quota + expiry + bulk-import */
 .quota-bar { margin: 0 14px 10px 16px; }
 .quota-bar .qrail { height: 6px; background: var(--panel-3); border-radius: 3px; overflow: hidden; }
@@ -773,7 +822,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           </div>
         </div>
         <div class="tiles" id="pool-requests"></div>
-        <div class="tiles pool" id="pool-accounts"></div>
+        <div class="tiles pool" id="pool-accounts" role="group" aria-label="Lọc tài khoản theo trạng thái, các nhóm có thể trùng nhau"></div>
         <div class="panel swarm-mon" id="swarm-monitor">
           <div class="swarm-head">
             <span class="swarm-title">⚡ Live Monitor (Swarm)</span>
@@ -792,7 +841,12 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
             <div class="empty">Chưa có sự kiện nào.</div>
           </div>
         </div>
-        <div class="summary" id="acc-summary"></div>
+        <div class="pool-tools">
+          <div class="summary" id="acc-summary"></div>
+          <label><input type="search" id="acc-search" placeholder="Tìm theo tên hoặc mã tài khoản" aria-label="Tìm tên tài khoản" maxlength="120" autocomplete="off" aria-controls="accounts"></label>
+          <span id="acc-shown" role="status"></span>
+          <button type="button" class="btn sm" id="acc-clear" hidden>Xóa bộ lọc</button>
+        </div>
         <div class="cards" id="accounts"></div>
         <h2>Yêu cầu gần đây</h2>
         <div class="panel"><div class="list" id="pool-recent"></div></div>
@@ -1277,18 +1331,23 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     $("#top-dot").title = `${text} · ${sub}`;
   }
 
+  let accountsRequest = 0;
   async function loadAccounts() {
+    const request = ++accountsRequest;
     let st, acc;
     try { [st, acc] = await Promise.all([api("/admin/status"), api("/admin/accounts")]); }
     catch (e) { if (!(e instanceof AuthError)) updateHealth(null, true); throw e; }
+    if (request !== accountsRequest) return st;
     state.capabilities = st.capabilities || {};
     state.accounts = acc.data || [];
+    poolView.meta = acc.probes || {};
+    poolView.tick = performance.now();
     state.poolAvailability = acc.availability;
     await loadProxies();
     state.pool = st.accounts || {};
     $("#version").textContent = `AI Gateway · v${st.version} · ${(st.driver && st.driver.driver) || ""}`;
     updateHealth(st);
-    const t = now();
+    const t = poolClock();
     const ready = state.accounts.filter((a) => accState(a, t).cls === "ok").length, total = state.accounts.length;
     const nav = $("#nav-accounts");
     nav.textContent = total ? (ready < total ? `${ready}/${total}` : total) : "";
@@ -1689,6 +1748,115 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     return {key: "active", label: "active", cls: "ok", badge: "b-ok"};
   }
 
+  // Every counter and filter is derived from the same authenticated snapshot.
+  // A session check does not grant a particular media model, file type or quota.
+  const poolFilters = {
+    all: ["Tổng tài khoản", () => true],
+    video: ["Nhận được video", a => a.readiness?.video_ready === true],
+    busy: ["Đang dùng", a => a.readiness?.busy === true],
+    waiting: ["Chờ xác minh", a => a.enabled && !!a.readiness &&
+      !!(a.readiness.manual || a.readiness.probing || a.readiness.expired || a.readiness.state === "unknown")],
+    overdue: ["Quá hạn", a => a.readiness?.overdue === true],
+    probing: ["Tab kiểm tra", a => a.readiness?.probing === true],
+  };
+  const holdReasons = {
+    ram: "Thiếu RAM", cpu: "CPU đang bận", customers: "Đang ưu tiên khách", capacity: "Chờ tài nguyên",
+    probe_busy: "Chờ tab kiểm tra", login: "Đang đổi phiên", renewal: "Đang gia hạn",
+    busy: "Tài khoản đang dùng", backlog: "Chờ lượt kiểm tra", paused: "Đã tạm dừng",
+  };
+  const probeReasons = {
+    account: "Cần kiểm tra tài khoản", network: "Mất kết nối mạng", provider: "Chưa kết nối được Muse",
+    expired: "Bằng chứng đã hết hạn", unknown: "Chưa đủ thông tin", profile_required: "Cần hoàn tất hồ sơ",
+    challenge: "Cần xác minh", signed_out: "Đã đăng xuất",
+  };
+  const probeEvents = {
+    scheduled: "Đã xếp lịch", checking: "Bắt đầu kiểm tra", deferred: "Hoãn",
+    eligible: "Phiên hợp lệ", unknown: "Chưa xác minh", signed_out: "Đã đăng xuất",
+    challenge: "Cần xác minh", profile_required: "Thiếu hồ sơ", generation: "Tạo thành công",
+    paused: "Tạm dừng", resumed: "Tiếp tục",
+  };
+  const enumText = (map, key, fallback = "") => typeof key === "string" && Object.hasOwn(map, key) ? map[key] : fallback;
+  const countValue = n => Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  const foldName = text => String(text || "").toLocaleLowerCase("vi").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/đ/g,"d").trim();
+  function probePhase(a, t) {
+    const r = a.readiness;
+    const status = (phase,label,badge) => ({phase,label,badge});
+    if (!a.enabled) return status("off","Đã tắt","b-mute");
+    if (r.state === "profile_required") return status("waiting","Cần bổ sung hồ sơ","b-verify");
+    if (r.state === "challenge") return status("waiting","Cần xác minh","b-verify");
+    if (r.state === "signed_out" || a.status === "invalid") return status("login","Cần đăng nhập","b-err");
+    if (r.busy) return status("busy","Đang dùng","b-info");
+    if (r.probing) return status("waiting","Đang kiểm tra","b-verify");
+    if (r.video_blocked || (a.status === "cooling" && a.cooldown_until > t)) return status("rest","Tạm nghỉ","b-rest");
+    if (r.state !== "eligible" || r.fresh === false) return status("waiting","Đang xác minh lại","b-verify");
+    return status("ready","Sẵn sàng","b-ok");
+  }
+  function probeLabel(a, phase) {
+    const r = a.readiness;
+    if (phase === "off") return "Đã tắt thủ công";
+    if (phase === "login") return "Đăng nhập lại đúng tài khoản trên Muse.";
+    if (r.state === "profile_required") return "Mở Muse để hoàn tất hồ sơ. Không cần đổi cookie.";
+    if (r.state === "challenge") return r.evidence?.challenge_ui ?
+      "Hoàn tất bước xác minh hoặc CAPTCHA trên Muse." : "Xác minh phiên trên Muse, sau đó kiểm tra lại.";
+    if (r.state === "eligible" && r.fresh !== false) {
+      if (r.video_blocked) return "Phiên hợp lệ · Video tạm khóa";
+      return "Phiên hợp lệ · " + (r.video_ready ? "Nhận được video" : r.busy ? "Đang bận" : "Chưa nhận video");
+    }
+    const reason = enumText(probeReasons, r.reason, r.checked_at ? "Chưa đủ thông tin" : "Chờ lần kiểm tra đầu");
+    return reason + (countValue(r.failures) ? " · " + r.failures + " lần" : "");
+  }
+  function probeClock(a, t) {
+    const r = a.readiness;
+    if (!a.enabled) return "Không xếp lịch";
+    if (r.paused) return "Đã tạm dừng kiểm tra";
+    if (r.probing) return "Tab kiểm tra đang mở";
+    const hold = enumText(holdReasons, r.deferred_reason);
+    const hasDue = Number.isFinite(r.next_probe_at);
+    if (r.manual || r.overdue || (hasDue && r.next_probe_at <= t)) {
+      return hold || (r.busy ? "Đang ưu tiên khách" : r.manual ? "Đã xếp lịch" : "Đã đến hạn · chờ tài nguyên");
+    }
+    if (!hasDue) return hold || "Chưa có lịch";
+    const left = Math.ceil(r.next_probe_at - t);
+    return (r.failures ? "Thử lại sau " : "Kiểm tra sau ") + (left < 60 ? left + " giây" : countdown(left));
+  }
+  function probeHistory(r) {
+    return (Array.isArray(r.history) ? r.history : []).slice(-8).reverse().map(item => {
+      const event = enumText(probeEvents,item?.event);
+      const reason = enumText(holdReasons,item?.reason) || enumText(probeReasons,item?.reason);
+      if (!event) return "";
+      const time = healthTimestamp(item.at);
+      return `<li><time title="${esc(time)}">${esc(time === "—" ? time : new Date(item.at * 1000).toLocaleTimeString("vi-VN",{hour12:false}))}</time><span>${esc(event)}${reason ? " · "+esc(reason) : ""}</span></li>`;
+    }).join("") || "<li>Chưa có sự kiện</li>";
+  }
+  function probePanel(a, t, open, pending) {
+    const r = a.readiness, phase = probePhase(a,t).phase;
+    const row = (label, value) => `<div class="acc-row"><span>${label}</span><b>${esc(value)}</b></div>`;
+    const pausedHint = "Tạm dừng kiểm tra không tắt tài khoản và không kéo dài hiệu lực của bằng chứng.";
+    const disabled = !a.enabled || pending;
+    const blocked = disabled || r.paused || r.busy || ["login","renewal"].includes(r.deferred_reason);
+    const detail = `<div class="probe-details" ${open ? "" : "hidden"}>
+      ${row("Thành công gần nhất",healthTimestamp(r.last_success_at))}
+      ${row("Kiểm tra gần nhất",healthTimestamp(r.checked_at))}
+      ${row("Thời điểm đến hạn",!a.enabled || r.paused ? "—" : healthTimestamp(r.next_probe_at))}
+      ${row("Lỗi liên tiếp",countValue(r.failures))}
+      ${row("Lý do hoãn",r.paused ? "Đã tạm dừng" : enumText(holdReasons,r.deferred_reason,"—"))}
+      ${row("Khôi phục gần nhất",healthTimestamp(r.last_recovered_at))}
+      ${row("Luồng đang dùng",countValue(r.inflight))}
+      ${row("Nhận video",r.video_ready ? "Có" : "Không")}
+      <div>${pausedHint} Khả năng nhận video không xác nhận model V2.</div>
+      <strong>Nhật ký phiên</strong><ul>${probeHistory(r)}</ul>
+    </div>`;
+    return `<div class="probe-wrap">
+      <div class="probe-line"><strong>${esc(probeLabel(a,phase))}</strong><span data-probe-time>${esc(probeClock(a,t))}</span></div>
+      ${r.paused && a.enabled ? "<div>Bằng chứng vẫn hết hạn theo lịch.</div>" : ""}
+      <div class="probe-actions">
+        <button type="button" class="btn sm" data-act="probe" title="Chỉ xếp lịch đọc trạng thái, không gia hạn hoặc tạo nội dung" ${blocked ? "disabled" : ""}>Kiểm tra phiên ngay</button>
+        <button type="button" class="btn sm ghost" data-act="probe-details" aria-expanded="${open}">Chi tiết</button>
+        <button type="button" class="btn sm ghost" data-act="probe-${r.paused ? "resume" : "pause"}" title="${pausedHint}" ${disabled ? "disabled" : ""}>${r.paused ? "Tiếp tục kiểm tra" : "Tạm dừng kiểm tra"}</button>
+      </div>${detail}
+    </div>`;
+  }
+
   // ---- quota & expiry helpers ----
   const cookieExpiry = (a) => {
     const exp = a.cookie_expires;
@@ -1847,18 +2015,131 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     return true;
   }
 
+  const poolViewKey = "muse2api.poolView";
+  const poolView = {filter:"all", search:"", open:new Set(), pending:new Set(), scroll:null, tick:0, meta:{}};
+  function rememberPool(scroll) {
+    try {
+      sessionStorage.setItem(poolViewKey,JSON.stringify({
+        filter:poolView.filter, search:poolView.search, open:[...poolView.open], scroll,
+      }));
+    } catch {}
+  }
+  function restorePool() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(poolViewKey));
+      if (typeof saved?.search === "string") poolView.search = saved.search.slice(0,120);
+      if (typeof saved?.filter === "string" && Object.hasOwn(poolFilters,saved.filter)) poolView.filter = saved.filter;
+      if (Array.isArray(saved?.open)) poolView.open = new Set(saved.open.filter(id => typeof id === "string"));
+      if (Number.isFinite(saved?.scroll) && saved.scroll >= 0) poolView.scroll = saved.scroll;
+    } catch {}
+    $("#acc-search").value = poolView.search;
+  }
+  restorePool();
+  window.addEventListener("pagehide", () => {
+    if (state.page === "accounts" && getKey()) rememberPool(window.scrollY);
+  });
+  function clearPoolView() {
+    try { sessionStorage.removeItem(poolViewKey); } catch {}
+    poolView.open.clear(); poolView.filter = "all"; poolView.scroll = null;
+    $("#acc-search").value = poolView.search = "";
+  }
+  function poolClock() {
+    const p = poolView.meta;
+    return Number.isFinite(p.server_time)
+      ? p.server_time + (performance.now() - poolView.tick) / 1000 : now();
+  }
+  function refreshProbeTimers() {
+    const t = poolClock();
+    const byId = new Map(state.accounts.map(a => [a.id,a]));
+    for (const el of $$("#accounts [data-probe-time]")) {
+      const a = byId.get(el.closest("[data-id]").dataset.id);
+      if (a?.readiness) {
+        const label = probeClock(a,t);
+        if (el.textContent !== label) el.textContent = label;
+      }
+    }
+  }
+  function renderPoolFilters() {
+    const p = poolView.meta;
+    const streams = state.accounts.reduce((n,a) => n + countValue(a.readiness?.inflight), 0);
+    for (const btn of $$("#pool-accounts [data-pool-filter]")) {
+      const key = btn.dataset.poolFilter;
+      const count = state.accounts.filter(poolFilters[key][1]).length;
+      const value = key === "probing" && Number.isSafeInteger(p.active) && Number.isSafeInteger(p.limit)
+        ? fmtNum(p.active) + "/" + fmtNum(p.limit) : fmtNum(count);
+      $(".v",btn).textContent = value;
+      if (key === "busy") $("small",btn).textContent = " · " + fmtNum(streams) + " luồng";
+      btn.setAttribute("aria-pressed",String(poolView.filter === key));
+    }
+  }
+  function showPoolList(list) {
+    const focused = document.activeElement?.closest("#accounts [data-act]");
+    const id = focused?.closest("[data-id]")?.dataset.id;
+    const scroll = poolView.scroll ?? window.scrollY;
+    $("#accounts").innerHTML = list.map(accountCard).join("") || (state.accounts.length
+      ? `<div class="panel empty">Không tìm thấy tài khoản phù hợp.</div>`
+      : `<div class="panel empty">No accounts yet. Add one with <span class="mono">POST /admin/accounts</span> or a cookie import.</div>`);
+    if (id) {
+      const card = $$("#accounts [data-id]").find(el => el.dataset.id === id);
+      const action = focused.dataset.act;
+      if (card) $$("[data-act]",card).find(el => el.dataset.act === action ||
+        (["probe-pause","probe-resume"].includes(action) && ["probe-pause","probe-resume"].includes(el.dataset.act)))?.focus({preventScroll:true});
+    }
+    if (state.page === "accounts" && scroll !== window.scrollY) window.scrollTo(0, scroll);
+    $("#acc-shown").textContent = `${list.length}/${state.accounts.length} tài khoản`;
+    $("#acc-clear").hidden = !poolView.search && poolView.filter === "all";
+  }
+  function setPoolFilter(filter,search) {
+    poolView.filter = filter; poolView.search = search; poolView.scroll = null;
+    rememberPool();
+    renderAccounts();
+  }
+  $("#acc-search").addEventListener("input", e => setPoolFilter(poolView.filter,e.target.value));
+  $("#acc-clear").addEventListener("click", () => {
+    $("#acc-search").value = "";
+    setPoolFilter("all","");
+    $("#acc-search").focus();
+  });
+  $("#pool-accounts").innerHTML = Object.entries(poolFilters).map(([key,[label]]) => `<button
+    class="panel tile pool-tab" type="button" data-pool-filter="${key}" aria-pressed="false"
+    aria-controls="accounts"><span class="k">${label}</span><span class="v">–</span>${key==="busy" ? "<small></small>" : ""}</button>`).join("");
+  $("#pool-accounts").addEventListener("click", e => {
+    const key = e.target.closest("[data-pool-filter]")?.dataset.poolFilter;
+    if (key && Object.hasOwn(poolFilters,key)) setPoolFilter(poolView.filter === key ? "all" : key,poolView.search);
+  });
+  async function changeProbe(a, act, btn) {
+    if (!a || poolView.pending.has(a.id)) return;
+    const path = {"probe":"probe","probe-pause":"probe/pause","probe-resume":"probe/resume"};
+    if (!Object.hasOwn(path,act)) return;
+    poolView.pending.add(a.id); btn.disabled = true;
+    try {
+      const res = await api(`/admin/accounts/${encodeURIComponent(a.id)}/${path[act]}`,{method:"POST"});
+      if (res.ok !== true) throw new Error("Chưa xác nhận được thay đổi lịch kiểm tra.");
+      toast(!res.changed ? "Lịch kiểm tra không đổi." : act === "probe" ? "Đã xếp lịch kiểm tra phiên." :
+        act === "probe-pause" ? "Đã tạm dừng kiểm tra. Bằng chứng vẫn hết hạn theo lịch." : "Đã tiếp tục kiểm tra.");
+      // Refresh only the server snapshot. Never fan out renew/quota or generation calls here.
+      await loadAccounts();
+    } finally {
+      poolView.pending.delete(a.id);
+      btn.disabled = false;
+      renderAccounts();
+    }
+  }
+
   function accountCard(a) {
-    const t = now(), s = accState(a, t);
+    const t = poolClock(), s = accState(a, t);
+    const phase = a.readiness && Object.hasOwn(a.readiness,"video_ready") ? probePhase(a,t) : null;
     const cooling = s.key === "quota" || s.key === "cooling";
     const name = a.label || a.id;
-    return `<article class="panel acc s-${s.key}" data-id="${esc(a.id)}">
+    return `<article class="panel acc s-${s.key}" data-id="${esc(a.id)}" data-phase="${phase?.phase || ""}">
       <div class="acc-top">
         <div class="grow">
           <div class="name" title="${esc(name)}">${esc(name)}</div>
           <div class="id">${esc(a.id)}</div>
         </div>
-        <span class="badge ${s.badge}">${esc(s.label)}</span>
+        <span class="badge ${phase?.badge || s.badge}">${esc(phase?.label || s.label)}</span>
       </div>
+      ${phase ? probePanel(a,t,poolView.open.has(a.id),poolView.pending.has(a.id)) : ""}
       <dl class="metrics">
         <div><dt>Succeeded</dt><dd>${fmtNum(a.success_count)}</dd></div>
         <div><dt>Failed</dt><dd>${a.fail_count ? `<span class="f">${fmtNum(a.fail_count)}</span>` : "0"}</dd></div>
@@ -1877,11 +2158,11 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       ${a.readiness ? "" : sessionLine(a)}
       ${proxyRow(a)}
       ${videoTestLine(a)}
-      ${accountReadiness(a)}
+      ${phase ? "" : accountReadiness(a)}
       ${accountMedia(a)}
       ${s.key !== "disabled" && (a.last_error || ["invalid","quota","cooling"].includes(s.key)) ? `<div class="acc-reset"><button class="btn sm ghost" type="button" data-act="reset" title="Xóa trạng thái lỗi và thời gian nghỉ; không xác minh được phiên bằng thao tác này">Bỏ trạng thái lỗi</button></div>` : ""}
       <div class="acc-actions">
-        ${accButton("check", "↻", "Kiểm tra")}
+        ${accButton("check", "↻", "Gia hạn phiên và cập nhật quota")}
         ${accButton("relogin", "🔑", "Đăng nhập lại bằng trình duyệt", "hot")}
         ${accButton("testvideo", "▶", "Test tạo video (3s)", "hot", state.videoTests[a.id]?.status === "running")}
         ${accButton("renew", "⟳", "Keep-alive", "hot", !state.capabilities.renew_session)}
@@ -1898,32 +2179,49 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   function renderAccounts() {
     // A refresh must not close a proxy list that is being picked from.
     if (document.activeElement && document.activeElement.matches("#accounts select")) return;
-    const t = now(), counts = {active: 0, quota: 0, cooling: 0, invalid: 0, disabled: 0, unknown: 0};
+    renderPoolFilters();
+    const t = poolClock(), counts = {active: 0, quota: 0, cooling: 0, invalid: 0, disabled: 0, unknown: 0};
     for (const a of state.accounts) counts[accState(a, t).key] += 1;
     const chip = (k, label, badge) => counts[k] ? `<span class="badge ${badge}">${label} <b>${counts[k]}</b></span>` : "";
     $("#acc-summary").innerHTML = poolAvailability(state.poolAvailability) + (state.accounts.length ? [
-      chip("active", "Active", "b-ok"), chip("quota", "Out of quota", "b-warn"), chip("cooling", "Cooling down", "b-info"),
-      chip("invalid", "Session error", "b-err"), chip("unknown", "Chưa xác minh", "b-info"), chip("disabled", "Disabled", "b-mute"),
+      chip("active", "Phiên hoạt động", "b-ok"), chip("quota", "Hết quota", "b-rest"), chip("cooling", "Tạm nghỉ", "b-rest"),
+      chip("invalid", "Cần xử lý", "b-verify"), chip("unknown", "Chưa xác minh", "b-verify"), chip("disabled", "Đã tắt", "b-mute"),
     ].join("") : "");
     // Problems first, then by label.
     const order = {quota: 0, invalid: 1, cooling: 2, unknown: 3, active: 4, disabled: 5};
     const list = [...state.accounts].sort((a, b) => (order[accState(a, t).key] - order[accState(b, t).key])
       || (a.label || a.id).localeCompare(b.label || b.id));
-    $("#accounts").innerHTML = list.map(accountCard).join("")
-      || `<div class="panel empty">No accounts yet. Add one with <span class="mono">POST /admin/accounts</span> or a cookie import.</div>`;
+    const search = foldName(poolView.search);
+    showPoolList(list.filter(a => poolFilters[poolView.filter][1](a) &&
+      (!search || foldName(a.label).includes(search) || foldName(a.id).includes(search))));
   }
-  const quotaTried = new Set();
+  const quotaTried = new Set(), historyFresh = new Map();
   async function loadAccountsPage() {
     await loadAccounts();
-    await Promise.all(state.accounts.map(async (a) => {
-      const res = await api(`/admin/requests?account_id=${encodeURIComponent(a.id)}&limit=20&hide_polls=true`).catch(() => null);
-      if (res) state.history[a.id] = res.data || [];
-    }));
+    // Refresh session status before fetching history. Do not ask for 100 identical
+    // histories every 10 s when no account has served a new request.
     renderAccounts();
-    await loadPoolSummary();
-    // Read a missing quota once per page load; the Quota button reads it again.
+    const summary = loadPoolSummary();
+    const histories = Promise.all(state.accounts.map(async (a) => {
+      const stamp = [a.last_used_at,a.fail_count,a.success_count].join("/");
+      const last = historyFresh.get(a.id);
+      if (last?.stamp === stamp && performance.now() - last.at < 60000) return;
+      const res = await api(`/admin/requests?account_id=${encodeURIComponent(a.id)}&limit=20&hide_polls=true`).catch(() => null);
+      if (res && state.accounts.includes(a)) {
+        state.history[a.id] = res.data || [];
+        historyFresh.set(a.id,{stamp,at:performance.now()});
+        return true;
+      }
+    }));
+    const [,changed] = await Promise.all([summary,histories]);
+    if (changed.some(Boolean)) renderAccounts();
+    if (state.page === "accounts" && poolView.scroll != null) {
+      window.scrollTo(0, poolView.scroll); poolView.scroll = null;
+    }
+    // Only legacy servers without readiness use the old auto-fetch. On a managed
+    // pool a cache miss could open a provider tab for every account on page load.
     for (const a of state.accounts) {
-      if (!a.enabled || a.status !== "active" || (a.meta && a.meta.quota) || quotaTried.has(a.id)) continue;
+      if (a.readiness || !a.enabled || a.status !== "active" || (a.meta && a.meta.quota) || quotaTried.has(a.id)) continue;
       quotaTried.add(a.id);
       api(`/admin/accounts/${encodeURIComponent(a.id)}/quota`).then(() => loadAccountsPage()).catch(() => {});
     }
@@ -1963,6 +2261,18 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const id = btn.closest("[data-id]").dataset.id;
     const a = state.accounts.find((x) => x.id === id);
     const act = btn.dataset.act;
+    if (act === "probe-details") {
+      const open = !poolView.open.has(id);
+      if (open) poolView.open.add(id); else poolView.open.delete(id);
+      btn.setAttribute("aria-expanded",String(open));
+      $(".probe-details",btn.closest("[data-id]")).hidden = !open;
+      rememberPool();
+      return;
+    }
+    if (["probe","probe-pause","probe-resume"].includes(act)) {
+      guarded(() => changeProbe(a,act,btn));
+      return;
+    }
     if (act === "requests") return go("requests", {account: id});
     if (act === "testvideo") {
       guarded(async () => {
@@ -2033,7 +2343,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       await loadAccountsPage();
     });
   });
-  $("#acc-refresh").addEventListener("click", () => guarded(loadAccountsPage));
+  $("#acc-refresh").addEventListener("click", () => { historyFresh.clear(); guarded(loadAccountsPage); });
 
   async function waitBrowserLogin(jobId, displayName) {
     let stopped = false;
@@ -2232,10 +2542,6 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       + tile("Thất bại", fmtNum(stats.errors), "", stats.errors ? "bad" : "") + tile("Task đang chạy", fmtNum(running))
       + tile("Tỷ lệ thành công", stats.total ? fmtPct(ok / stats.total) : "—")
       + tile("Token tiêu tốn", fmtNum(totalTok), `Prompt ${fmtNum(promptTok)} / Output ${fmtNum(compTok)}`);
-    const t = now(), kinds = state.accounts.map((a) => accState(a, t).key);
-    const count = (...keys) => fmtNum(kinds.filter((k) => keys.includes(k)).length);
-    $("#pool-accounts").innerHTML = tile("Tổng account", fmtNum(kinds.length)) + tile("Khả dụng", count("active"))
-      + tile("Lỗi / đang nghỉ", count("invalid", "quota", "cooling")) + tile("Chưa xác minh", count("unknown")) + tile("Đã tắt", count("disabled"));
     $("#pool-recent").innerHTML = recent.data.map((r) => `<div class="li">${statusBadge(r.status_code)}${taskBadge(r)}<span class="lbl mono">${esc(r.method || "")} ${esc(r.path)} ${esc(r.model || "")}</span><span class="muted">${esc(accountLabel(r.account_id))}</span><span class="n">${esc(fmtMs(r.latency_ms))}</span><span class="muted">${esc(clock(r.ts))}</span></div>`).join("")
       || `<div class="empty">Chưa có yêu cầu nào.</div>`;
   }
@@ -4176,13 +4482,14 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !state.modalOpen && $("#app").classList.contains("drawer")) { setDrawer(false); $("#burger").focus(); }
   });
-  $("#signout").addEventListener("click", () => { setKey(""); stop(); showLogin(); });
+  $("#signout").addEventListener("click", () => { clearPoolView(); setKey(""); stop(); showLogin(); });
 
   // ---- live countdowns, every second ----
   let refetchAt = 0;
   setInterval(() => {
     if (document.hidden || $("#app").hidden) return;
-    const t = now();
+    if (state.page === "accounts") refreshProbeTimers();
+    const t = state.page === "accounts" ? poolClock() : now();
     let expired = false;
     for (const el of $$("[data-until]")) {
       const left = Number(el.dataset.until) - t;

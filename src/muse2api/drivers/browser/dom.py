@@ -134,6 +134,26 @@ PAGE_STATE = f"""(() => {{
   }};
 }})()"""
 
+# Read-only companion to PAGE_STATE. Do not return text, full URLs,
+# identifiers or arbitrary DOM values.
+PROBE_SNAPSHOT = r"""(() => {
+  const u = location;
+  if (!['https://muse.ai', 'https://www.muse.ai'].includes(u.origin)) return {host:'',path:''};
+  const visible = n => !!n && !!n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden';
+  const exact = /^(sign in|log in|continue with google|đăng nhập|tiếp tục với google)$/i;
+  const account = [...document.querySelectorAll('button,a')].some(
+    n => visible(n) && exact.test((n.innerText || '').trim()));
+  const challenge = [...document.querySelectorAll('iframe[src]')].some(n =>
+    visible(n) && /^https:\/\/(challenges\.cloudflare\.com|www\.google\.com)\/(?:cdn-cgi\/challenge|recaptcha\/(?:api2|enterprise)\/bframe)/i.test(n.src));
+  const target = document.querySelector(INPUT_SELECTOR);
+  const alternatives = [...document.querySelectorAll('textarea,[role="textbox"],[contenteditable="true"]')]
+    .filter(n => n !== target && visible(n));
+  const safePaths = ['/thread/new','/login','/signin','/sign-in','/auth/login','/'];
+  return {host:u.hostname,path:safePaths.includes(u.pathname) ? u.pathname : '',account,challenge,
+          targetVisible:visible(target),targetEditable:!!target&&!target.matches(':disabled,[readonly],[aria-disabled="true"]'),
+          alternatives:Math.min(5,alternatives.length)};
+})()""".replace("INPUT_SELECTOR", q(INPUT))
+
 # Open a blank thread through the page's own Next.js router. A full Page.navigate
 # reloads the app, and the first reply on a reloaded page waits for the workspace
 # connection to be re-established. Returns false when the router is not available.

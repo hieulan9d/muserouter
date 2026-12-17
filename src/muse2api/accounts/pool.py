@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+import secrets
 import time
 import types
 from collections import defaultdict
@@ -184,7 +185,9 @@ def _asynccontextmanager(
     return helper
 
 
-from .readiness import FRESH_SECONDS, Readiness, account_scope
+from .readiness import (
+    FAIR_AFTER, GENERATED_SECONDS, HEALTHY_SECONDS, RETRY_DELAYS, Readiness, account_scope, safe_evidence,
+)
 
 
 class AccountPool:
@@ -196,7 +199,14 @@ class AccountPool:
         max_concurrency: int = 1,
         cooldown: float = 120.0,
         acquire_timeout: float = 60.0,
+        monotonic: Callable[[], float] = time.monotonic,
+        wall_time: Callable[[], float] = time.time,
     ) -> None:
+        self.monotonic = monotonic
+        self.wall_time = wall_time
+        self._renewing: set[str] = set()
+        self._customer_waiters = 0
+        self._success_tickets: dict[str, tuple] = {}
         self.store = store
         self.strategy: Strategy = STRATEGIES[strategy]()
         self.max_concurrency = max(1, max_concurrency)
@@ -210,15 +220,32 @@ class AccountPool:
         self.login_pending: Callable[[str], bool] = lambda _: False
         self._readiness: dict[str, Readiness] = {}
         self._probing: set[str] = set()
+        self._operator_trial = False
+        # Only an explicitly opted-in caller can request a second probe slot.
+        self.probe_limit = 1
+        self.next_probe_scale_at: float | None = None
         # One long video per pool in addition to normal global/per-account
         # constraints. Acquire this lane before reserving any account.
         self._long_video_lane = asyncio.Semaphore(1)
 
     def readiness(self, account: Account) -> Readiness:
+        scope = self.readiness_scope(account)
         if self.login_pending(account.id):
-            return Readiness()
-        item = self._readiness.get(account.id)
-        return item if item is not None and item.account is account and item.scope == self.readiness_scope(account) else Readiness()
+            # Do not publish stale verified state while reauthentication is pending.
+            return Readiness(account=account, scope=scope, deferred_reason="login",
+                             monotonic=self.monotonic, wall_time=self.wall_time)
+        row = self._readiness.get(account.id)
+        if row is not None and row.account is account and row.scope == scope:
+            return row
+        # A replaced account (including a replaced cookie/proxy in place) can
+        # never inherit a prior confirmation, outstanding grant or retry delay.
+        item = Readiness(account=account, scope=scope, new_session=row is not None,
+                         monotonic=self.monotonic, wall_time=self.wall_time,
+                         next_monotonic=self.monotonic(), next_probe_at=self.wall_time(),
+                         paused=bool(row and row.paused))
+        if self.get(account.id) is account:
+            self._readiness[account.id] = item
+        return item
 
     def _eligible(self, account: Account, now: float) -> bool:
         if self.login_pending(account.id):
@@ -226,15 +253,162 @@ class AccountPool:
         if not self.readiness_enabled:
             return True
         row = self.readiness(account)
-        return (row.state == "eligible"
-                and row.checked_monotonic is not None and 0 <= time.monotonic()-row.checked_monotonic < FRESH_SECONDS)
+        return row.state == "eligible" and row.fresh()
+
+    def update_probe_limit(self, *, adaptive: bool, cpu_percent: float, ram_percent: float,
+                           customer_waiters: int, free_slots: int) -> int:
+        """Sample before dispatch, counting free customer lanes before probe reservations.
+
+        Require 16 continuous seconds with at least four competing due accounts.
+        Pressure immediately stops expansion; existing work is never cancelled.
+        Keep one customer lane free in the two-slot mode, and narrow with a
+        separate low watermark rather than oscillating on every completion.
+        """
+        if (not adaptive or customer_waiters or self._customer_waiters or free_slots < 3
+                or not 0 <= cpu_percent < 70 or not 0 <= ram_percent < 70
+                or sum(a.enabled for a in self._accounts.values()) <= 19):
+            self.probe_limit, self.next_probe_scale_at = 1, None
+            return self.probe_limit
+        backlog = sum(not self.maintenance_pending(a.id) and not self._inflight.get(a.id)
+                      and not self.login_pending(a.id) for a in self.due_probes())
+        now = self.monotonic()
+        if self.probe_limit == 2:
+            if backlog + len(self._probing) < 2:
+                self.probe_limit = 1
+        elif backlog < 4:
+            self.next_probe_scale_at = None
+        elif self.next_probe_scale_at is None:
+            self.next_probe_scale_at = now + 16
+        elif now >= self.next_probe_scale_at:
+            self.probe_limit, self.next_probe_scale_at = 2, None
+        return self.probe_limit
+
+    def _spread(self, account: Account, seconds: int, now: float) -> float:
+        """Resolve colliding healthy deadlines; never delay or reschedule a failure.
+
+        Keep naturally staggered completions unchanged. For a synchronized
+        cohort, space up to 100 renewals across the preceding minute, without
+        extending the lifetime of any evidence.
+        """
+        # Keep the same grid while accounts are being imported one by one.
+        slot = 60 / max(len(self._accounts), 100)
+        occupied = {round((now + seconds - row.next_monotonic) / slot)
+                    for key, row in self._readiness.items()
+                    if key != account.id and row.next_monotonic is not None
+                    and row.state == "eligible" and not row.paused and not row.manual}
+        offset = next(i for i in range(len(self._accounts)) if i not in occupied)
+        return seconds - slot * offset
+
+    def probe_status(self, account: Account, *, video_candidates: set[str] | None = None) -> dict:
+        """Single administrative projection: readiness, occupancy, and scheduling are distinct."""
+        now = self.wall_time()
+        row = self.readiness(account)
+        result = row.public()
+        if video_candidates is None:
+            video_candidates = {a.id for a in self._candidates((), "video")[0]}
+        inflight = self._inflight.get(account.id, 0)
+        blocked = _kind_blocked_until(account, "video") > now and account.id not in video_candidates
+        result.update(video_ready=account.id in video_candidates, video_blocked=blocked,
+                      inflight=inflight, busy=bool(inflight), manual=row.manual,
+                      probing=account.id in self._probing and not self._operator_trial,
+                      expired=row.checked_monotonic is not None and not result["fresh"],
+                      overdue=bool(account.enabled and not row.paused and not inflight and result["overdue"]),
+                      history=list(row.history))
+        if row.next_monotonic is not None:
+            # Convert monotonic time at observation, including after a wall-clock adjustment.
+            result["next_probe_at"] = now + row.next_monotonic - self.monotonic()
+        return result
+
+    def due_probes(self) -> list[Account]:
+        now = self.monotonic()
+        due = []
+        for account in self.all():
+            if not account.enabled:
+                continue
+            row = self.readiness(account)
+            when = row.next_monotonic if row.next_monotonic is not None else now
+            if row.paused or row.probing or when > now or self.login_pending(account.id):
+                continue
+            # Aging moves a long overdue item ahead of all new arrivals,
+            # including operators clicking repeatedly on a different account.
+            rank = (-1 if now - when >= FAIR_AFTER else 0 if row.manual or row.new_session
+                    else 1 if row.checked_at is None else 2 if row.failures else 3)
+            due.append((rank, when, account.id, account))
+        return [item[-1] for item in sorted(due)]
+
+    async def defer_probes(self, accounts: list[Account], reason: str) -> None:
+        async with self._cond:
+            for account in accounts:
+                if self.get(account.id) is not account or not account.enabled:
+                    continue
+                row = self.readiness(account)
+                if not row.paused and not row.probing and (row.next_monotonic or 0) <= self.monotonic():
+                    row.defer(reason if reason in ("ram", "cpu", "customers", "capacity", "probe_busy") else "capacity")
+
+    async def request_probe(self, account: Account) -> bool:
+        async with self._cond:
+            if (self.get(account.id) is not account or not account.enabled
+                    or self.login_pending(account.id) or account.id in self._probing):
+                return False
+            row = self.readiness(account)
+            if row.paused or row.manual:
+                return False
+            row.manual = True
+            row.event("scheduled")
+            row.next_monotonic = min(self.monotonic(), row.next_monotonic) if row.next_monotonic is not None else self.monotonic()
+            row.next_probe_at = min(self.wall_time(), row.next_probe_at) if row.next_probe_at is not None else self.wall_time()
+            self._cond.notify_all()
+            return True
+
+    async def set_probe_paused(self, account: Account, paused: bool) -> bool:
+        async with self._cond:
+            if self.get(account.id) is not account or self.login_pending(account.id):
+                return False
+            row = self.readiness(account)
+            if row.paused == paused:
+                return False
+            # Invalidate running probe and success tickets, even if unpaused
+            # before their callbacks run (object identity is an epoch).
+            from dataclasses import replace
+            self._readiness[account.id] = replace(
+                row, paused=paused, manual=not paused, deferred_reason=None,
+                probing=False,
+                next_monotonic=row.next_monotonic if paused else self.monotonic(),
+                next_probe_at=row.next_probe_at if paused else self.wall_time(),
+            )
+            self._readiness[account.id].event("paused" if paused else "resumed")
+            self._cond.notify_all()
+            return True
+
+    def maintenance_pending(self, account_id: str) -> bool:
+        return account_id in self._probing or account_id in self._renewing
+
+    @_asynccontextmanager
+    async def reserve_renewal(self, account: Account, *, automatic: bool = True) -> AsyncIterator[bool]:
+        # Preserve the explicit admin renewal for disabled accounts. It may
+        # refresh cookies, but it does not make the account eligible or enable probes.
+        async with self._cond:
+            allowed = (self.get(account.id) is account and (account.enabled or not automatic)
+                       and not self.login_pending(account.id) and not self.maintenance_pending(account.id)
+                       and not self._inflight.get(account.id) and not self._customer_waiters
+                       and (not automatic or not self.readiness(account).paused))
+            if allowed:
+                self._renewing.add(account.id)
+        try:
+            yield allowed
+        finally:
+            if allowed:
+                async with self._cond:
+                    self._renewing.discard(account.id)
+                    self._cond.notify_all()
 
     def _media_eligible(self, account: Account, model: str) -> bool:
-        now = time.time()
+        now = self.wall_time()
         kind = "video" if model == VIDEO else "image"
         return (model in MEDIA_MODELS and self.readiness_enabled
                 and self.get(account.id) is account and account.is_available(now)
-                and _kind_blocked_until(account, kind) <= now and self._eligible(account, now))
+                and _kind_blocked_until(account, kind) <= now and self._eligible(account, now)
+                and self.readiness(account).probe_fresh())
 
     def media_available(self, model: str) -> bool:
         """Catalog visibility is not permission to use arbitrary combinations."""
@@ -298,11 +472,13 @@ class AccountPool:
             yield
             return
         scope = self.readiness_scope(acc)
+        epoch = self.readiness(acc).epoch
         active = True
 
         def authorized(account: Account, request: ImageRequest | VideoRequest) -> bool:
             return (active and account is acc and request is req
-                    and self.readiness_scope(acc) == scope and self.supports_media(acc, req))
+                    and self.readiness_scope(acc) == scope and self.readiness(acc).epoch is epoch
+                    and self.supports_media(acc, req))
 
         token = active_media_lease.set(authorized)
         try:
@@ -312,13 +488,13 @@ class AccountPool:
             active_media_lease.reset(token)
 
     def availability(self, kind: str | None = None) -> dict:
-        now=time.time()
+        now=self.wall_time()
         blocked=self._kind_blocked(kind, now)
         eligible=[a for a in self.all() if a.id not in blocked and a.enabled and a.is_available(now) and self._eligible(a,now)]
         if eligible or not self.readiness_enabled:
             return {"state":"ready"}
         rows=[self.readiness(a) for a in self.all() if a.enabled]
-        fresh=[r for r in rows if r.checked_monotonic is not None and time.monotonic()-r.checked_monotonic < FRESH_SECONDS]
+        fresh=[r for r in rows if r.fresh()]
         definitive=not rows or (len(rows)==len(fresh) and all(
             r.state in ("signed_out","challenge","profile_required") for r in fresh))
         reasons={r.reason for r in fresh if r.reason}
@@ -327,7 +503,7 @@ class AccountPool:
             reason = "profile_required"
         due=[r.next_monotonic for r in rows if r.next_monotonic is not None]
         return {"state":"unavailable" if definitive else "unknown", "reason":reason,
-                "retry_after_seconds":max(5,round(min(due)-time.monotonic())) if due else 5}
+                "retry_after_seconds":max(5,round(min(due)-self.monotonic())) if due else 5}
 
     def require_ready(self, kind: str | None = None) -> None:
         if self.readiness_enabled and self.availability(kind)["state"] != "ready":
@@ -337,17 +513,33 @@ class AccountPool:
     @_asynccontextmanager
     async def reserve_probe(self, account: Account) -> AsyncIterator[bool]:
         async with self._cond:
-            row=self.readiness(account)
-            allowed=(account.enabled and not self.login_pending(account.id) and self._accounts.get(account.id) is account
-                     and not self._probing and not any(self._inflight.values())
-                     and (row.next_monotonic is None or row.next_monotonic <= time.monotonic()))
-            if allowed:
-                self._probing.add(account.id)
+            row = self.readiness(account)
+            allowed = False
+            if (account.enabled and self.get(account.id) is account and not row.paused
+                    and (row.next_monotonic is None or row.next_monotonic <= self.monotonic())):
+                if self.login_pending(account.id):
+                    row.defer("login")
+                elif account.id in self._renewing:
+                    row.defer("renewal")
+                elif self._inflight.get(account.id):
+                    row.defer("busy")
+                elif (account.id in self._probing or self._operator_trial
+                      or len(self._probing) >= self.probe_limit):
+                    if not row.probing:
+                        row.defer("probe_busy")
+                elif self._customer_waiters:
+                    row.defer("customers")
+                else:
+                    self._probing.add(account.id)
+                    row.probing, row.deferred_reason = True, None
+                    row.event("checking")
+                    allowed = True
         try:
             yield allowed
         finally:
             if allowed:
                 async with self._cond:
+                    row.probing = False
                     self._probing.discard(account.id)
                     self._cond.notify_all()
 
@@ -356,61 +548,118 @@ class AccountPool:
                                   scope: str) -> AsyncIterator[Callable[[], bool]]:
         """Private operator lane: no failover, account mutation, or unverified lease token."""
         current = False
+        epoch = self.readiness(account).epoch
 
         def still_current() -> bool:
-            return (current and self._media_eligible(account, req.model)
+            return (current and self.readiness(account).epoch is epoch and self._media_eligible(account, req.model)
                     and self.readiness_scope(account) == scope)
 
         async with self._media_limit(req):
             async with self._cond:
-                if (not self._media_eligible(account, req.model)
+                if (not self._media_eligible(account, req.model) or self.readiness(account).epoch is not epoch
                         or self.readiness_scope(account) != scope
-                        or self._probing or any(self._inflight.values())):
+                        or self._probing or self._renewing or any(self._inflight.values())):
                     raise AccountUnavailable(category="media_trial_unavailable")
                 self._probing.add(account.id)
-                current = True
+                current = self._operator_trial = True
             try:
                 yield still_current
             finally:
                 current = False
                 async with self._cond:
+                    self._operator_trial = False
                     self._probing.discard(account.id)
                     self._cond.notify_all()
 
-    async def record_readiness(self, account: Account, state: str, reason: str | None, scope: str, evidence: dict | None = None) -> None:
+    async def record_readiness(self, account: Account, state: str, reason: str | None, scope: str,
+                               evidence: dict | None = None, *, expected: Readiness | None = None,
+                               duration_ms: int | None = None) -> bool:
         async with self._cond:
-            if (self.login_pending(account.id) or self._accounts.get(account.id) is not account
+            if (not account.enabled or self.login_pending(account.id) or self.get(account.id) is not account
                     or self.readiness_scope(account) != scope):
-                return
-            prior=self.readiness(account)
-            now=time.time()
-            failures=0 if state=="eligible" else prior.failures+1
-            delay=240 if not failures else min(240,15*2**min(failures-1,4))
-            mono=time.monotonic()
-            due=now+delay
-            recovered=now if state=="eligible" and prior.failures else prior.last_recovered_at
-            # Only a fresh isolated browser check on this exact cookie set can
-            # recover a previously rejected session. Keep quota blocks intact.
-            restore = (state == "eligible" and account.enabled and account.status == AccountStatus.INVALID
-                       and self.readiness_enabled and evidence is not None
-                       and all(evidence.get(k) is True for k in
-                               ("same_origin","new_thread_path","target_visible","target_editable"))
-                       and not evidence.get("auth_ui") and not evidence.get("challenge_ui"))
+                return False
+            prior = self.readiness(account)
+            if prior.paused or (expected is not None and prior is not expected):
+                return False
+            if state not in ("eligible", "unknown", "signed_out", "challenge", "profile_required"):
+                state, reason = "unknown", "unknown"
+            if reason not in (None, "network", "provider", "account", "profile_required", "unknown"):
+                reason = "unknown"
+            now, mono = self.wall_time(), self.monotonic()
+            failures = 0 if state == "eligible" else prior.failures + 1
+            delay = (self._spread(account, HEALTHY_SECONDS, mono) if not failures else
+                     RETRY_DELAYS[min(failures, len(RETRY_DELAYS)) - 1])
+            if state in ("signed_out", "challenge", "profile_required"):
+                delay = RETRY_DELAYS[-1]
+            recovered = now if not failures and prior.failures else prior.last_recovered_at
+            diagnostics = safe_evidence(evidence or {})
+            restore = (state == "eligible" and account.status == AccountStatus.INVALID
+                       and self.readiness_enabled and all(diagnostics.get(k) is True for k in
+                           ("same_origin", "new_thread_path", "target_visible", "target_editable"))
+                       and not diagnostics.get("auth_ui") and not diagnostics.get("challenge_ui"))
             if restore:
                 account.status = AccountStatus.COOLING if account.cooldown_until > now else AccountStatus.ACTIVE
                 account.last_error = None
-                recovered = now
-                scope = self.readiness_scope(account)
-            diagnostics = dict(evidence or {})
-            media = diagnostics.pop("_media", None)
+                recovered, scope = now, self.readiness_scope(account)
+            media = (evidence or {}).get("_media")
             self._readiness[account.id] = Readiness(
-                state, reason, now, due, recovered, failures, account, scope,
+                state, reason, now, now + delay, recovered, failures, account, scope,
                 diagnostics, mono, mono + delay,
                 media if state == "eligible" and isinstance(media, MediaEvidence) else MediaEvidence(),
+                last_success_at=now if not failures else prior.last_success_at,
+                last_duration_ms=duration_ms if duration_ms is not None else diagnostics.get("wait_ms"),
+                monotonic=self.monotonic, wall_time=self.wall_time, history=prior.history, epoch=prior.epoch,
             )
+            self._readiness[account.id].event(state, reason)
             self._cond.notify_all()
         if restore:
             await self.persist()
+        return True
+
+    def _generation_current(self, account: Account, scope: str, kind: str) -> bool:
+        if (not self.readiness_enabled or kind not in ("video", "image")
+                or self.get(account.id) is not account or not account.enabled
+                or self.login_pending(account.id) or self.readiness_scope(account) != scope
+                or account.status == AccountStatus.INVALID):
+            return False
+        row = self.readiness(account)
+        return row.state == "eligible" and row.fresh() and not row.paused and not row.probing and not row.failures
+
+    def issue_success_ticket(self, account: Account, scope: str, *, kind: str) -> str | None:
+        """Pin an in-flight operation until its local artifact has been validated."""
+        if (not self._inflight.get(account.id)
+                or not self._generation_current(account, scope, kind)):
+            return None
+        now = self.monotonic()
+        self._success_tickets = {k: v for k, v in self._success_tickets.items() if v[0] > now}
+        if len(self._success_tickets) >= 256:
+            return None
+        token = secrets.token_hex(24)
+        self._success_tickets[token] = (now + 120, self.readiness(account), kind)
+        return token
+
+    async def record_generation_success(self, account: Account, scope: str, *, kind: str,
+                                        verified: bool, ticket: str | None = None) -> bool:
+        """A fulfilled generation is session evidence, not a V2 model grant or quota reset."""
+        async with self._cond:
+            claim = self._success_tickets.pop(ticket, None) if ticket is not None else None
+            if verified is not True or not self._generation_current(account, scope, kind):
+                return False
+            row = self.readiness(account)
+            now, mono = self.wall_time(), self.monotonic()
+            if ticket is not None:
+                if not claim or claim[0] <= mono or claim[1] is not row or claim[2] != kind:
+                    return False
+            elif not self._inflight.get(account.id):
+                return False
+            row.last_success_at, row.generation_monotonic = now, mono
+            row.event("generation")
+            if not row.manual:
+                delay = self._spread(account, GENERATED_SECONDS, mono)
+                row.next_probe_at, row.next_monotonic = now + delay, mono + delay
+                row.deferred_reason = None
+            self._cond.notify_all()
+            return True
 
     # ---- lifecycle / CRUD ----
     async def load(self) -> None:
@@ -429,6 +678,7 @@ class AccountPool:
     async def upsert(self, account: Account) -> Account:
         async with self._cond:
             self._accounts[account.id] = account
+            self.readiness(account)  # invalidate replaced or disabled sessions during a probe
             self._cond.notify_all()
         await self.persist()
         return account
@@ -436,12 +686,13 @@ class AccountPool:
     async def remove(self, account_id: str) -> bool:
         async with self._cond:
             removed = self._accounts.pop(account_id, None) is not None
+            self._readiness.pop(account_id, None)
         if removed:
             await self.persist()
         return removed
 
     def stats(self) -> dict[str, int]:
-        now = time.time()
+        now = self.wall_time()
         return {
             "total": len(self._accounts),
             "available":sum(1 for a in self._accounts.values() if a.is_available(now) and self._eligible(a,now)),
@@ -461,7 +712,12 @@ class AccountPool:
         usable = [a for a in self._accounts.values()
                   if a.enabled and a.status != AccountStatus.INVALID]
         blocked = {a.id for a in usable if _kind_blocked_until(a, kind) > now}
-        return set() if len(blocked) == len(usable) else blocked
+        if kind == WAKE_BLOCK_KIND and len(blocked) == len(usable):
+            # Only a matching, finite wake-owned marker is advisory. A
+            # manually held or quota-blocked account cannot be unblocked.
+            return {a.id for a in usable if not (a.meta.get("wake_blocked_until") ==
+                    _kind_blocked_until(a, kind) < float("inf"))}
+        return blocked
 
     def _candidates(
         self, exclude: Iterable[str], kind: str | None = None,
@@ -469,7 +725,7 @@ class AccountPool:
     ) -> tuple[list[Account], bool, float | None]:
         """Returns (free candidates, whether a usable account is merely busy, and the
         earliest time a cooling account comes back, if any)."""
-        now = time.time()
+        now = self.wall_time()
         excluded = set(exclude) | self._kind_blocked(kind, now)
         free: list[Account] = []
         busy = False
@@ -482,7 +738,7 @@ class AccountPool:
             if not acc.is_available(now):  # cooling down
                 back_at = acc.cooldown_until if back_at is None else min(back_at, acc.cooldown_until)
                 continue
-            if acc.id in self._probing or self._inflight[acc.id] >= self.max_concurrency:
+            if self.maintenance_pending(acc.id) or self._inflight[acc.id] >= self.max_concurrency:
                 busy = True
                 continue
             free.append(acc)
@@ -491,7 +747,7 @@ class AccountPool:
     def has_alternative(self, exclude: Iterable[str], kind: str | None = None, *,
                         media_request: ImageRequest | VideoRequest | None = None) -> bool:
         """Busy accounts can free up, but do not route retries to cooling accounts."""
-        now = time.time()
+        now = self.wall_time()
         excluded = set(exclude) | self._kind_blocked(kind, now)
         return any(a.id not in excluded and a.is_available(now) and self._eligible(a,now)
                    and (media_request is None or self.supports_media(a, media_request))
@@ -500,12 +756,12 @@ class AccountPool:
     def _reserve(self, free: list[Account], hint: str | None) -> Account:
         acc = self.strategy.choose(free, hint)
         self._inflight[acc.id] += 1
-        acc.last_used_at = time.time()
+        acc.last_used_at = self.wall_time()
         return acc
 
     def _fail_fast(self, deadline: float, *, busy: bool, back_at: float | None) -> None:
         remaining = deadline - time.monotonic()
-        back_in = None if back_at is None else back_at - time.time()
+        back_in = None if back_at is None else back_at - self.wall_time()
         if not busy and back_in is None:
             message = "no usable account in pool"
             raise NoAccountAvailable(message)
@@ -517,7 +773,7 @@ class AccountPool:
 
     def _next_wait(self, deadline: float, back_at: float | None) -> float:
         remaining = deadline - time.monotonic()
-        back_in = None if back_at is None else back_at - time.time()
+        back_in = None if back_at is None else back_at - self.wall_time()
         if back_in is None:
             return remaining
         return min(remaining, max(back_in, 0.05))
@@ -536,32 +792,37 @@ class AccountPool:
                 self._fail_fast(deadline, busy=busy, back_at=back_at)
                 # Wake on release, or when the soonest cooldown ends (nothing notifies that).
                 wait = self._next_wait(deadline, back_at)
+                self._customer_waiters += 1
                 try:
                     await asyncio.wait_for(self._cond.wait(), timeout=wait)
                 except asyncio.TimeoutError:
                     continue
+                finally:
+                    self._customer_waiters -= 1
 
     async def release(self, account: Account, error: BaseException | None = None, *,
-                      scope: str | None = None) -> None:
+                      scope: str | None = None, epoch: object | None = None) -> None:
         async with self._cond:
             self._inflight[account.id] = max(0, self._inflight[account.id] - 1)
             # Re-login may replace the credentials in place while an older
             # request is outstanding. Its 401 must not quarantine the new login.
             if (not self.login_pending(account.id) and self.get(account.id) is account
-                    and (scope is None or self.readiness_scope(account) == scope)):
+                    and (scope is None or self.readiness_scope(account) == scope)
+                    and (epoch is None or self.readiness(account).epoch is epoch)
+                    and not isinstance(error, (asyncio.CancelledError, GeneratorExit))):
                 self._apply_result(account, error)
             self._cond.notify_all()
         await self.persist()
 
     def _apply_result(self, acc: Account, error: BaseException | None) -> None:
-        now = time.time()
+        now = self.wall_time()
         if isinstance(error, AccountUnavailable):
             # A missing/stale media control is not an authentication failure.
             row = self.readiness(acc)
             if error.category == "profile_required":
                 row.state = row.reason = "profile_required"
             row.media = MediaEvidence(temporary_error=True)
-            row.next_monotonic = time.monotonic() + 15
+            row.next_monotonic = self.monotonic() + 15
             row.next_probe_at = now + 15
             return
         if error is None:
@@ -605,17 +866,19 @@ class AccountPool:
     async def _leased(self, acc: Account, req: ImageRequest | VideoRequest | None) -> AsyncIterator[Lease]:
         lease = Lease(acc)
         scope = self.readiness_scope(acc)
+        epoch = self.readiness(acc).epoch
         try:
             with self._media_authorization(acc, req):
                 yield lease
-        except (asyncio.CancelledError, GeneratorExit):
-            # Client went away; not the account's fault.
+        except (asyncio.CancelledError, GeneratorExit) as exc:
+            # Cancellation is neither fresh success nor an account failure.
+            lease.error = exc
             raise
         except BaseException as exc:
             lease.error = lease.error or exc
             raise
         finally:
-            await self.release(acc, lease.error, scope=scope)
+            await self.release(acc, lease.error, scope=scope, epoch=epoch)
 
     @_asynccontextmanager
     async def lease_account(self, account_id: str, *,
@@ -632,11 +895,11 @@ class AccountPool:
                     raise AccountUnavailable(category="account")
                 if media_request is not None and not self.supports_media(acc, media_request):
                     raise AccountUnavailable(category="model_unverified")
-                if acc.id in self._probing or self._inflight[acc.id] >= self.max_concurrency:
+                if self.maintenance_pending(acc.id) or self._inflight[acc.id] >= self.max_concurrency:
                     message = "the account is busy with other requests, try again later"
                     raise Conflict(message)
                 self._inflight[acc.id] += 1
-                acc.last_used_at = time.time()
+                acc.last_used_at = self.wall_time()
             async with self._leased(acc, media_request) as lease:
                 yield lease
 
