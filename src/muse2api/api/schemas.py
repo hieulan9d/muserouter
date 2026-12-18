@@ -75,7 +75,7 @@ ReferenceSource = str | MediaReferenceInput
 class _MediaRequest(_Lenient):
     aspect_ratio: str | None = Field(default=None, description="V2 ratio alias for size: 9:16, 16:9, 1:1, 4:3, 3:4 or 21:9.")
     reference_images: list[ReferenceSource] = Field(default_factory=list, max_length=10, repr=False,
-        description="V2 only. Includes any first/last frame in the limit of 10. Requires exact channel support.")
+        description="Up to ten images including reserved frames. Default chat uses prompt-based roles.")
 
 
 class ImageGenerationRequest(_MediaRequest):
@@ -128,12 +128,12 @@ class VideoCreateRequest(_MediaRequest):
 
 
 class ImagePreflightRequest(ImageGenerationRequest):
-    model: Literal["muse-image-2.0"]
+    model: Literal["muse-image-2.0", "muse-image"]
     describe_only: bool = Field(default=False, description="Do not decode inline media. Verify uploaded metadata only.")
 
 
 class VideoPreflightRequest(VideoCreateRequest):
-    model: Literal["muse-video-2.0"]
+    model: Literal["muse-video-2.0", "muse-video"]
     describe_only: bool = Field(default=False, description="Do not decode inline media. Verify uploaded metadata only.")
 
 

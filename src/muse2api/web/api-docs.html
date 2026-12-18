@@ -21,7 +21,7 @@ aside{border-left:3px solid #ff873a;padding:10px 16px;background:#241e1b;color:#
 </style>
 <header><div><b class="logo">MR</b><strong>MuseRouter</strong><a href="#bat-dau">API v1</a><a href="#python">Mẫu Python ↓</a></div></header>
 <main><nav aria-label="Mục lục">
-<a href="#bat-dau">01　Kết nối</a><a href="#video">02　Tạo video</a><a href="#anh">03　Tạo ảnh</a><a href="#ket-qua">04　Nhận kết quả</a><a href="#python">05　Mẫu Python</a><a href="#chat">06　Chat</a><a href="#v2">07　Muse 2</a><a href="#loi">08　Xử lý lỗi</a>
+<a href="#bat-dau">01　Kết nối</a><a href="#video">02　Tạo video</a><a href="#anh">03　Tạo ảnh</a><a href="#ket-qua">04　Nhận kết quả</a><a href="#python">05　Mẫu Python</a><a href="#chat">06　Chat</a><a href="#v2">07　Phiên bản cố định</a><a href="#loi">08　Xử lý lỗi</a>
 </nav><article>
 <section id="bat-dau"><small>Tài liệu tích hợp / API v1</small>
 <h1>Kết nối với MuseRouter</h1>
@@ -43,9 +43,20 @@ curl -sS "$MUSEROUTER_BASE_URL/videos" \
   -H "Content-Type: application/json" \
   -d '{"model":"muse-video","prompt":"Tạo video dài 30 giây về một chú mèo màu cam đang chạy trên bãi biển, tỷ lệ 9:16."}'</pre></figure>
 <p>Để tạo video từ một ảnh khung đầu, thêm trường <code>image</code> với URL HTTPS mà Router đọc được hoặc chuỗi <code>data:image/jpeg;base64,…</code>. Đường dẫn ổ cứng trên máy khách không dùng được.</p>
+<h3>Gửi nhiều tệp tham chiếu</h3>
+<p>Chọn <code>muse-video</code> cho model mặc định của Muse. Router nhận tối đa 10 ảnh, 5 video và 5 tệp âm thanh, tổng 100 MiB. Mỗi ảnh hoặc audio tối đa 20 MiB, video tối đa 50 MiB. Mỗi clip hoặc audio dài tối đa 60 giây và tổng mỗi loại tối đa 120 giây. Khả năng thực tế còn tùy phiên Muse.</p>
+<figure><figcaption>JSON · thay các URL mẫu bằng tệp của bạn</figcaption><pre>{
+  "model": "muse-video",
+  "prompt": "Tạo video dài 30 giây. Dùng @Linh làm nhân vật, chuyển động theo @Mau và giọng theo @Giong.",
+  "reference_images": [{"source":"https://example.com/linh.jpg","role":"character","name":"Linh","order":0}],
+  "reference_videos": [{"source":"https://example.com/mau.mp4","role":"motion","name":"Mau","order":1}],
+  "reference_audios": [{"source":"https://example.com/giong.wav","role":"voice","name":"Giong","order":2}]
+}</pre></figure>
+<p>Có thể gửi chuỗi data URL hoặc đối tượng chứa <code>file_id</code> từ <code>POST /v1/files</code> thay cho <code>source</code>. Dùng cùng API key. Nếu khai báo order, đánh số liên tục từ 0 cho tất cả tệp. Ảnh khung đầu tính trong giới hạn 10 ảnh. Router ghi vai trò vào prompt. Muse có thể diễn giải âm thanh khác tệp gốc.</p>
+<p>Gửi cùng JSON đến <code>POST /v1/media/preflight</code> để kiểm tra trước. Với model mặc định, <code>available: true</code> chỉ báo đầu vào hợp lệ và có phiên chat. Trường <code>verification: unverified</code> cho biết chưa xác minh phiên bản. Kiểm tra trước không tải URL bên ngoài. Dùng data URL hoặc file_id để kiểm tra đủ tệp. Nếu thấy <code>attachment_unverified</code>, Router đã dừng trước khi gửi prompt.</p>
 <figure><figcaption>Phản hồi minh họa · lưu id</figcaption><pre>{"id":"task_0123456789abcdef","status":"queued","progress":0}</pre></figure></section>
 <section id="anh"><h2>03　Tạo ảnh</h2><code>POST /v1/images/generations</code>
-<p>Dùng <code>async: true</code> để nhận mã tác vụ và tra kết quả sau. Có thể thêm <code>image</code> để gửi ảnh tham chiếu. Với yêu cầu đồng bộ, đọc trực tiếp <code>data[0].url</code>.</p>
+<p>Dùng <code>async: true</code> để nhận mã tác vụ và tra kết quả sau. Để gửi tối đa 10 ảnh tham chiếu, dùng <code>reference_images</code> như mẫu trên với <code>model: muse-image</code> và n=1. Bỏ trường video và audio. Trường <code>image</code> cũ nhận tối đa 4 ảnh. Với yêu cầu đồng bộ, đọc trực tiếp <code>data[0].url</code>.</p>
 <figure><figcaption>Bash · tạo một ảnh, có thể tiêu tốn hạn mức</figcaption><pre>IMAGE_KEY=$(uuidgen)
 echo "$IMAGE_KEY"
 curl -sS "$MUSEROUTER_BASE_URL/images/generations" \
@@ -127,8 +138,8 @@ with requests.get(link, stream=True, timeout=90, allow_redirects=False) as r:
 <section id="chat"><h2>06　Chat</h2><code>POST /v1/chat/completions</code>
 <p>Dùng cùng header Authorization và Content-Type JSON. Đọc <code>choices[0].message.content</code> khi tắt streaming.</p>
 <figure><figcaption>JSON · nội dung yêu cầu</figcaption><pre>{"model":"muse-chat","stream":false,"messages":[{"role":"user","content":"Viết lời giới thiệu ngắn cho một video mèo cam."}]}</pre></figure></section>
-<section id="v2"><h2>07　Kiểm tra Muse 2</h2>
-<p>Danh sách model chưa đảm bảo có tài khoản hỗ trợ. Trước khi tạo với <code>muse-video-2.0</code> hoặc <code>muse-image-2.0</code>, gửi cấu hình dự kiến đến <code>POST /v1/media/preflight</code>. Lệnh sau chỉ kiểm tra khả năng.</p>
+<section id="v2"><h2>07　Khi cần đúng phiên bản Muse 2</h2>
+<p>Nên dùng <code>muse-video</code> và <code>muse-image</code> cho chat mặc định. Hai tên có đuôi -2.0 chỉ dùng khi cần đúng phiên bản. Trước khi tạo với <code>muse-video-2.0</code> hoặc <code>muse-image-2.0</code>, gửi cấu hình dự kiến đến <code>POST /v1/media/preflight</code>. Lệnh sau chỉ kiểm tra khả năng.</p>
 <figure><figcaption>Bash · kiểm tra Video 2</figcaption><pre>curl -sS "$MUSEROUTER_BASE_URL/media/preflight" \
   -H "Authorization: Bearer $MUSEROUTER_API_KEY" \
   -H "Content-Type: application/json" \

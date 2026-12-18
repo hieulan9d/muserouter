@@ -161,7 +161,20 @@ def run(tmp: Path) -> None:
         expect(loc("#page-chat")).to_be_visible()
         loc('[data-mode="video"]').click()
         expect(loc("#chat-duration")).to_have_value("")
-        loc("#chat-model").select_option("muse-video-2.0")
+        # Production offers default chat only. Exercise retained strict-version
+        # handlers with an explicit opt-in fixture in this offline browser only.
+        def select_strict(kind):
+            selector = loc("#chat-model")
+            expect(selector.locator("option")).to_have_count(1)
+            expect(selector).to_have_value("muse-" + kind)
+            strict = "muse-" + kind + "-2.0"
+            selector.evaluate("(s, id) => s.add(new Option(id,id))", strict)
+            selector.select_option(strict)
+
+        expect(loc("#chat-attach-count")).to_contain_text("0/10")
+        expect(loc("[data-pick-kind=audio]")).to_be_visible()
+        expect(loc("[data-pick-kind=video]")).to_be_visible()
+        select_strict("video")
         expect(loc("#chat-duration")).to_have_value("")
         expect(loc("#chat-duration option:checked")).to_have_text("Theo prompt")
         loc("#chat-duration").select_option("20")
@@ -198,7 +211,7 @@ def run(tmp: Path) -> None:
         expect(loc(".ref-row")).to_have_count(3)
         expect(loc("#chat-send")).to_be_disabled()
         loc('[data-mode="video"]').click()
-        expect(loc("#chat-model")).to_have_value("muse-video-2.0")
+        select_strict("video")
         expect(loc("#chat-duration")).to_have_value("")
         expect(loc("#chat-ratio")).to_have_value("16:9")
         expect(loc("#chat-input")).to_have_value(exact_prompt)
@@ -261,7 +274,7 @@ def run(tmp: Path) -> None:
         assert len(downloads) == 1
         expect(loc("#chat-attach-bar")).to_be_hidden()
         loc('[data-mode="image"]').click()
-        loc("#chat-model").select_option("muse-image-2.0")
+        select_strict("image")
         loc("#chat-file").set_input_files([pic])
         loc("#chat-input").fill("A simple drawing in a square frame.")
         loc("#chat-send").click()
@@ -275,9 +288,10 @@ def run(tmp: Path) -> None:
         loc("#chat-input").fill("A simple drawing in a square frame.")
         loc("#chat-send").click()
         expect(loc("#chat-log .bot").last.locator("img")).to_have_attribute("src", re.compile(r"^/v1/media/"), timeout=15000)
-        assert len(submissions) == 3 and len(submissions[-1]["image"]) == 1
-        assert "reference_images" not in submissions[-1]
+        assert len(submissions) == 3 and len(submissions[-1]["reference_images"]) == 1
+        assert "image" not in submissions[-1]
         loc('[data-mode="video"]').click()
+        select_strict("video")
         loc("#chat-input").fill("Quay cận một chiếc đèn thử lúc bình minh.")
         expect(loc("#chat-duration")).to_have_value("")
         loc("#chat-send").click()
@@ -290,12 +304,19 @@ def run(tmp: Path) -> None:
         assert outcomes[-1]["actual_duration"] > 0
         loc("#chat-model").select_option("muse-video")
         expect(loc("#chat-duration")).to_have_value("")
+        loc("#chat-file").set_input_files(refs)
+        expect(loc("#chat-attach-count")).to_contain_text("1/10")
+        expect(loc("#chat-attach-count")).to_contain_text("1/5")
         loc("#chat-input").fill("Synthetic legacy lamp.")
         loc("#chat-send").click()
         expect(loc("#chat-log .bot").last.locator("video")).to_have_attribute("src", re.compile(r"^/v1/media/"), timeout=30000)
         assert len(submissions) == 5
         assert "duration" not in submissions[-1] and "seconds" not in submissions[-1]
+        assert submissions[-1]["model"] == "muse-video"
+        for order, kind in enumerate(("images", "audios", "videos")):
+            assert submissions[-1]["reference_" + kind][0]["order"] == order
         profile = "unauthorized"
+        loc("#chat-input").fill("Check")
         loc("#chat-refresh").click()
         expect(loc("#login")).to_be_visible()
         assert len(submissions) == 5

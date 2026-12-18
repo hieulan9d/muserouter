@@ -105,3 +105,38 @@ async def test_soft_budget_eventually_allows_one(controller: ResourceController,
             await asyncio.sleep(0.01)
 
     await asyncio.wait_for(asyncio.gather(work(), work()), 1)
+
+@pytest.mark.parametrize("ram,cpu,peak", [(74,20,10),(75,20,7),(80,20,5),(85,20,3),
+                                        (90,20,1),(74,90,5),(75,90,5),(90,90,1)])
+async def test_ten_slots_load(controller, ram, cpu, peak):
+    c = controller
+    c._metrics().update(ram_percent=ram, cpu_percent=cpu)
+    c.configure({"mode":"custom", "max_concurrent":10})
+    order, counts = [], []
+    async def work(i):
+        async with c.slot("video"):
+            order.append(i)
+            counts.append(c.snapshot()["active"])
+            await asyncio.sleep(0.005)
+    await asyncio.wait_for(asyncio.gather(*(work(i) for i in range(40))), 3)
+    assert order == list(range(40))
+    assert max(counts) == peak
+    assert c.snapshot()["waiting"] == c.snapshot()["active"] == 0
+
+
+async def test_ten_critical_ram_resume(controller, monkeypatch):
+    c = controller
+    monkeypatch.setattr(resources, "_MAX_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(resources, "_SAMPLE_SECONDS", 0.01)
+    c.configure({"mode":"custom", "max_concurrent":10})
+    c._metrics()["ram_percent"] = 95
+    async def work():
+        async with c.slot("image"):
+            assert c._metrics()["ram_percent"] < 95
+    task = asyncio.create_task(work())
+    await asyncio.sleep(0.03)
+    assert c.snapshot()["waiting"] == 1
+    with c.probe_slot() as reason:
+        assert reason == "customers"
+    c._metrics()["ram_percent"] = 84
+    await asyncio.wait_for(task, 1)

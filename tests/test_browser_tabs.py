@@ -635,7 +635,7 @@ async def test_browser_persists_actual_input_provenance_before_send(driver, fast
         raise TimeoutError("post-send response lost")
 
     monkeypatch.setattr(driver, "_new_thread", noop)
-    monkeypatch.setattr(driver, "_attach", noop)
+    monkeypatch.setattr(driver, "_attach_checked", noop)
     monkeypatch.setattr(driver, "_send", send)
     with mgr.track_phase(record), pytest.raises(TimeoutError):
         await driver._prepare(tab, "exact browser prompt",

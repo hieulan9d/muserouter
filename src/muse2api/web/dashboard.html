@@ -1026,6 +1026,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
             <textarea id="chat-input" placeholder="Nhập nội dung…" aria-label="Nội dung"></textarea>
             <div class="row">
               <button type="button" class="btn sm" id="chat-pick-btn">Đính kèm</button>
+              <button type="button" class="btn sm" data-pick-kind="video" hidden>Thêm video</button>
+              <button type="button" class="btn sm" data-pick-kind="audio" hidden>Thêm audio</button>
               <input type="file" id="chat-file" multiple hidden aria-label="Đính kèm tệp">
               <span class="attach-count" id="chat-attach-count"></span>
               <span class="spacer"></span>
@@ -1720,8 +1722,13 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     </div>`;
   }
 
-  function poolAvailability(availability) {
+  function poolAvailability(availability, accounts = []) {
     if (!availability || availability.state === "ready") return "";
+    const ramWait = accounts.filter(a => a.readiness?.deferred_reason === "ram" &&
+      !a.readiness.paused && !a.readiness.probing && a.status !== "disabled").length;
+    if (ramWait && availability.reason === "unknown") {
+      return `<p class="reason warn" role="status"><strong>${ramWait} tài khoản đang chờ kiểm tra do thiếu RAM.</strong> Giải phóng bộ nhớ để RAM xuống dưới 85% và kiểm tra giới hạn RAM của MuseRouter. Hệ thống sẽ tự kiểm tra lại.</p>`;
+    }
     const state = availability.state === "unavailable" ? "Pool chưa khả dụng" : "Chưa xác minh được trạng thái pool";
     const reason = ({
       network: "Có dấu hiệu gián đoạn kết nối chung.",
@@ -2183,7 +2190,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const t = poolClock(), counts = {active: 0, quota: 0, cooling: 0, invalid: 0, disabled: 0, unknown: 0};
     for (const a of state.accounts) counts[accState(a, t).key] += 1;
     const chip = (k, label, badge) => counts[k] ? `<span class="badge ${badge}">${label} <b>${counts[k]}</b></span>` : "";
-    $("#acc-summary").innerHTML = poolAvailability(state.poolAvailability) + (state.accounts.length ? [
+    $("#acc-summary").innerHTML = poolAvailability(state.poolAvailability, state.accounts) + (state.accounts.length ? [
       chip("active", "Phiên hoạt động", "b-ok"), chip("quota", "Hết quota", "b-rest"), chip("cooling", "Tạm nghỉ", "b-rest"),
       chip("invalid", "Cần xử lý", "b-verify"), chip("unknown", "Chưa xác minh", "b-verify"), chip("disabled", "Đã tắt", "b-mute"),
     ].join("") : "");
@@ -2959,9 +2966,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       kind === "audio" ? ["reference", "voice", "dialogue", "music", "sfx"] : [];
   }
   function limitsFor(d) {
-    if (isV2(d)) return {image: 10, video: d.mode === "video" ? 5 : 0, audio: d.mode === "video" ? 5 : 0};
     if (d.mode === "chat") return {image: 8, video: 8, audio: 0};
-    return {image: d.mode === "video" ? 1 : 4, video: 0, audio: 0};
+    return {image:10, video:d.mode === "video" ? 5 : 0, audio:d.mode === "video" ? 5 : 0};
   }
   function mimeTypes(d) {
     const limits = limitsFor(d);
@@ -2973,12 +2979,12 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   function validateFiles(d, files) {
     const limits = limitsFor(d), count = counts(files);
     if (d.mode === "chat" && files.length > 8) return "Chat chỉ nhận tối đa 8 tệp.";
-    if (isV2(d) && files.reduce((sum,f) => sum + f.file.size, 0) > 100 * MIB) return "Tổng tệp V2 vượt 100 MiB.";
+    if (d.mode !== "chat" && files.reduce((sum,f) => sum + f.file.size, 0) > 100 * MIB) return "Tổng tệp vượt 100 MiB.";
     for (const k of Object.keys(limits)) {
       if (count[k] > limits[k]) return limits[k] ? `Tối đa ${limits[k]} ${MEDIA_LABEL[k]} trong chế độ này.` :
         `Chế độ này không nhận ${MEDIA_LABEL[k]}.`;
     }
-    if (isV2(d)) {
+    if (d.mode !== "chat") {
       for (const role of ["first_frame", "last_frame", "previous_video"]) {
         if (files.filter(f => f.role === role).length > 1) return `Chỉ nhận một tệp “${MEDIA_ROLES[role]}”.`;
       }
@@ -2988,8 +2994,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       const max = f.kind === "video" ? 50 : 20;
       if (!mimeTypes(d).includes(f.file.type) || !f.file.type.startsWith(f.kind + "/")) return `Tệp ${i+1}: định dạng không phù hợp.`;
       if (!(f.file.size > 0 && f.file.size <= max * MIB)) return `Tệp ${i+1} trống hoặc vượt ${max} MiB.`;
-      if (isV2(d) && !rolesFor(d.mode, f.kind).includes(f.role)) return `Tệp ${i+1}: hãy chọn lại vai trò.`;
-      if (isV2(d) && (!f.name.trim() || f.name.length > 80 || /[\u0000-\u001f\u007f/\\]/.test(f.name))) return `Tệp ${i+1}: cần tên hợp lệ, tối đa 80 ký tự.`;
+      if (d.mode !== "chat" && !rolesFor(d.mode, f.kind).includes(f.role)) return `Tệp ${i+1}: hãy chọn lại vai trò.`;
+      if (d.mode !== "chat" && (!f.name.trim() || f.name.length > 80 || /[\u0000-\u001f\u007f/\\]/.test(f.name))) return `Tệp ${i+1}: cần tên hợp lệ, tối đa 80 ký tự.`;
     }
     return "";
   }
@@ -3039,7 +3045,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       "Chưa có một tài khoản sẵn sàng đã xác minh đúng thời lượng, tỉ lệ, thứ tự, loại và vai trò tệp này."};
   }
   function allowedSeconds(d, value) {
-    return isV2(d) ? Number.isInteger(value) && value >= 4 && value <= 30 : [3,5,10].includes(value);
+    return Number.isInteger(value) && value >= (isV2(d) ? 4 : 3) && value <= 30;
   }
   function readSeconds(value) {
     return value === "" ? null : Number(value);
@@ -3049,7 +3055,9 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   function resolvedVideoTime(d, check) {
     const seconds = check.duration;
     const source = check.duration_source;
-    if (!timeSourceValid(seconds, source) ||
+    const manualChat = !isV2(d) && Number.isInteger(seconds) && seconds >= 1 && seconds <= 60 &&
+      ["prompt", "api", "both"].includes(source);
+    if ((!manualChat && !timeSourceValid(seconds, source)) ||
         (Object.hasOwn(check, "requested_duration") && check.requested_duration !== seconds) ||
         (d.duration === null ? !["prompt", "auto"].includes(source) :
           !["api", "both"].includes(source) || seconds !== d.duration)) {
@@ -3071,14 +3079,14 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       if (d.mode === "video" && d.duration !== null && !allowedSeconds(d, d.duration)) return "Thời lượng không hợp lệ.";
     }
     const error = validateFiles(d, files);
-    if (error || !isV2(d)) return error;
+    if (error || d.mode === "chat") return error;
     for (const kind of ["video","audio"]) {
       const items = files.filter(f => f.kind === kind);
       if (items.some(f => f.duration === null)) return "Đang đọc thời lượng tệp…";
       if (items.some(f => !Number.isFinite(f.duration) || f.duration <= 0 || f.duration > 60)) return "Không đọc được thời lượng hoặc tệp dài hơn 60 giây.";
       if (items.reduce((s,f) => s + f.duration, 0) > 120) return `Tổng thời lượng ${MEDIA_LABEL[kind]} vượt 120 giây.`;
     }
-    return v2Status(d, files, snapshot).error;
+    return isV2(d) ? v2Status(d, files, snapshot).error : "";
   }
   function accountMedia(a) {
     const rows = Object.entries(V2_MODELS).map(([kind, id]) => {
@@ -3108,7 +3116,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     if (d.mode === "video") {
       if (d.duration !== null) body.duration = d.duration;
     } else body.async = true;
-    if (isV2(d)) {
+    if (isV2(d) || (files.length && !(d.mode === "video" && files.length === 1 &&
+        files[0].kind === "image" && files[0].role === "first_frame"))) {
       files.forEach((f,order) => {
         const ref = {source:source(f,order), name:sample ? `ref-${order+1}` : f.name.trim(), role:f.role, order};
         if (f.role === "previous_video") body.previous_video = ref;
@@ -3118,7 +3127,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     return body;
   }
   function samplePrompt(d) {
-    return isV2(d) && d.mode === "video" && d.duration === null ? "Tạo video dài 30 giây, quay cận một chiếc đèn." : "Mô tả mẫu";
+    return d.mode === "video" && d.duration === null ? "Tạo video dài 30 giây, quay cận một chiếc đèn." : "Mô tả mẫu";
   }
   function sampleRequest(d, files) {
     const body = mediaBody(d, files, samplePrompt(d), (f,i) => `<DATA_URL_${i+1}>`, true);
@@ -3223,7 +3232,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const ratios = v2 ? RATIOS : d.mode === "image" ? RATIOS.slice(0,5) : RATIOS.slice(0,3);
     const saved = mediaSettings.get(d.model);
     selectOptions($("#chat-ratio"), ratios, ratios.includes(saved?.ratio) ? saved.ratio : d.mode === "video" ? "9:16" : "1:1");
-    const seconds = v2 ? Array.from({length:27}, (_,i) => i+4) : [3,5,10];
+    const seconds = v2 ? Array.from({length:27}, (_,i) => i+4) : Array.from({length:28}, (_,i) => i+3);
     const advanced = document.createElement("optgroup");
     advanced.label = "Nâng cao · chọn số giây";
     for (const n of seconds) advanced.append(new Option(n + " giây", n));
@@ -3231,9 +3240,9 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     time.replaceChildren(new Option("Theo prompt", ""), advanced);
     time.value = seconds.includes(saved?.duration) ? String(saved.duration) : "";
     $("#chat-file").accept = mimeTypes(d).join(",");
-    $("#chat-file").multiple = v2 || d.mode !== "video";
-    $("#chat-pick-btn").textContent = chatMode ? "Đính kèm" : v2 && d.mode === "video" ? "Ảnh, clip, âm thanh" :
-      d.mode === "image" ? "Ảnh tham chiếu" : "Ảnh khung đầu";
+    $("#chat-file").multiple = true;
+    $("#chat-pick-btn").textContent = chatMode ? "Đính kèm" : "Thêm ảnh";
+    for (const button of $$("[data-pick-kind]")) button.hidden = d.mode !== "video";
     $("#chat-send").textContent = chatMode ? "Gửi" : d.mode === "video" ? "Tạo video" : "Tạo ảnh";
     $("#chat-input").placeholder = chatMode ? "Nhập nội dung… (Enter để gửi, Shift+Enter xuống dòng)" :
       d.mode === "image" ? "Mô tả ảnh muốn tạo…" : "Mô tả video muốn tạo…";
@@ -3252,7 +3261,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     $("#chat-panel").classList.toggle("media-mode", mode !== "chat");
     $("#chat-time").hidden = mode !== "video";
     const model = selections.get(mode);
-    selectOptions($("#chat-model"), mode === "chat" ? [] : ["muse-" + mode,V2_MODELS[mode]], model || "muse-" + mode);
+    selectOptions($("#chat-model"), mode === "chat" ? [] : ["muse-" + mode], model || "muse-" + mode);
     setMediaModel();
   }
   function updateComposer() {
@@ -3268,8 +3277,9 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       }
       parts.push("Số liệu bên dưới là trần kiểm tra của Router, không phải hạn mức của Muse." + (status.mock ? " Tối đa 10 tệp khi mô phỏng." : ""));
     }
+    if (d.mode !== "chat" && !isV2(d) && files.length) parts.push("Giới hạn hiển thị là của Router. Vai trò tệp được mô tả trong prompt.");
     if (d.mode === "video" && !isV2(d) && d.duration === null) {
-      parts.push("Model cũ dùng hành vi mặc định của Router; không phân tích số giây trong prompt như V2.");
+      parts.push("Ghi thời lượng trong prompt, ví dụ “Tạo video dài 30 giây”. Muse tự chọn model.");
     }
     if (problem) parts.push(problem);
     $("#media-state").hidden = !parts.length;
@@ -3277,13 +3287,13 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     $("#media-state").classList.toggle("blocked", !!problem);
     const remaining = Object.keys(caps).filter(k => caps[k] || n[k]).map(k =>
       `${MEDIA_LABEL[k]}: ${n[k]}/${caps[k]} (còn ${Math.max(0,caps[k]-n[k])})`);
-    if (isV2(d)) remaining.push(`${(files.reduce((s,f) => s+f.file.size,0) / MIB).toFixed(1)}/100 MiB`);
+    if (d.mode !== "chat") remaining.push(`${(files.reduce((s,f) => s+f.file.size,0) / MIB).toFixed(1)}/100 MiB`);
     $("#chat-attach-count").textContent = d.mode === "chat" ? `${files.length}/8 tệp` : remaining.join(" · ");
     $("#chat-send").disabled = chat.busy || !!problem || (d.mode !== "chat" && !!pendingMedia);
     $("#chat-example").disabled = !!validateFiles(d, files);
     $("#media-pending").hidden = !pendingMedia;
     $("#pending-note").textContent = pendingMedia ? `${pendingMedia.model} · ${pendingMedia.id || "Đã ghi mã đối soát"} · Chưa xác nhận kết quả. Không tự gửi lại. ` : "";
-    for (const el of $$("#media-options select,#chat-new,#chat-refresh,#pending-check,#pending-leave,#chat-pick-btn,#chat-tabs button,#chat-attach-bar button,#chat-attach-bar input,#chat-attach-bar select")) {
+    for (const el of $$("#media-options select,#chat-new,#chat-refresh,#pending-check,#pending-leave,#chat-pick-btn,[data-pick-kind],#chat-tabs button,#chat-attach-bar button,#chat-attach-bar input,#chat-attach-bar select")) {
       el.disabled = chat.busy || el.dataset.boundary === "true";
     }
   }
@@ -3292,7 +3302,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     bar.hidden = !list.length;
     bar.innerHTML = list.map((a,i) => {
       const name = `Tệp ${i+1}`;
-      const roles = rolesFor(d.mode, a.kind);
+      const roles = rolesFor(d.mode, a.kind).filter(role => isV2(d) || role !== "previous_video");
       const title = `${name} · ${MEDIA_LABEL[a.kind]} · ${(a.file.size / MIB).toFixed(2)} MiB`;
       const preview = a.kind === "image" ?
         `<img src="${esc(a.url)}" alt="${name}" role="button" tabindex="0" data-preview title="Xem ảnh">` :
@@ -3302,7 +3312,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         ${preview}
         <div class="ref-title">
           <span title="${esc(a.file.name)}">${esc(a.file.name || name)}</span>
-          ${isV2(d) ? `<input type="text" data-ref-name aria-label="Tên ${name}" maxlength="80" value="${esc(a.name)}">
+          ${d.mode !== "chat" ? `<input type="text" data-ref-name aria-label="Tên ${name}" maxlength="80" value="${esc(a.name)}">
           <select data-ref-role aria-label="Vai trò ${name}">${roles.includes(a.role) ? "" : '<option value="">Chọn vai trò</option>'}
             ${roles.map(role => `<option value="${role}" ${role === a.role ? "selected" : ""}>${MEDIA_ROLES[role]}</option>`).join("")}
           </select>` : `<span>${d.mode === "video" ? "Khung đầu" : "Đính kèm"}</span>`}
@@ -3463,6 +3473,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     output_ratio_mismatch: "Tỉ lệ tệp trả về không đúng yêu cầu.",
     profile_required: "Cần hoàn tất hồ sơ Muse.",
     model_unverified: "Chưa xác minh model này.",
+    attachment_unverified: "Muse chưa nhận đủ tệp. Chưa gửi lệnh tạo. Kiểm tra từng tệp và số lượng.",
     media_model_unverified: "Chưa xác minh model này.",
     combination_unsupported: "Tổ hợp này chưa có bằng chứng hỗ trợ.",
     media_combination_unsupported: "Tổ hợp này chưa có bằng chứng hỗ trợ.",
@@ -3666,7 +3677,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   }
   async function checkCapabilities() {
     const d = mediaDraft(), files = [...chat.attachments];
-    if (!isV2(d)) return loadTestApi();
+    if (d.mode === "chat") return loadTestApi();
     if (chat.busy) return;
     const error = validateFiles(d,files);
     if (error) return toast(error);
@@ -3683,6 +3694,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       const body = await encodeMediaBody(mediaBody(d,files,text,f=>f.file));
       const result = await preflightMedia(d,body,credential);
       const status = result.available === true && result.verification === "mock" ? "Đạt trong mô phỏng." :
+        result.available === true && !isV2(d) ? `Đã kiểm tra ${result.references.length} tệp. Phiên chat sẵn sàng. Muse kiểm tra lại tệp khi tải lên.` :
         result.available === true && result.verification === "verified" ? "Router xác nhận khả năng tại thời điểm kiểm tra." :
         "Chưa thể gửi. " + mediaError(result.reason);
       const checked = Number.isFinite(result.checked_at) ? " · " + healthTimestamp(result.checked_at) : "";
@@ -3787,10 +3799,16 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const tab = e.target.closest(".chat-tab[data-mode]");
     if (tab) setChatMode(tab.dataset.mode);
   });
-  $("#chat-pick-btn").addEventListener("click", () => $("#chat-file").click());
+  function pickFiles(kind) {
+    const input = $("#chat-file");
+    input.accept = mimeTypes(mediaDraft()).filter(type => !kind || type.startsWith(kind + "/")).join(",");
+    input.click();
+  }
+  $("#chat-pick-btn").addEventListener("click", () => pickFiles(chat.mode === "chat" ? null : "image"));
+  for (const button of $$("[data-pick-kind]")) button.addEventListener("click", () => pickFiles(button.dataset.pickKind));
   $("#chat-file").addEventListener("change", (e) => {
-    const files = e.target.files;
-    if (files && files.length) guarded(() => addAttachments(files));
+    const files = Array.from(e.target.files || []);
+    if (files.length) guarded(() => addAttachments(files));
     e.target.value = "";
   });
   $("#chat-attach-bar").addEventListener("click", attachmentAction);

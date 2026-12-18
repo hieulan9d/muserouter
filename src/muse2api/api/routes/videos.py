@@ -16,7 +16,7 @@ from ...services.container import Services
 from ...services.events import current_job_id
 from ...services.tasks import note_media_phase
 from ..deps import get_services, public_base, require_api_key, submission_key
-from ..media_inputs import check_legacy
+from ..media_inputs import chat_prompt, chat_references, check_legacy, ratio
 from ..media_v2 import V2_DURATION_ERROR_DOC, V2_PARAMETERS, VIDEO_JOB_DOC, check_task_scope, submit_v2
 from ..media_v2 import task_view as _task_view
 from ..schemas import VideoCreateRequest
@@ -48,11 +48,21 @@ async def create_video(body: VideoCreateRequest, request: Request,
     spec = resolve_model(body.model, "video")
     if spec.id == VIDEO_V2:
         return await submit_v2(body, request, svc)
-    check_legacy(body)
+    refs = []
+    if body.reference_images or body.reference_videos or body.reference_audios or body.previous_video:
+        if body.previous_video:
+            raise InvalidRequest("Use reference_videos for default chat. Continuation requires V2.",
+                                 code="unsupported_reference")
+        resolve_video_duration(body.prompt, body.duration, body.seconds, chat=True)
+        refs = await chat_references(body, request, svc)
+    else:
+        check_legacy(body)
     request.state.model = body.model or spec.id
-    frame_ref = body.image or body.input_reference
+    frame_ref = None if refs else body.image or body.input_reference
     first_frame = InputImage(*(await load_image_ref(frame_ref))) if frame_ref else None
-    body = body.model_copy(update={"image": None, "input_reference": None})
+    body = body.model_copy(update={"image": None, "input_reference": None, "reference_images": [],
+                                  "reference_videos": [], "reference_audios": [],
+                                  "size": ratio(body) if body.aspect_ratio else body.size})
     base = public_base(request)
     duration = body.duration or body.seconds or 5
     prompt_tokens = max(1, len(body.prompt) // 4)
@@ -71,7 +81,7 @@ async def create_video(body: VideoCreateRequest, request: Request,
             progress(pct)
             svc.events.update_job(job_id, stage="generating", progress=pct)
 
-        req = VideoRequest(prompt=body.prompt, model=spec.id, size=body.size,
+        req = VideoRequest(prompt=chat_prompt(body.prompt, refs), model=spec.id, size=body.size, references=refs,
                            duration=body.duration or body.seconds, first_frame=first_frame,
                            timeout=svc.settings.video_timeout, on_progress=on_prog)
         tok = current_job_id.set(job_id)
@@ -101,8 +111,11 @@ async def create_video(body: VideoCreateRequest, request: Request,
         finally:
             current_job_id.reset(tok)
 
-    request_meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
-                    "duration": body.duration or body.seconds, "has_first_frame": bool(first_frame)}
+    request_meta: dict[str, Any] = {
+        "model": spec.id, "prompt": body.prompt, "size": body.size, "duration": body.duration or body.seconds,
+        "has_first_frame": bool(first_frame or (refs and refs[0].role == "first_frame")),
+        "references": len(refs) + int(first_frame is not None),
+    }
     key = submission_key(request)
     if key and (existing := svc.tasks.find_persisted_by_key("video", key)):
         if existing.request.get("model") == VIDEO_V2:

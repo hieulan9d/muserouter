@@ -511,7 +511,7 @@
             "type": "string"
           },
           "reference_images": {
-            "description": "V2 only. Includes any first/last frame in the limit of 10. Requires exact channel support.",
+            "description": "Up to ten images including reserved frames. Default chat uses prompt-based roles.",
             "items": {
               "anyOf": [
                 {
@@ -625,7 +625,10 @@
             "title": "Image"
           },
           "model": {
-            "const": "muse-image-2.0",
+            "enum": [
+              "muse-image-2.0",
+              "muse-image"
+            ],
             "title": "Model",
             "type": "string"
           },
@@ -642,7 +645,7 @@
             "type": "string"
           },
           "reference_images": {
-            "description": "V2 only. Includes any first/last frame in the limit of 10. Requires exact channel support.",
+            "description": "Up to ten images including reserved frames. Default chat uses prompt-based roles.",
             "items": {
               "anyOf": [
                 {
@@ -1140,7 +1143,7 @@
             "type": "array"
           },
           "reference_images": {
-            "description": "V2 only. Includes any first/last frame in the limit of 10. Requires exact channel support.",
+            "description": "Up to ten images including reserved frames. Default chat uses prompt-based roles.",
             "items": {
               "anyOf": [
                 {
@@ -1262,7 +1265,10 @@
             "title": "Input Reference"
           },
           "model": {
-            "const": "muse-video-2.0",
+            "enum": [
+              "muse-video-2.0",
+              "muse-video"
+            ],
             "title": "Model",
             "type": "string"
           },
@@ -1302,7 +1308,7 @@
             "type": "array"
           },
           "reference_images": {
-            "description": "V2 only. Includes any first/last frame in the limit of 10. Requires exact channel support.",
+            "description": "Up to ten images including reserved frames. Default chat uses prompt-based roles.",
             "items": {
               "anyOf": [
                 {
@@ -2073,7 +2079,9 @@
               "schema": {
                 "discriminator": {
                   "mapping": {
+                    "muse-image": "#/components/schemas/ImagePreflightRequest",
                     "muse-image-2.0": "#/components/schemas/ImagePreflightRequest",
+                    "muse-video": "#/components/schemas/VideoPreflightRequest",
                     "muse-video-2.0": "#/components/schemas/VideoPreflightRequest"
                   },
                   "propertyName": "model"

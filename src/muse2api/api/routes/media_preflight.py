@@ -66,14 +66,15 @@ class PreflightResponse(BaseModel):
 
 
 def _limits(model: str, mock: bool) -> dict[str, Any]:
-    image = model == IMAGE_V2
+    image = model in (IMAGE_V2, "muse-image")
     return {
         "scope": "router_ceilings_not_provider_grants",
         "max_images": 10, "max_videos": 0 if image else 5, "max_audios": 0 if image else 5,
         "max_total_bytes": MAX_TOTAL_BYTES, "max_reference_bytes": _LIMITS,
         "max_reference_seconds": MAX_SECONDS, "max_total_seconds_per_kind": MAX_TOTAL_SECONDS_PER_KIND,
         "ratios": V2_RATIOS,
-        **({"n": 1} if image else {"min_seconds": MIN_VIDEO_SECONDS, "max_seconds": MAX_VIDEO_SECONDS,
+        **({"n": 1} if image else {"min_seconds": 1 if model == "muse-video" else MIN_VIDEO_SECONDS,
+                                  "max_seconds": 60 if model == "muse-video" else MAX_VIDEO_SECONDS,
                                   "allow_auto": True}),
         **({"max_total_files": 10} if mock else {}),
     }
@@ -110,11 +111,14 @@ async def preflight(body: PreflightRequest, request: Request,
     if isinstance(body, ImagePreflightRequest) and body.background == "transparent":
         raise InvalidRequest("V2 chưa hỗ trợ tách nền.", code="unsupported_background")
     size = ratio(body)
-    intent = (resolve_video_duration(body.prompt, body.duration, body.seconds)
+    intent = (resolve_video_duration(body.prompt, body.duration, body.seconds, chat=model == "muse-video")
               if isinstance(body, VideoPreflightRequest) else None)
     seconds = intent.seconds if intent else None
     mock = svc.driver.name == "mock" and not svc.driver.requires_account
-    if mock and len(sources) > 10:
+    default_chat = model in ("muse-image", "muse-video")
+    if default_chat and isinstance(body, VideoPreflightRequest) and body.previous_video:
+        raise InvalidRequest("Continuation requires V2.", code="unsupported_reference")
+    if mock and not default_chat and len(sources) > 10:
         raise InvalidRequest("Bộ mô phỏng chấp nhận tối đa 10 tệp tổng cộng.", code="reference_limit")
     scope = credential_scope(request)
     remote: set[int] = set()
@@ -161,6 +165,10 @@ async def preflight(body: PreflightRequest, request: Request,
     evidence: dict[str, Any] = {}
     if len(actual) != len(rows):
         state, reason = "unknown", "reference_metadata_unverified"
+    elif default_chat:
+        pool = svc.pool.availability("video" if model == "muse-video" else "image")
+        state, reason = ("ready", None) if mock or pool["state"] == "ready" else ("unknown", pool.get("reason"))
+        warnings.append("Kiểm tra đầu vào và phiên chat. Muse sẽ kiểm tra tệp khi tải lên. Không xác minh phiên bản model.")
     elif mock and svc.gateway.media_available(model):
         state, reason = "ready", None
         warnings.append("Chỉ mô phỏng; không chứng minh Muse web.")
@@ -176,8 +184,8 @@ async def preflight(body: PreflightRequest, request: Request,
     return PreflightResponse(
         model=model, size=size, duration=seconds, requested_duration=seconds,
         duration_source=intent.source if intent else None, available=state == "ready", state=state,
-        verification=("mock" if mock else "verified") if state == "ready" else "unverified",
+        verification=("mock" if mock else "unverified" if default_chat else "verified") if state == "ready" else "unverified",
         reason=reason, checked_at=int(time.time()), evidence_checked_at=evidence.get("checked_at"),
-        retry_after_seconds=evidence.get("retry_after_seconds"), limits=_limits(model, mock),
+        retry_after_seconds=evidence.get("retry_after_seconds"), limits=_limits(model, mock and not default_chat),
         warnings=warnings, references=[CheckedReference(**row) for row in rows],
     )

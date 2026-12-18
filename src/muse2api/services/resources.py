@@ -109,7 +109,16 @@ class ResourceController:
         cap = self._settings.max_concurrent
         budget = self._settings.ram_mb
         rss = metrics["process_mb"] + metrics["children_mb"]
-        if metrics["ram_percent"] >= 85 or (budget and rss >= budget):
+        ram = metrics["ram_percent"]
+        if budget and rss >= budget:
+            return 0, "paused"
+        if self._settings.mode == "custom" and cap == 10:
+            if ram >= 95:
+                return 0, "paused"
+            for threshold, slots in ((90, 1), (85, 3), (80, 5), (75, 7)):
+                if ram >= threshold:
+                    return min(slots, 5) if metrics["cpu_percent"] >= 90 else slots, "reduced"
+        elif ram >= 85:
             return 0, "paused"
         if metrics["ram_percent"] >= 75 or metrics["cpu_percent"] >= 90:
             return max(1, cap // 2), "reduced"
@@ -169,10 +178,12 @@ class ResourceController:
             while self._waiting[0] is not ticket:
                 await ticket.wait()
             while True:
-                limit, pressure = self._capacity(self._metrics())
+                metrics = self._metrics()
+                limit, pressure = self._capacity(metrics)
                 # A soft budget below the idle footprint must not deadlock the queue.
                 occupied = self._active + int(self._probe_active)
-                if occupied < limit or (not occupied and loop.time() >= deadline):
+                if occupied < limit or (not occupied and metrics["ram_percent"] < 95
+                                        and loop.time() >= deadline):
                     break
                 ticket.clear()
                 if pressure == "normal":
@@ -187,8 +198,12 @@ class ResourceController:
         finally:
             self._waiting.remove(ticket)
             self._notify_head()
+        started = time.time()
+        start_rss = metrics["process_mb"]
         try:
             yield
         finally:
             self._active -= 1
             self._notify_head()
+            log.info("Finished %s started_at=%s router_rss_start_mb=%s router_rss_end_mb=%s",
+                     kind, started, start_rss, round(_rss(psutil.Process()) / 1048576, 1))

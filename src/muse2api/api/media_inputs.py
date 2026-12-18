@@ -11,7 +11,7 @@ from typing import Any
 from starlette.datastructures import FormData, UploadFile
 
 from ..accounts.media import ROLES
-from ..core.media_refs import MAX_IMAGE_BYTES, MAX_TOTAL_BYTES
+from ..core.media_refs import MAX_IMAGE_BYTES, MAX_TOTAL_BYTES, MediaReference, load_references
 from ..core.models import V2_RATIOS
 from ..errors import InvalidRequest
 from .schemas import ImageGenerationRequest, MediaReferenceInput, ReferenceSource, VideoCreateRequest
@@ -20,6 +20,26 @@ Source = dict[str, str | bytes]
 MediaBody = ImageGenerationRequest | VideoCreateRequest
 _ALIAS = re.compile(r"[^\W\d][\w-]{0,63}", re.UNICODE)
 _ALIAS_USE = re.compile(r"(?<![\w.@])@([^\W\d][\w-]*)", re.UNICODE)
+
+
+async def chat_references(body: MediaBody, request: Any, svc: Any) -> list[MediaReference]:
+    """Validate full payload before any browser dispatch, including scoped file handles."""
+    from .deps import credential_scope
+
+    sources = ordered_sources(body)
+    validate_aliases(body.prompt, sources)
+    scope = credential_scope(request)
+    return await load_references(sources, resolve_upload=lambda file_id, kind, limit:
+                                 svc.uploads.acquire(scope, file_id, expected_kind=kind, limit=limit))
+
+
+def chat_prompt(prompt: str, refs: list[MediaReference]) -> str:
+    # The default web composer supports role instructions through text only.
+    labels = [f"{i}. {ref.kind} ({ref.role})" + (f" @{ref.name}" if ref.name else "")
+              for i, ref in enumerate(refs, 1)]
+    if not any(ref.name or ref.role != "reference" for ref in refs):
+        return prompt
+    return prompt + "\n\nAttachments in order:\n" + "\n".join(labels)
 
 
 def check_legacy(body: MediaBody) -> None:

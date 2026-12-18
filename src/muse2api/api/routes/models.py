@@ -22,6 +22,14 @@ async def list_models(svc: Annotated[Services, Depends(get_services)]) -> dict[s
     ]
     for item in data:
         model = item["id"]
+        if model in ("muse-video", "muse-image"):
+            video = model == "muse-video"
+            item["contract"] = {
+                "scope": "router_ceilings_not_provider_grants", "selection": "automatic",
+                "preflight": True, "uploaded_files": True, "authenticated_result": False,
+                "max_images": 10, "max_videos": 5 if video else 0, "max_audios": 5 if video else 0,
+                "image_field_max": 1 if video else 4,
+            }
         if model not in MEDIA_V2:
             continue
         image = model == IMAGE_V2

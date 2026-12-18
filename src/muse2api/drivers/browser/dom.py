@@ -319,6 +319,37 @@ CLICK_SEND = """(() => {
 INPUT_EMPTY = f"!(document.querySelector({q(INPUT)}) || {{value: ''}}).value"
 
 
+# Count rendered attachment controls, never input.files (the local selection).
+# Limit the search to the composer so an earlier assistant result cannot count.
+COMPOSER_FILES = r"""(() => {
+  if (!['https://muse.ai','https://www.muse.ai'].includes(location.origin)) return null;
+  const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+  const inputs = [...document.querySelectorAll('textarea')].filter(visible);
+  if (inputs.length !== 1) return null;
+  let root = inputs[0].parentElement;
+  for (let depth=0; root && root !== document.body && depth < 10; depth++,root=root.parentElement) {
+    if (root.querySelector('[data-testid^="hatch-chat-attachment-presentation-"],[class*="hatch-agent-bubble-bg"]')) break;
+    const remove = [...root.querySelectorAll('button,[role=button]')].filter(b =>
+      visible(b) && /^(?:remove|delete|gỡ|xóa|xoá|移除|删除)(?:$|[ _-](?:file|attachment|image|audio|video|photo|tệp|ảnh|input_))/i.test(
+        (b.getAttribute('aria-label') || b.title || b.getAttribute('data-testid') || '').trim()));
+    if (!remove.length) continue;
+    const busy = [...root.querySelectorAll('[role=progressbar],[aria-busy=true]')].some(visible);
+    const error = [...root.querySelectorAll('[role=alert],[data-state=error]')].some(visible);
+    return {count:remove.length, busy, error};
+  }
+  return {count:0};
+})()"""
+
+
+def guarded_send(count: int) -> str:
+    """Check again in the same JS turn that clicks. Never fall back to Enter."""
+    return CLICK_SEND.replace("btn.click();", f"""
+      const files = {COMPOSER_FILES};
+      if (!files || files.error || files.count !== {int(count)}) return 'missing-files';
+      if (files.busy) return 'disabled';
+      btn.click();""")
+
+
 def attach_file(b64: str, mime: str, filename: str) -> str:
     return f"""(() => {{
   try {{

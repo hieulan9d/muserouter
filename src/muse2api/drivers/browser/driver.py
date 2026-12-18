@@ -91,7 +91,7 @@ STALL_GIVE_UP = 45.0
 QUOTA_CACHE_SECONDS = 1800.0
 # The send button can stay disabled while a video is still uploading.
 VIDEO_SEND_WAIT = 180.0
-_FILE_EXT = MappingProxyType({"image/jpeg": "jpg", "video/quicktime": "mov"})
+_FILE_EXT = MappingProxyType({"image/jpeg": "jpg", "video/quicktime": "mov", "audio/mpeg": "mp3", "audio/mp4": "m4a"})
 
 
 async def _finish_probe_cleanup(operation: Any) -> None:
@@ -946,7 +946,38 @@ class BrowserDriver(MuseDriver):
         if images:
             await asyncio.sleep(1.0)
 
-    async def _send(self, tab: Tab, prompt: str, *, wait: float = 5.0, media_upload: bool = False) -> None:
+    async def _attach_checked(self, tab: Tab, files: list[InputImage]) -> None:
+        """Observe each addition before sending another change event on the same input."""
+        deadline = time.monotonic() + 120
+        try:
+            initial = await tab.session.evaluate(dom.COMPOSER_FILES)
+            if not initial or initial.get("count") != 0:
+                raise UpstreamRefused("Không xác nhận được ô nhập trống.", code="attachment_unverified")
+            for index, item in enumerate(files, 1):
+                ext = _FILE_EXT.get(item.mime, item.mime.split("/")[-1])
+                script = dom.attach_file(base64.b64encode(item.data).decode(), item.mime, f"input_{index}.{ext}")
+                result = await tab.session.evaluate(script, timeout=120)
+                del script
+                if (result or {}).get("err") == "profile-required":
+                    raise ProfileRequired()
+                if not (result or {}).get("ok"):
+                    raise UpstreamRefused(f"Không đính kèm được tệp {index}.", code="attachment_unverified")
+                until = min(deadline, time.monotonic() + 20)
+                while True:
+                    state = await tab.session.evaluate(dom.COMPOSER_FILES)
+                    if state and not state.get("error") and state.get("count") == index and not state.get("busy"):
+                        break
+                    if time.monotonic() >= until or (state and state.get("error")):
+                        raise UpstreamRefused(
+                            f"Muse chưa hiển thị đủ tệp ở vị trí {index}/{len(files)}. Chưa gửi lệnh.",
+                            code="attachment_unverified")
+                    await asyncio.sleep(0.3)
+        except BaseException:
+            tab.stale = True
+            raise
+
+    async def _send(self, tab: Tab, prompt: str, *, wait: float = 5.0, media_upload: bool = False,
+                    expected_files: int = 0) -> None:
         res: dict[str, Any] | None = await tab.session.evaluate(dom.fill_input(prompt))
         if (res or {}).get("err") == "profile-required":
             tab.stale = True
@@ -964,7 +995,10 @@ class BrowserDriver(MuseDriver):
         deadline = time.monotonic() + wait
         send_state = None
         while time.monotonic() < deadline:
-            send_state = await tab.session.evaluate(dom.CLICK_SEND)
+            send_state = await tab.session.evaluate(dom.guarded_send(expected_files) if expected_files else dom.CLICK_SEND)
+            if expected_files and send_state == "missing-files":
+                tab.stale = True
+                raise UpstreamRefused("Tệp tham chiếu bị thiếu trước khi gửi.", code="attachment_unverified")
             if send_state == "wrong-origin":
                 tab.stale = True
                 raise UpstreamRefused("Muse page changed before send.", code="page_changed")
@@ -974,7 +1008,7 @@ class BrowserDriver(MuseDriver):
             if send_state == "clicked":
                 return
             await asyncio.sleep(0.1)
-        if send_state == "disabled" and media_upload:
+        if expected_files or (send_state == "disabled" and media_upload):
             tab.stale = True
             raise UpstreamTimeout("Nút gửi chưa sẵn sàng. Chưa gửi yêu cầu tới Muse AI.",
                                 code="media_preflight_connection")
@@ -1034,7 +1068,11 @@ class BrowserDriver(MuseDriver):
         try:
             await self._new_thread(tab)
             base = await self._state(tab)
-            await self._attach(tab, images)
+            checked = len(images) > 1 or any(not img.mime.startswith("image/") for img in images)
+            if checked:
+                await self._attach_checked(tab, images)
+            else:
+                await self._attach(tab, images)
             # A new thread can render before its connection and uploads are ready.
             deadline = time.monotonic() + 15
             while True:
@@ -1059,7 +1097,10 @@ class BrowserDriver(MuseDriver):
                          dispatchPrompt=prompt, inputDigests=inputs, inputDigest=fingerprint.hexdigest(),
                          correlation="unmatchable", correlationReason="no_verified_provider_reference")
         try:
-            if images:
+            if checked:
+                await self._send(tab, prompt, wait=MEDIA_UPLOAD_SEND_WAIT, media_upload=True,
+                                 expected_files=len(images))
+            elif images:
                 await self._send(tab, prompt, wait=MEDIA_UPLOAD_SEND_WAIT, media_upload=True)
             else:
                 await self._send(tab, prompt)
@@ -1896,7 +1937,9 @@ class BrowserDriver(MuseDriver):
         if req.model in MEDIA_V2:
             return await media_v2.generate(self, account, req)
         prompt = self._media_prompt(req.prompt, "video", req.size, req.duration)
-        images = [req.first_frame] if req.first_frame else []
+        images = [InputImage(r.data, r.mime) for r in req.references] if req.references else (
+            [req.first_frame] if req.first_frame else []
+        )
         return await self._generate(
             account, prompt, images, "video", req.timeout,
             on_progress=req.on_progress, cancel=req.cancel,

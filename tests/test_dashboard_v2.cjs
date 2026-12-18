@@ -59,9 +59,11 @@ const mock = {driver:"mock",models};
 const problem = (d, files=[], snapshot=mock) => context.draftProblem(d,files,snapshot);
 const many = (kind,n) => Array.from({length:n}, () => file(kind));
 assert.equal(problem(legacy,[file()]),"");
-assert.match(problem(legacy,[file(),file()]),/Tối đa 1/);
+assert.equal(problem(legacy,many("image",10)),"");
+assert.match(problem(legacy,many("image",11)),/Tối đa 10/);
 assert.equal(problem({...image,model:"muse-image"},many("image",4)),"");
-assert.match(problem({...image,model:"muse-image"},many("image",5)),/Tối đa 4/);
+assert.equal(problem({...image,model:"muse-image"},many("image",10)),"");
+assert.match(problem({...image,model:"muse-image"},many("image",11)),/Tối đa 10/);
 for (const duration of [3,4,10,15,20,30,31,6.5,"10"]) {
   assert.equal(!problem({...video,duration}),[4,10,15,20,30].includes(duration));
 }
@@ -160,7 +162,7 @@ assert.deepEqual(body.reference_images.map(x=>x.order),[0,3]);
 assert.equal(body.reference_videos[0].order,1);
 assert.equal(body.reference_audios[0].role,"voice");
 assert.equal(body.previous_video.order,4);
-assert.equal(context.mediaBody(legacy,[file()],"text",()=>"frame").image,"frame");
+assert.equal(context.mediaBody(legacy,[{...file(),role:"first_frame"}],"text",()=>"frame").image,"frame");
 assert.equal(context.mediaBody(image,[],"text",()=>"").async,true);
 assert.equal(context.localOutputUrl("https://example.invalid/not-media"),null);
 assert.equal(context.localOutputUrl("https://example.invalid/v1/media/vid_X.mp4?token=private"),"/v1/media/vid_X.mp4");

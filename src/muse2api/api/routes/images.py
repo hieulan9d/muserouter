@@ -22,7 +22,7 @@ from ...services.container import Services
 from ...services.events import current_job_id
 from ...services.tasks import note_media_phase
 from ..deps import get_services, public_base, require_api_key, submission_key
-from ..media_inputs import check_legacy, edit_sources
+from ..media_inputs import chat_prompt, chat_references, check_legacy, edit_sources, ratio
 from ..media_v2 import V2_PARAMETERS, check_task_scope, submit_v2
 from ..media_v2 import task_view as _task_view
 from ..schemas import ImageGenerationRequest
@@ -44,8 +44,8 @@ async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
     if any(not ref.data or not ref.mime.startswith("image/") for ref in refs):
         raise InvalidRequest("Ảnh tham chiếu trống hoặc sai định dạng.", code="invalid_reference")
     request.state.model = body.model or spec.id
-    if len(refs) > MAX_REFERENCE_IMAGES:
-        message = f"Chỉ hỗ trợ tối đa {MAX_REFERENCE_IMAGES} ảnh tham chiếu."
+    if len(refs) > 10:
+        message = "Chỉ hỗ trợ tối đa 10 ảnh tham chiếu."
         raise InvalidRequest(message)
     prompt_tokens = max(1, len(body.prompt) // 4)
     completion_tokens = 1000 * max(1, body.n)
@@ -201,6 +201,12 @@ async def generate_images(body: ImageGenerationRequest, request: Request,
                           svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
     if resolve_model(body.model, "image").id == IMAGE_V2:
         return await submit_v2(body, request, svc)
+    if body.aspect_ratio:
+        body = body.model_copy(update={"size": ratio(body)})
+    if body.reference_images:
+        refs_typed = await chat_references(body, request, svc)
+        body = body.model_copy(update={"prompt": chat_prompt(body.prompt, refs_typed), "reference_images": []})
+        return await _generate(body, [InputImage(r.data, r.mime) for r in refs_typed], request, svc)
     check_legacy(body)
     if isinstance(body.image, list):
         refs = body.image

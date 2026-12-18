@@ -33,11 +33,12 @@ class DurationIntent:
     source: DurationSource
 
 
-def checked_api_duration(duration: object, seconds: object) -> int | None:
+def checked_api_duration(duration: object, seconds: object, *, chat: bool = False) -> int | None:
     """Validate raw JSON before Pydantic's legacy integer coercion takes effect."""
+    low, high = (1, 60) if chat else (MIN_SECONDS, MAX_SECONDS)
     for value in (duration, seconds):
-        if value is not None and (type(value) is not int or not MIN_SECONDS <= value <= MAX_SECONDS):
-            raise VideoDurationError("Muse Video 2 yêu cầu số giây nguyên từ 4 đến 30.",
+        if value is not None and (type(value) is not int or not low <= value <= high):
+            raise VideoDurationError(f"Thời lượng phải là số giây nguyên từ {low} đến {high}.",
                                      code="duration_out_of_range")
     if duration is not None and seconds is not None and duration != seconds:
         raise VideoDurationError("duration và seconds phải trùng nhau.", code="duration_conflict")
@@ -113,9 +114,10 @@ def _reference_context(text: str, start: int, end: int) -> bool:
     return max(ref, negative) > generate
 
 
-def _prompt_duration(prompt: str) -> int | None:
+def _prompt_duration(prompt: str, *, chat: bool = False) -> int | None:
     # Normalize only the transcript used to interpret duration, not what is
     # stored, signed, sent to Muse, or compared for idempotency.
+    low, high = (1, 60) if chat else (MIN_SECONDS, MAX_SECONDS)
     text = unicodedata.normalize("NFC", prompt).casefold()
     # Text meant to be spoken or displayed inside the clip is not an instruction
     # to the Router. A wholly quoted request remains eligible for interpretation.
@@ -140,9 +142,9 @@ def _prompt_duration(prompt: str) -> int | None:
         if atom is None or _NOISE_PREFIX.match(value) or _EXTRA_RANGE.match(text[match.end("expr"):]):
             raise _ambiguous()
         whole = atom["number"]
-        if (not re.fullmatch(r"[0-9]{1,2}", whole) or not MIN_SECONDS <= int(whole) <= MAX_SECONDS
+        if (not re.fullmatch(r"[0-9]{1,2}", whole) or not low <= int(whole) <= high
                 or atom["unit"].startswith(("min", "phút", "phut")) or atom["unit"] == "m"):
-            raise VideoDurationError("Muse Video 2 yêu cầu số giây nguyên từ 4 đến 30.",
+            raise VideoDurationError(f"Thời lượng phải là số giây nguyên từ {low} đến {high}.",
                                      code="duration_out_of_range")
         found.add(int(whole))
     if len(found) > 1:
@@ -150,10 +152,10 @@ def _prompt_duration(prompt: str) -> int | None:
     return next(iter(found), None)
 
 
-def resolve_video_duration(prompt: str, duration: Any = None, seconds: Any = None) -> DurationIntent:
-    """Resolve and classify intent for an explicit V2 video. Never invent a default."""
-    api_value = checked_api_duration(duration, seconds)
-    prompt_value = _prompt_duration(prompt)
+def resolve_video_duration(prompt: str, duration: Any = None, seconds: Any = None, *, chat: bool = False) -> DurationIntent:
+    """Resolve and classify intent for a chat or explicit V2 video. Never invent a default."""
+    api_value = checked_api_duration(duration, seconds, chat=chat)
+    prompt_value = _prompt_duration(prompt, chat=chat)
     if prompt_value is not None and api_value is not None:
         if api_value != prompt_value:
             raise VideoDurationError(
