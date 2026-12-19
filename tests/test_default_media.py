@@ -33,7 +33,8 @@ def images():
     return [data(_solid_png(8, 8, (i, 100, 80)), "image/png") for i in range(10)]
 
 
-def test_default_mixed_dispatch(client, auth, monkeypatch):
+@pytest.mark.parametrize("model", ["muse", "muse-video"])
+def test_default_mixed_dispatch(client, auth, monkeypatch, model):
     driver = client.app.state.services.driver
     original = driver.generate_video
     seen = []
@@ -43,7 +44,7 @@ def test_default_mixed_dispatch(client, auth, monkeypatch):
         return await original(account, req)
 
     monkeypatch.setattr(driver, "generate_video", capture)
-    payload = {"model": "muse-video", "prompt": "Tạo video dài 30 giây",
+    payload = {"model": model, "prompt": "Tạo video dài 30 giây",
                "reference_images": images(),
                "reference_videos": [data(_mock_video("1:1", i), "video/mp4") for i in range(4, 9)],
                "reference_audios": [tone(i) for i in range(5)]}
@@ -89,7 +90,7 @@ async def test_missing_attachment_before_send(settings):
 def test_default_catalog_and_preflight(client, auth):
     rows = client.get("/v1/models", headers=auth).json()["data"]
     catalog = {row["id"]: row for row in rows}
-    for name in ("muse-video", "muse-image"):
+    for name in ("muse", "muse-video", "muse-image"):
         assert catalog[name]["contract"]["selection"] == "automatic"
         assert catalog[name]["contract"]["max_images"] == 10
     assert catalog["muse-video"]["contract"]["max_audios"] == 5

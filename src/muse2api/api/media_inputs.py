@@ -20,17 +20,53 @@ Source = dict[str, str | bytes]
 MediaBody = ImageGenerationRequest | VideoCreateRequest
 _ALIAS = re.compile(r"[^\W\d][\w-]{0,63}", re.UNICODE)
 _ALIAS_USE = re.compile(r"(?<![\w.@])@([^\W\d][\w-]*)", re.UNICODE)
+_FILE_ID_RE = re.compile(r"^file_[a-f0-9]{32}$", re.ASCII)
 
 
-async def chat_references(body: MediaBody, request: Any, svc: Any) -> list[MediaReference]:
+def make_upload_resolver(
+    scope: str,
+    svc: Any,
+    ref_video_ids: set[str],
+    versions_out: dict[str, int] | None = None,
+):
+    """Resolve tenant uploads or (for reference_video_ids) caller + admin sample videos."""
+    async def _resolve(file_id: str, kind: str, limit: int) -> Any:
+        if kind == "video" and file_id in ref_video_ids:
+            stored = await svc.uploads.acquire_for_caller(scope, file_id, allow_admin_sample=True)
+            if stored.meta.kind != "video":
+                raise InvalidRequest("Loại tệp tải lên không khớp vai trò.", code="invalid_reference")
+            if stored.meta.size > limit:
+                raise InvalidRequest("Reference file exceeds Router size limits.", code="reference_limit")
+            if versions_out is not None:
+                versions_out[file_id] = stored.meta.version
+            return stored
+        return await svc.uploads.acquire(scope, file_id, expected_kind=kind, limit=limit)
+    return _resolve
+
+
+async def chat_references(
+    body: MediaBody,
+    request: Any,
+    svc: Any,
+    *,
+    sources: list[Source] | None = None,
+) -> list[MediaReference]:
     """Validate full payload before any browser dispatch, including scoped file handles."""
     from .deps import credential_scope
 
-    sources = ordered_sources(body)
+    if sources is None:
+        sources = ordered_sources(
+            body, sample_video_reuse_enabled=svc.settings.sample_video_reuse_enabled,
+        )
     validate_aliases(body.prompt, sources)
     scope = credential_scope(request)
-    return await load_references(sources, resolve_upload=lambda file_id, kind, limit:
-                                 svc.uploads.acquire(scope, file_id, expected_kind=kind, limit=limit))
+    ref_video_ids = set(body.reference_video_ids) if isinstance(body, VideoCreateRequest) else set()
+    return await load_references(
+        sources,
+        resolve_upload=make_upload_resolver(scope, svc, ref_video_ids),
+        probe_cache=svc.uploads,
+        scope=scope,
+    )
 
 
 def chat_prompt(prompt: str, refs: list[MediaReference]) -> str:
@@ -45,7 +81,7 @@ def chat_prompt(prompt: str, refs: list[MediaReference]) -> str:
 def check_legacy(body: MediaBody) -> None:
     """Do not silently consume paid legacy work after discarding explicit V2 media."""
     if body.reference_images or (isinstance(body, VideoCreateRequest) and (
-        body.reference_audios or body.reference_videos or body.previous_video is not None
+        body.reference_audios or body.reference_videos or body.reference_video_ids or body.previous_video is not None
     )) or any(value for key, value in (body.model_extra or {}).items() if (
         key.startswith("reference_") or key in {"previous_video", "input_reference", "references"}
     )):
@@ -99,7 +135,7 @@ def _validate(items: list[Source], image_job: bool) -> list[Source]:
     return items
 
 
-def ordered_sources(body: MediaBody) -> list[Source]:
+def ordered_sources(body: MediaBody, *, sample_video_reuse_enabled: bool = False) -> list[Source]:
     """Validate structure before any fetch. No dropping, role inference or truncation."""
     is_image = isinstance(body, ImageGenerationRequest)
     extra = set(body.model_extra or {})
@@ -121,6 +157,30 @@ def ordered_sources(body: MediaBody) -> list[Source]:
         first = body.image if body.image is not None else body.input_reference
         if first is not None:
             prefix.append(_item("image", first, "first_frame")[1])
+        if body.reference_video_ids:
+            if not sample_video_reuse_enabled:
+                raise InvalidRequest(
+                    "Sample video reuse via reference_video_ids is currently disabled.",
+                    code="feature_disabled",
+                )
+            if body.reference_videos:
+                raise InvalidRequest(
+                    "Use either reference_video_ids or reference_videos, not both.",
+                    code="mixed_video_input_modes",
+                )
+            for fid in body.reference_video_ids:
+                if not isinstance(fid, str) or not _FILE_ID_RE.fullmatch(fid):
+                    raise InvalidRequest(
+                        "Invalid reference_video_ids entry; expected file_<32-hex>.",
+                        code="invalid_file_id",
+                    )
+                ordered.append((None, {
+                    "kind": "video",
+                    "role": "reference",
+                    "name": "",
+                    "file_id": fid,
+                    "from_reference_video_ids": "1",
+                }))
         ordered.extend(_item("video", ref) for ref in body.reference_videos)
         ordered.extend(_item("audio", ref) for ref in body.reference_audios)
         if body.previous_video is not None:

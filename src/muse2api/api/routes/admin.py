@@ -138,6 +138,9 @@ async def status(svc: Annotated[Services, Depends(get_services)]) -> dict[str, A
         "capabilities": svc.driver.capabilities.__dict__,
         "accounts": svc.pool.stats(),
         "availability":svc.pool.availability(),
+        "features": {
+            "sample_video_reuse_enabled": svc.settings.sample_video_reuse_enabled,
+        },
     }
 
 

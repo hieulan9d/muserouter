@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import inspect
 import io
 import json
 import math
@@ -29,6 +30,7 @@ from ..errors import InvalidRequest
 from .media import MAX_VIDEO_BYTES, fetch_public_media
 
 MediaKind = Literal["image", "video", "audio"]
+MEDIA_VALIDATOR_VERSION = "v1"
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
 MAX_TOTAL_BYTES = 100 * 1024 * 1024
@@ -286,15 +288,67 @@ def reference_byte_limit(kind: str) -> int:
         raise _invalid("Loại tệp phải là image, video hoặc audio.") from None
 
 
-async def inspect_reference(data: bytes, kind: str, declared: str = "") -> dict[str, Any]:
-    """Validate raw upload bytes once, with exactly the inline reference rules."""
+async def _call_probe_cache(fn: Callable[..., Any], *args: Any) -> Any:
+    if inspect.iscoroutinefunction(fn):
+        return await fn(*args)
+    return await asyncio.to_thread(fn, *args)
+
+
+async def inspect_reference(
+    data: bytes,
+    kind: str,
+    declared: str = "",
+    *,
+    probe_cache: Any | None = None,
+    scope: str = "",
+) -> dict[str, Any]:
+    """Validate raw upload bytes once, with exactly the inline reference rules.
+
+    When ``probe_cache`` is provided, only immutable probe metadata
+    (``mime, size, width, height, duration, audio``) keyed by
+    ``(scope, kind, sha256, MEDIA_VALIDATOR_VERSION)`` is reused. Permissions,
+    quota, and availability are never cached.
+    """
     _check_length(len(data), reference_byte_limit(kind))
+    sha256: str | None = None
+    if probe_cache is not None and hasattr(probe_cache, "get_probe"):
+        sha256 = hashlib.sha256(data).hexdigest()
+        try:
+            cached = await _call_probe_cache(
+                probe_cache.get_probe, scope, kind, sha256, MEDIA_VALIDATOR_VERSION,
+            )
+        except Exception:
+            cached = None
+        if isinstance(cached, dict) and cached.get("size") == len(data) and isinstance(cached.get("mime"), str):
+            info: dict[str, Any] = {"mime": cached["mime"]}
+            for key in ("width", "height", "duration", "audio"):
+                if cached.get(key) is not None:
+                    info[key] = cached[key]
+            _check_mime(declared, info["mime"])
+            return info
     if kind == "image":
         info = await asyncio.to_thread(inspect_image, data)
     else:
         info = await asyncio.to_thread(_inspect_av, data, kind)
         # Charge the complete reference, including a video file's audio tail.
         info["duration"] = max(info["duration"], info.pop("container_duration", 0))
+    if probe_cache is not None and hasattr(probe_cache, "put_probe"):
+        if sha256 is None:
+            sha256 = hashlib.sha256(data).hexdigest()
+        meta = {
+            "mime": info["mime"],
+            "size": len(data),
+            "width": info.get("width"),
+            "height": info.get("height"),
+            "duration": info.get("duration"),
+            "audio": info.get("audio"),
+        }
+        try:
+            await _call_probe_cache(
+                probe_cache.put_probe, scope, kind, sha256, MEDIA_VALIDATOR_VERSION, meta,
+            )
+        except Exception:
+            pass
     _check_mime(declared, info["mime"])
     return info
 
@@ -310,6 +364,8 @@ def _check_mime(declared: str | bytes, actual: str) -> None:
 async def load_references(
     items: list[dict[str, str | bytes]], *,
     resolve_upload: Callable[[str, str, int], Awaitable[StoredUpload]] | None = None,
+    probe_cache: Any | None = None,
+    scope: str = "",
 ) -> list[MediaReference]:
     """Resolve all references in wire order or reject the complete set, never truncate."""
     counts = dict.fromkeys(_MAX_FILES, 0)
@@ -340,7 +396,7 @@ async def load_references(
             info = stored.meta.public()
         else:
             data, declared = await _read(item["source"], limit)
-            info = await inspect_reference(data, kind, declared)
+            info = await inspect_reference(data, kind, declared, probe_cache=probe_cache, scope=scope)
         _check_length(len(data), limit)
         remaining -= len(data)
         if kind != "image":

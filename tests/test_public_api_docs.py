@@ -15,7 +15,8 @@ def test_public_api_docs(client):
     for fragment in re.findall(r'href="#([^"]+)"', page.text):
         assert f'id="{fragment}"' in page.text
     for body in re.findall(r"-d '([^']+)'", page.text):
-        assert json.loads(body)["model"].startswith("muse-")
+        model = json.loads(body)["model"]
+        assert model == "muse" or model.startswith("muse-")
 
 
 @pytest.mark.parametrize("mode,ext", [("video", ".mp4"), ("image", ".png")])

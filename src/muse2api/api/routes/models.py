@@ -29,6 +29,7 @@ async def list_models(svc: Annotated[Services, Depends(get_services)]) -> dict[s
                 "preflight": True, "uploaded_files": True, "authenticated_result": False,
                 "max_images": 10, "max_videos": 5 if video else 0, "max_audios": 5 if video else 0,
                 "image_field_max": 1 if video else 4,
+                **({"reference_video_ids": svc.settings.sample_video_reuse_enabled} if video else {}),
             }
         if model not in MEDIA_V2:
             continue
@@ -42,9 +43,12 @@ async def list_models(svc: Annotated[Services, Depends(get_services)]) -> dict[s
                       "ratios": V2_RATIOS, "max_images": 10, "requires_exact_combination": True,
                       **({"n": 1} if image else {"min_seconds": MIN_SECONDS, "max_seconds": MAX_SECONDS,
                                                  "allow_auto": True,
-                                                 "max_videos": 5, "max_audios": 5}),
+                                                 "max_videos": 5, "max_audios": 5,
+                                                 "reference_video_ids": svc.settings.sample_video_reuse_enabled}),
                       **({"max_total_files": 10} if mock else {})},
         )
+    video = next(item for item in data if item["id"] == "muse-video")
+    data.append({**video, "id": "muse", "alias_of": "muse-video"})
     data += [
         {"id": alias, "object": "model", "created": _CREATED, "owned_by": "muse",
          "kind": MODELS[target].kind, "alias_of": target}

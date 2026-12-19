@@ -391,6 +391,22 @@
             "title": "Size",
             "type": "integer"
           },
+          "status": {
+            "default": "ready",
+            "enum": [
+              "ready",
+              "processing",
+              "failed",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "default": 1,
+            "title": "Version",
+            "type": "integer"
+          },
           "width": {
             "anyOf": [
               {
@@ -417,6 +433,37 @@
           "expires_at"
         ],
         "title": "FileMetadata",
+        "type": "object"
+      },
+      "FileRevoked": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "object": {
+            "const": "file",
+            "default": "file",
+            "title": "Object",
+            "type": "string"
+          },
+          "revoked": {
+            "const": true,
+            "default": true,
+            "title": "Revoked",
+            "type": "boolean"
+          },
+          "status": {
+            "const": "revoked",
+            "default": "revoked",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "FileRevoked",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -1104,7 +1151,7 @@
                 "type": "null"
               }
             ],
-            "description": "muse-video (legacy) or muse-video-2.0 (verified combinations only).",
+            "description": "muse (default Muse chat), muse-video (legacy) or muse-video-2.0 (verified combinations only).",
             "title": "Model"
           },
           "previous_video": {
@@ -1156,6 +1203,14 @@
             },
             "maxItems": 10,
             "title": "Reference Images",
+            "type": "array"
+          },
+          "reference_video_ids": {
+            "description": "Ordered list of up to 5 uploaded or admin-sample video file IDs (file_<32-hex>). Do not mix with reference_videos.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Reference Video Ids",
             "type": "array"
           },
           "reference_videos": {
@@ -1267,7 +1322,8 @@
           "model": {
             "enum": [
               "muse-video-2.0",
-              "muse-video"
+              "muse-video",
+              "muse"
             ],
             "title": "Model",
             "type": "string"
@@ -1321,6 +1377,14 @@
             },
             "maxItems": 10,
             "title": "Reference Images",
+            "type": "array"
+          },
+          "reference_video_ids": {
+            "description": "Ordered list of up to 5 uploaded or admin-sample video file IDs (file_<32-hex>). Do not mix with reference_videos.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Reference Video Ids",
             "type": "array"
           },
           "reference_videos": {
@@ -1658,6 +1722,57 @@
           }
         ],
         "summary": "Get File",
+        "tags": [
+          "files"
+        ]
+      }
+    },
+    "/v1/files/{file_id}/revoke": {
+      "post": {
+        "description": "Revoke the reusable source for this key; running jobs keep their pinned snapshots.",
+        "operationId": "revoke_file_v1_files__file_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileRevoked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Revoke File",
         "tags": [
           "files"
         ]
@@ -2079,6 +2194,7 @@
               "schema": {
                 "discriminator": {
                   "mapping": {
+                    "muse": "#/components/schemas/VideoPreflightRequest",
                     "muse-image": "#/components/schemas/ImagePreflightRequest",
                     "muse-image-2.0": "#/components/schemas/ImagePreflightRequest",
                     "muse-video": "#/components/schemas/VideoPreflightRequest",

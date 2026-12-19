@@ -69,6 +69,36 @@ async def test_policy_refusal_never_asks_for_an_attachment():
     assert not ctx["asked"]
 
 
+@pytest.mark.parametrize(("reply", "code"), [
+    ("Kết quả trả về:\nok: false\nkind: video_retry_used\nmessage: The video's result couldn't be confirmed again after one retry.", "video_outcome_unknown"),
+    ('Kết quả trả về là lỗi outcome_unknown (mã 500) với thông báo: "The video was submitted, but its result couldn\'t be confirmed."', "video_outcome_unknown"),
+    ("Tạo video mèo 9:16 thất bại. Không có tệp phương tiện nào được tạo ra.", "video_not_generated"),
+    ("Video mèo chưa tạo được, cần gửi lại yêu cầu.", "video_not_generated"),
+    ("I cannot generate this video due to content policy.", "content_refused"),
+    ("I can't generate that video for you.", "content_refused"),
+])
+def test_video_text_failure_detection(reply, code):
+    error = text_failure(reply, kind="video")
+    assert error and error.code == code and not error.retryable
+
+
+async def test_video_error_fails_fast_without_90s_grace_or_asking():
+    import time
+    from muse2api.drivers.browser.driver import BrowserDriver
+
+    # Simulate 4s elapsed after Muse finished printing an error (well below the 90s video grace)
+    ctx = {"base_count": 0, "text_done_at": time.monotonic() - 4.0, "grace": 90.0, "asked": False, "denied": False}
+    state = {
+        "agentCount": 1,
+        "generating": False,
+        "lastText": "Kết quả trả về:\nok: false\nkind: video_retry_used\nmessage: The video's result couldn't be confirmed",
+    }
+    with pytest.raises(UpstreamRefused) as error:
+        await BrowserDriver._settle_text_only(None, None, state, "video", ctx)
+    assert error.value.code == "video_outcome_unknown"
+    assert not ctx["asked"]
+
+
 def test_retry_before_send_then_success(client, auth, monkeypatch):
     services = client.app.state.services
     generate = services.driver.generate_image

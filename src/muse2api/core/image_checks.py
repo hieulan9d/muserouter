@@ -24,6 +24,18 @@ _NEED_IMAGE = re.compile(
     r"source image|original photo)|(?:gửi|tải lên|thiếu|cần).{0,40}ảnh (?:mẫu|tham chiếu|gốc)|"
     r"chưa có ảnh đính kèm.{0,80}(?:gửi|tải lên)"
 )
+_VIDEO_OUTCOME_UNKNOWN = re.compile(
+    r"\b(?:outcome_unknown|video_retry_used)\b|"
+    r"the video(?:'s|’s| was submitted, but its) result couldn['’]t be confirmed|"
+    r"(?:^|[\s{,])\"?ok\"?\s*:\s*false\b"
+)
+_VIDEO_FAILED = re.compile(
+    r"video generation failed|failed to generate (?:the |this |a )?video|"
+    r"no (?:final )?video(?: file)? (?:was )?(?:generated|created|produced|available|to attach)|"
+    r"no media files? (?:was|were) (?:generated|created|produced)|"
+    r"tạo(?: lại)? video .{0,40}thất bại|không tạo được video|lỗi tạo video|"
+    r"không có tệp phương tiện nào được tạo|video .{0,30}chưa tạo được|chưa tạo được video"
+)
 
 
 def validate_prompt(prompt: str, refs: int) -> None:
@@ -34,16 +46,33 @@ def validate_prompt(prompt: str, refs: int) -> None:
         raise InvalidRequest(_MISSING, code="missing_reference")
 
 
-def text_failure(text: str) -> UpstreamRefused | None:
+def text_failure(text: str, kind: str = "image") -> UpstreamRefused | None:
     reply = " ".join(text.casefold().split())
     if _POLICY.search(reply):
         return UpstreamRefused("Muse AI từ chối nội dung. Vui lòng xem lại yêu cầu. Không tự động gửi lại.",
                                code="content_refused")
     if _NEED_IMAGE.search(reply):
         return UpstreamRefused(_MISSING, code="missing_reference")
-    if re.search(r"\bi (?:can['’]t|cannot) generate (?:that|this) (?:exact )?(?:portrait|image)\b", reply):
-        return UpstreamRefused("Muse AI từ chối tạo ảnh theo mô tả này. Hãy xem lại yêu cầu.",
+    if re.search(r"\bi (?:can['’]t|cannot) generate (?:that|this) (?:exact )?(?:portrait|image|video)\b", reply):
+        label = "video" if kind == "video" else "ảnh"
+        return UpstreamRefused(f"Muse AI từ chối tạo {label} theo mô tả này. Hãy xem lại yêu cầu.",
                                code="content_refused")
+    if kind == "video":
+        if _VIDEO_OUTCOME_UNKNOWN.search(reply):
+            return UpstreamRefused(
+                "Muse AI báo lỗi tạo video (outcome_unknown / không xác nhận được kết quả). "
+                "Kiểm tra lịch sử trên Muse trước khi gửi lại.",
+                code="video_outcome_unknown",
+            )
+        if _VIDEO_FAILED.search(reply) or any(s in reply for s in (
+            "wasn't generated", "wasn’t generated", "couldn't generate", "couldn’t generate",
+            "cannot generate", "no final video file",
+        )):
+            return UpstreamRefused(
+                "Muse AI báo tạo video thất bại, không có tệp video nào được tạo ra.",
+                code="video_not_generated",
+            )
+        return None
     if any(s in reply for s in (
         "wasn't generated", "wasn’t generated", "couldn't generate", "couldn’t generate",
         "no final image file", "cannot generate", "không tạo được ảnh",

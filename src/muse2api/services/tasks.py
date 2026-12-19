@@ -176,6 +176,7 @@ class TaskManager:
             with db:
                 db.execute("CREATE TABLE IF NOT EXISTS tasks "
                            "(id TEXT PRIMARY KEY, body TEXT NOT NULL, digest TEXT)")
+                db.execute("CREATE INDEX IF NOT EXISTS idx_tasks_digest ON tasks(digest)")
                 db.execute("CREATE TABLE IF NOT EXISTS retired_media_keys (digest TEXT PRIMARY KEY)")
                 if db.execute("PRAGMA user_version").fetchone()[0] == 0:
                     self._import_json(db)
@@ -335,8 +336,9 @@ class TaskManager:
 
     def _insert(self, task: Task, digest: str | None = None) -> None:
         with self._lock, self._open() as db:
-            # One write statement is the reservation, even across processes. Unlike a UNIQUE
-            # migration, this leaves existing histories (including any old duplicates) intact.
+            # Acquire write lock immediately for atomic cross-process idempotency.
+            # Unlike a UNIQUE migration, this leaves existing histories (including any old duplicates) intact.
+            db.execute("BEGIN IMMEDIATE")
             inserted = db.execute(
                 "INSERT INTO tasks(id, body, digest) SELECT ?, ?, ? "
                 "WHERE ? IS NULL OR (NOT EXISTS(SELECT 1 FROM tasks WHERE digest=?) "

@@ -21,7 +21,10 @@ from ..services.request_log import RequestLog, current_record
 # 100 MiB decoded + base64 expansion and a bounded envelope for prompts and fields.
 MAX_MEDIA_BODY_BYTES = 140 * 1024 * 1024
 MAX_UPLOAD_BODY_BYTES = 51 * 1024 * 1024
-_MEDIA_POSTS = {"/v1/images/generations", "/v1/images/edits", "/v1/videos", "/v1/media/preflight", "/v1/files"}
+_MEDIA_POSTS = {
+    "/v1/images/generations", "/v1/images/edits", "/v1/videos",
+    "/v1/media/preflight", "/v1/files", "/admin/sample-videos",
+}
 
 
 class MediaBodyTooLarge(HTTPException):
@@ -47,7 +50,7 @@ class MediaBodyLimit:
         if scope["type"] != "http" or scope["method"] != "POST" or path not in _MEDIA_POSTS:
             await self.app(scope, receive, send)
             return
-        limit = MAX_UPLOAD_BODY_BYTES if path == "/v1/files" else MAX_MEDIA_BODY_BYTES
+        limit = MAX_UPLOAD_BODY_BYTES if path in {"/v1/files", "/admin/sample-videos"} else MAX_MEDIA_BODY_BYTES
         for key, val in scope.get("headers", []):
             if key.lower() == b"content-length" and (
                 not val.isdigit() or len(val) > 16 or int(val) > limit

@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from starlette.datastructures import UploadFile
 
 from ...core.media_refs import reference_byte_limit
-from ...errors import InvalidRequest
+from ...errors import InvalidRequest, NotFound
 from ...services.container import Services
 from ...services.uploads import UploadStoreUnavailable
 from ..deps import credential_scope, get_services, require_api_key
@@ -31,12 +31,21 @@ class FileMetadata(BaseModel):
     audio: bool | None
     created_at: int
     expires_at: int
+    version: int = 1
+    status: Literal["ready", "processing", "failed", "revoked"] = "ready"
 
 
 class FileDeleted(BaseModel):
     id: str
     object: Literal["file"] = "file"
     deleted: Literal[True]
+
+
+class FileRevoked(BaseModel):
+    id: str
+    object: Literal["file"] = "file"
+    status: Literal["revoked"] = "revoked"
+    revoked: Literal[True] = True
 
 
 @router.post("/v1/files", status_code=201, response_model=FileMetadata, openapi_extra={"requestBody": {
@@ -77,6 +86,19 @@ async def get_file(file_id: str, request: Request, svc: Annotated[Services, Depe
     """Get metadata only. File bytes can only be reused with the uploading key."""
     meta = await svc.uploads.stat(credential_scope(request), file_id)
     return JSONResponse(meta.public(), headers=_NO_CACHE)
+
+
+@router.post("/v1/files/{file_id}/revoke", response_model=FileRevoked)
+async def revoke_file(file_id: str, request: Request,
+                      svc: Annotated[Services, Depends(get_services)]) -> JSONResponse:
+    """Revoke the reusable source for this key; running jobs keep their pinned snapshots."""
+    meta = await svc.uploads.revoke(credential_scope(request), file_id, pool="tenant")
+    if meta is None:
+        raise NotFound("Không tìm thấy tệp.", code="file_not_found")
+    return JSONResponse(
+        {"id": file_id, "object": "file", "status": "revoked", "revoked": True},
+        headers=_NO_CACHE,
+    )
 
 
 @router.delete("/v1/files/{file_id}", response_model=FileDeleted)

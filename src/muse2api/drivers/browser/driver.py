@@ -1584,10 +1584,15 @@ class BrowserDriver(MuseDriver):
             return "continue", None
         if ctx["text_done_at"] is None:
             ctx["text_done_at"] = time.monotonic()
-        if time.monotonic() - ctx["text_done_at"] < ctx["grace"]:
-            return "continue", None
-        if kind == "image" and (failure := text_failure(text)):
+        settled = time.monotonic() - ctx["text_done_at"]
+        if kind in ("image", "video") and (failure := text_failure(text, kind=kind)):
+            # Fail fast once the error reply settles (no need to wait 90s or ask to attach).
+            if settled < min(ctx["grace"], 3.0):
+                return "continue", None
+            log.warning("%s failed with explicit upstream text error (%s)", kind, failure.code)
             raise failure
+        if settled < ctx["grace"]:
+            return "continue", None
         action, payload = await self._text_only_action(
             tab, kind, text, ctx["grace"], denied=ctx["denied"], asked=ctx["asked"])
         if action == "ask":
@@ -1600,6 +1605,9 @@ class BrowserDriver(MuseDriver):
         if kind == "image":
             raise UpstreamRefused("Muse AI chỉ trả lời bằng chữ, chưa nhận được ảnh.",
                                   code="image_not_generated")
+        if kind == "video":
+            raise UpstreamRefused("Muse AI chỉ trả lời bằng chữ, chưa nhận được video.",
+                                  code="video_not_generated")
         message = "upstream replied with text only"
         raise UpstreamRefused(message)
 

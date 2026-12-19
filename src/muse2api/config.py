@@ -45,6 +45,14 @@ class Settings(BaseSettings):
         default=14, description="Days generated media files are kept in data/media. "
         "0 disables automatic cleanup.",
     )
+    sample_video_reuse_enabled: bool = Field(
+        default=False,
+        description="Enable reference_video_ids reuse on /v1/media/preflight and /v1/videos (default OFF).",
+    )
+    sample_video_ttl_seconds: int = Field(
+        default=7 * 86400,
+        description="Default TTL in seconds for admin-managed sample videos.",
+    )
 
     # --- upstream driver ---
     driver: DriverName = "mock"

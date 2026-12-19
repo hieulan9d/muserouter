@@ -860,7 +860,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           <label class="f">BASE URL (địa chỉ endpoint)<span class="copyrow"><input type="text" id="cn-base" readonly><button class="btn" type="button" data-copy="cn-base">Sao chép</button></span></label>
           <label class="f block">API Key dùng cho client<span class="copyrow"><input type="password" id="cn-key" readonly placeholder="Bấm «Tạo key mới». Key chỉ hiện một lần."><button class="btn" type="button" data-show="cn-key">Hiện</button><button class="btn" type="button" data-copy="cn-key">Sao chép</button><button class="btn primary" type="button" id="cn-new">Tạo key mới</button></span></label>
           <p class="muted" style="font-size:12.5px">Server chỉ lưu mã băm của key nên không hiện lại được key cũ. Quản lý và thu hồi ở trang <a class="link" href="#keys">API Keys</a>. Key tạo ở đây <b>chỉ dùng để gọi <span class="mono">/v1/*</span></b>, không dùng được cho extension hay đăng nhập dashboard: hai chỗ đó cần <b>Admin key</b>, là nội dung file <span class="mono">data/api_key</span> cạnh phần mềm (hoặc <span class="mono">MUSE2API_ADMIN_KEY</span>).</p>
-          <p style="font-size:13px">Model: <span class="mono" id="cn-models">muse-spark (chat), muse-image (ảnh), muse-video (video). V2: xem khả năng theo phiên ở Test API.</span></p>
+          <p style="font-size:13px">Model: <span class="mono" id="cn-models">muse-spark (chat), muse-image (ảnh), muse (video). V2: xem khả năng theo phiên ở Test API.</span></p>
         </div>
       </section>
 
@@ -2957,6 +2957,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     untested: "Chưa thử", ui_seen: "Đã thấy trên giao diện", verified: "Đã chạy thật",
     unsupported: "Không hỗ trợ", temporary_error: "Tạm lỗi", auto_only: "Chỉ thấy Auto, chưa rõ model",
   };
+  const defaultMediaModel = mode => mode === "video" ? "muse" : "muse-" + mode;
   const isV2 = (draft) => !!V2_MODELS[draft.mode] && draft.model === V2_MODELS[draft.mode];
   function rolesFor(mode, kind) {
     if (kind === "image") return ["reference", "character", "wardrobe", "environment", "prop", "style",
@@ -3074,7 +3075,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   }
   function draftProblem(d, files, snapshot) {
     if (d.mode !== "chat") {
-      if (!isV2(d) && d.model !== "muse-" + d.mode) return "Chưa chọn model hợp lệ.";
+      if (!isV2(d) && d.model !== defaultMediaModel(d.mode) && d.model !== "muse-" + d.mode) return "Chưa chọn model hợp lệ.";
       if (!RATIOS.includes(d.ratio)) return "Tỉ lệ không hợp lệ.";
       if (d.mode === "video" && d.duration !== null && !allowedSeconds(d, d.duration)) return "Thời lượng không hợp lệ.";
     }
@@ -3261,7 +3262,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     $("#chat-panel").classList.toggle("media-mode", mode !== "chat");
     $("#chat-time").hidden = mode !== "video";
     const model = selections.get(mode);
-    selectOptions($("#chat-model"), mode === "chat" ? [] : ["muse-" + mode], model || "muse-" + mode);
+    selectOptions($("#chat-model"), mode === "chat" ? [] : [defaultMediaModel(mode)], mode === "video" ? "muse" : model || defaultMediaModel(mode));
     setMediaModel();
   }
   function updateComposer() {
@@ -3416,7 +3417,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   function readPending() {
     try {
       const r = JSON.parse(sessionStorage.getItem(PENDING_SLOT));
-      if (r && Object.hasOwn(MEDIA_PATH, r.mode) && (isV2(r) || r.model === "muse-" + r.mode) &&
+      if (r && Object.hasOwn(MEDIA_PATH, r.mode) && (isV2(r) || r.model === defaultMediaModel(r.mode) || r.model === "muse-" + r.mode) &&
           /^dash-[a-f0-9]{32}$/.test(r.key) && (!r.id || validTaskId(r.id)) &&
           (r.durationSource === undefined ||
             (r.mode === "video" && isV2(r) && timeSourceValid(r.duration, r.durationSource)))) return r;
@@ -3500,6 +3501,11 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     model_unavailable: "Chưa có kênh đủ khả năng chạy model này.",
     confirmed_not_accepted: "Đã xác nhận Muse chưa nhận lệnh.",
     provider_terminal_failure: "Muse xác nhận tác vụ thất bại.",
+    video_outcome_unknown: "Muse AI báo lỗi tạo video (outcome_unknown / không xác nhận được kết quả). Kiểm tra lịch sử trên Muse trước khi gửi lại.",
+    video_not_generated: "Muse AI báo tạo video thất bại hoặc không trả về tệp video.",
+    image_not_generated: "Muse AI chỉ trả lời bằng chữ, chưa trả về tệp ảnh.",
+    content_refused: "Muse AI từ chối nội dung theo chính sách an toàn.",
+    missing_reference: "Thiếu ảnh tham chiếu theo yêu cầu.",
   };
   const mediaError = code => Object.hasOwn(MEDIA_ERRORS,code) ? MEDIA_ERRORS[code] : "Xem chi tiết trong Lịch sử Task.";
   async function mediaFetch(r, credential, suffix, body = null) {
@@ -3573,7 +3579,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           task.error?.acceptance !== "unknown" && !["interrupted","media_submission_unknown"].includes(task.error?.code)) {
         rememberMedia(null);
       }
-      throw new Error(info + "\n" + mediaError(task.error?.code));
+      const errCode = Object.hasOwn(MEDIA_ERRORS, task.error?.providerCode) ? task.error.providerCode : task.error?.code;
+      throw new Error(info + "\n" + mediaError(errCode));
     }
     if (isV2(r)) {
       const expected = r.mock === true ? "mock" : "verified";

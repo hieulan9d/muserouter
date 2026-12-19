@@ -72,7 +72,7 @@ def resolve_model(name: str | None, kind: ModelKind) -> ModelSpec:
     """
     if not name:
         return MODELS[DEFAULT_BY_KIND[kind]]
-    key = ALIASES.get(name, name)
+    key = "muse-video" if kind == "video" and name == "muse" else ALIASES.get(name, name)
     spec = MODELS.get(key)
     if spec is None:
         # Do not treat typos or an out-of-catalogue Muse media version as Auto.

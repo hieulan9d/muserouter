@@ -1,11 +1,11 @@
 from fastapi import APIRouter
 
-from . import admin, chat, dashboard, files, health, images, jobs, media, media_preflight, models, responses, videos
+from . import admin, admin_samples, chat, dashboard, files, health, images, jobs, media, media_preflight, models, responses, videos
 
 
 def build_router() -> APIRouter:
     router = APIRouter()
-    for module in (health, models, chat, responses, images, videos, media, media_preflight, files, jobs, admin, dashboard):
+    for module in (health, models, chat, responses, images, videos, media, media_preflight, files, jobs, admin, admin_samples, dashboard):
         router.include_router(module.router)
     router.include_router(admin.events_router)
     return router

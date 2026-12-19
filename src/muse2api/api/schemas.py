@@ -97,7 +97,7 @@ class ImageGenerationRequest(_MediaRequest):
 
 class VideoCreateRequest(_MediaRequest):
     prompt: str = Field(min_length=1)
-    model: str | None = Field(default=None, description="muse-video (legacy) or muse-video-2.0 (verified combinations only).")
+    model: str | None = Field(default=None, description="muse (default Muse chat), muse-video (legacy) or muse-video-2.0 (verified combinations only).")
     size: str | None = None
     duration: int | None = Field(default=None, ge=1, le=60, description=(
         "V2: optional integer 4–30. Must match explicit whole-video duration in prompt. "
@@ -107,6 +107,10 @@ class VideoCreateRequest(_MediaRequest):
     image: str | None = Field(default=None, repr=False, description="First frame; counts against the image limit.")
     input_reference: str | None = Field(default=None, repr=False, description="Alias for image.")
     reference_videos: list[ReferenceSource] = Field(default_factory=list, max_length=5, repr=False)
+    reference_video_ids: list[str] = Field(
+        default_factory=list, repr=False,
+        description="Ordered list of up to 5 uploaded or admin-sample video file IDs (file_<32-hex>). Do not mix with reference_videos.",
+    )
     reference_audios: list[ReferenceSource] = Field(default_factory=list, max_length=5, repr=False)
     previous_video: ReferenceSource | None = Field(default=None, repr=False,
         description="V2 continuation. Counts against the video limit, requires channel support.")
@@ -133,7 +137,7 @@ class ImagePreflightRequest(ImageGenerationRequest):
 
 
 class VideoPreflightRequest(VideoCreateRequest):
-    model: Literal["muse-video-2.0", "muse-video"]
+    model: Literal["muse-video-2.0", "muse-video", "muse"]
     describe_only: bool = Field(default=False, description="Do not decode inline media. Verify uploaded metadata only.")
 
 

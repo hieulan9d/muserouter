@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
+import logging
 import re
+import secrets
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from fastapi import Request
 
@@ -22,8 +28,12 @@ from ..services.events import current_job_id
 from ..services.media_output import artifact_store, job_result_url, public_evidence, read_verified, verify_output
 from ..services.tasks import Task, TaskStatus, note_media_phase
 from .deps import credential_scope, submission_key
-from .media_inputs import MediaBody, Source, input_signature, ordered_sources, ratio, validate_aliases
+from .media_inputs import (
+    MediaBody, Source, input_signature, make_upload_resolver, ordered_sources, ratio, validate_aliases,
+)
 from .schemas import ImageGenerationRequest, VideoCreateRequest
+
+log = logging.getLogger("muse2api.intake")
 
 V2_PARAMETERS = [{"in": "header", "name": "Idempotency-Key", "required": False,
                   "description": "Required for V2 POST requests. Reuse only for the same operation and inputs.",
@@ -50,6 +60,111 @@ VIDEO_JOB_DOC = {"description": "Video task. V2 adds duration intent and measure
                                         **V2_DURATION_FIELDS, "duration": {"type": "number"},
                                     }}},
                  }}}}
+
+
+class ClientDisconnected(Muse2APIError):
+    """Client closed the connection before task commit; aborted to avoid orphan dispatch."""
+
+    status_code = 499
+    error_type = "client_closed_request"
+    code = "client_disconnected"
+
+
+class _KeyLocks:
+    """Per-(kind, key) async single-flight admission locks scoped to one TaskManager."""
+
+    def __init__(self) -> None:
+        self._locks: dict[tuple[str, str], tuple[asyncio.Lock, int]] = {}
+
+    @asynccontextmanager
+    async def acquire(self, kind: str, key: str | None) -> AsyncIterator[None]:
+        if not key:
+            yield
+            return
+        slot = (kind, key)
+        lock, waiters = self._locks.get(slot, (None, 0))
+        if lock is None:
+            lock = asyncio.Lock()
+        self._locks[slot] = (lock, waiters + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            cur_lock, cur_waiters = self._locks[slot]
+            if cur_waiters <= 1:
+                self._locks.pop(slot, None)
+            else:
+                self._locks[slot] = (cur_lock, cur_waiters - 1)
+
+
+_KEY_LOCKS: WeakKeyDictionary[Any, _KeyLocks] = WeakKeyDictionary()
+
+
+@asynccontextmanager
+async def admission_lock(svc: Services, kind: str, key: str | None) -> AsyncIterator[None]:
+    """Serialize concurrent in-flight admissions for the same (kind, idempotency_key)."""
+    if not key:
+        yield
+        return
+    registry = _KEY_LOCKS.get(svc.tasks)
+    if registry is None:
+        registry = _KeyLocks()
+        _KEY_LOCKS[svc.tasks] = registry
+    async with registry.acquire(kind, key):
+        yield
+
+
+class IntakeDiag:
+    """Safe structured intake diagnostics. Never logs prompts, keys, headers, media bytes, or customer data."""
+
+    def __init__(self, endpoint: str, model: str, request: Request) -> None:
+        self.corr_id = secrets.token_hex(8)
+        self.endpoint = endpoint
+        self.model = model
+        self._started = time.perf_counter()
+        cl = request.headers.get("content-length", "")
+        self.http_bytes: int | None = int(cl) if cl.isdigit() else None
+        self.raw_bytes: int = 0
+        self.file_counts: dict[str, int] = {"images": 0, "videos": 0, "audios": 0}
+        self.timings_ms: dict[str, float] = {}
+        self.status: int = 200
+        self.error_code: str | None = None
+        self.replayed: bool = False
+
+    def set_sources(self, sources: list[Source]) -> None:
+        self.file_counts = {
+            "images": sum(1 for row in sources if row.get("kind") == "image"),
+            "videos": sum(1 for row in sources if row.get("kind") == "video"),
+            "audios": sum(1 for row in sources if row.get("kind") == "audio"),
+        }
+
+    def mark(self, stage: str, elapsed_seconds: float) -> None:
+        self.timings_ms[stage] = round(elapsed_seconds * 1000, 2)
+
+    def fail(self, exc: BaseException) -> None:
+        if isinstance(exc, Muse2APIError):
+            self.status = exc.status_code
+            self.error_code = exc.code
+        else:
+            self.status = 500
+            self.error_code = type(exc).__name__
+
+    def emit(self) -> None:
+        self.timings_ms["total"] = round((time.perf_counter() - self._started) * 1000, 2)
+        payload: dict[str, Any] = {
+            "corr_id": self.corr_id,
+            "endpoint": self.endpoint,
+            "model": self.model,
+            "http_bytes": self.http_bytes,
+            "raw_bytes": self.raw_bytes,
+            "file_counts": self.file_counts,
+            "timings_ms": self.timings_ms,
+            "status": self.status,
+            "replayed": self.replayed,
+        }
+        if self.error_code is not None:
+            payload["error_code"] = self.error_code
+        log.info("intake_diag %s", json.dumps(payload, separators=(",", ":")))
 
 
 class _InputRejected(InvalidRequest):
@@ -213,103 +328,172 @@ async def submit_v2(body: MediaBody, request: Request, svc: Services,
     image = isinstance(body, ImageGenerationRequest)
     kind, model = ("image", IMAGE_V2) if image else ("video", VIDEO_V2)
     request.state.model = model
-    sources = ordered_sources(body)
-    if uploads is not None:
-        if sources or not image:
-            raise InvalidRequest("File and inline reference sources conflict.", code="reference_conflict")
-        sources = uploads
-    size = ratio(body)
-    background = body.background if isinstance(body, ImageGenerationRequest) else None
-    if background == "transparent":
-        raise InvalidRequest("Local background removal is legacy only.", code="unsupported_background")
-    validate_prompt(body.prompt, sum(row["kind"] == "image" for row in sources))
-    simulated = svc.driver.name == "mock" and not svc.driver.requires_account
-    if simulated and len(sources) > 10:
-        raise InvalidRequest("Mock profile: 10 files maximum in one combination.", code="reference_limit")
-    scope = credential_scope(request)
-    meta = {"model": model, "prompt": body.prompt, "size": size, "duration": None,
-            "background": background, "scope": scope}
-    tokens = request.headers.getlist("idempotency-key")
-    if len(tokens) != 1 or not re.fullmatch(r"[!-~]{1,200}", tokens[0]):
-        raise InvalidRequest("V2 requires one Idempotency-Key (1–200 printable ASCII characters, no spaces).",
-                             code="invalid_idempotency_key")
-    key = submission_key(request)
-    if isinstance(body, VideoCreateRequest):
-        prior = svc.tasks.find_persisted_by_key(kind, key)
-        if prior and prior.request.get("model") == VIDEO_V2 and "duration_source" not in prior.request:
-            # Preserve the original reserved operation. The historical wire
-            # signature used 10 for omitted duration; nothing from this
-            # compatibility calculation reaches a new provider submission.
-            prior_meta = {**meta, "duration": body.duration or body.seconds or 10}
-            if prior.request.get("signature") != input_signature(prior_meta, sources):
-                raise Conflict("Khóa tác vụ đã dùng với yêu cầu khác.", code="idempotency_conflict")
-            return await _response(prior, body, request, svc)
-        intent = resolve_video_duration(body.prompt, body.duration, body.seconds)
-        meta.update(duration=intent.seconds, duration_source=intent.source)
-    else:
-        intent = None
-    signature = input_signature(meta, sources)
-    if existing := _existing(svc, kind, key, signature):
-        return await _response(existing, body, request, svc)
-    if key:
-        svc.tasks.reject_retired_key(kind, key)
-    validate_aliases(body.prompt, sources)
-    if (any(isinstance(source := row.get("source"), str) and source[:8].lower().startswith(("https://", "http://"))
-            for row in sources) and not svc.gateway.media_available(model)):
-        if existing := _existing(svc, kind, key, signature):
-            return await _response(existing, body, request, svc)
-        pool = svc.pool.availability(kind)
-        raise MediaReadinessError(pool.get("reason", "model_unverified"), pool.get("retry_after_seconds"))
+    diag = IntakeDiag(request.url.path, model, request)
     try:
-        refs = await load_references(sources, resolve_upload=lambda file_id, kind, limit:
-            svc.uploads.acquire(scope, file_id, expected_kind=kind, limit=limit))
-    except InvalidRequest as exc:
-        # Only label checked references before insertion. If another request
-        # won the key while we awaited decoding/fetching, use its receipt or
-        # fail closed; never recast its outcome as "didn't send".
-        if existing := _existing(svc, kind, key, signature):
-            return await _response(existing, body, request, svc)
-        if key:
-            svc.tasks.ensure_admission_unclaimed(kind, key)
-        raise _InputRejected(exc.message, code=exc.code) from None
-    manifest = [{"order": index, "kind": ref.kind, "role": ref.role, "sha256": ref.sha256,
-                 **({"name": ref.name} if ref.name else {})}
-                for index, ref in enumerate(refs)]
-    meta.update(signature=signature, references=len(refs), input_manifest=manifest, simulated=simulated,
-                private_output=True, result_ttl_seconds=max(0, int(svc.settings.media_retention_days * 86400)))
-    req: ImageRequest | VideoRequest
-    if image:
-        req = ImageRequest(prompt=body.prompt, model=model, size=size, references=refs,
-                           timeout=svc.settings.image_timeout)
-    else:
-        assert intent is not None
-        first = next((InputImage(r.data, r.mime) for r in refs if r.role == "first_frame"), None)
-        # Wait budget is internal and separate from provider duration. Auto may
-        # return a long clip, so use the longest wait without setting any seconds.
-        wait_seconds = intent.seconds if intent.seconds is not None else MAX_VIDEO_SECONDS
-        timeout = svc.settings.video_timeout * max(1, wait_seconds / 10)
-        req = VideoRequest(prompt=body.prompt, model=model, size=size, duration=intent.seconds,
-                           duration_source=intent.source, first_frame=first, references=refs, timeout=timeout)
-    meta["timeout"] = req.timeout
-    async def runner(progress: ProgressCallback) -> dict[str, Any]:
-        return await _run(task, req, svc, progress)
+        t_parse = time.perf_counter()
+        sources = ordered_sources(
+            body, sample_video_reuse_enabled=svc.settings.sample_video_reuse_enabled,
+        )
+        if uploads is not None:
+            if sources or not image:
+                raise InvalidRequest("File and inline reference sources conflict.", code="reference_conflict")
+            sources = uploads
+        diag.set_sources(sources)
+        size = ratio(body)
+        background = body.background if isinstance(body, ImageGenerationRequest) else None
+        if background == "transparent":
+            raise InvalidRequest("Local background removal is legacy only.", code="unsupported_background")
+        validate_prompt(body.prompt, sum(row["kind"] == "image" for row in sources))
+        simulated = svc.driver.name == "mock" and not svc.driver.requires_account
+        if simulated and len(sources) > 10:
+            raise InvalidRequest("Mock profile: 10 files maximum in one combination.", code="reference_limit")
+        scope = credential_scope(request)
+        meta = {"model": model, "prompt": body.prompt, "size": size, "duration": None,
+                "background": background, "scope": scope}
+        tokens = request.headers.getlist("idempotency-key")
+        if len(tokens) != 1 or not re.fullmatch(r"[!-~]{1,200}", tokens[0]):
+            raise InvalidRequest("V2 requires one Idempotency-Key (1–200 printable ASCII characters, no spaces).",
+                                 code="invalid_idempotency_key")
+        key = submission_key(request)
+        if isinstance(body, VideoCreateRequest):
+            prior = svc.tasks.find_persisted_by_key(kind, key)
+            if prior and prior.request.get("model") == VIDEO_V2 and "duration_source" not in prior.request:
+                # Preserve the original reserved operation. The historical wire
+                # signature used 10 for omitted duration; nothing from this
+                # compatibility calculation reaches a new provider submission.
+                prior_meta = {**meta, "duration": body.duration or body.seconds or 10}
+                t_sig = time.perf_counter()
+                prior_sig = await asyncio.to_thread(input_signature, prior_meta, sources)
+                diag.mark("sig", time.perf_counter() - t_sig)
+                if prior.request.get("signature") != prior_sig:
+                    raise Conflict("Khóa tác vụ đã dùng với yêu cầu khác.", code="idempotency_conflict")
+                diag.replayed = True
+                return await _response(prior, body, request, svc)
+            intent = resolve_video_duration(body.prompt, body.duration, body.seconds)
+            meta.update(duration=intent.seconds, duration_source=intent.source)
+        else:
+            intent = None
+        diag.mark("parse", time.perf_counter() - t_parse)
 
-    # A concurrent retry may have finished while inputs were being checked. No await from
-    # the second key lookup through durable insertion; resources and lease are checked again.
-    if existing := _existing(svc, kind, key, signature):
-        return await _response(existing, body, request, svc)
-    # Recheck after decoding, and again under the exact account lease.
-    try:
-        _require_v2_ready(svc, req)
-    except MediaReadinessError:
+        t_sig = time.perf_counter()
+        signature = await asyncio.to_thread(input_signature, meta, sources)
+        diag.mark("sig", time.perf_counter() - t_sig)
+
         if existing := _existing(svc, kind, key, signature):
+            diag.replayed = True
             return await _response(existing, body, request, svc)
+
+        replayed_task: Task | None = None
+        committed_task: Task | None = None
+        ref_video_ids = set(body.reference_video_ids) if isinstance(body, VideoCreateRequest) else set()
+        file_versions: dict[str, int] = {}
+
+        async with admission_lock(svc, kind, key):
+            if existing := _existing(svc, kind, key, signature):
+                replayed_task = existing
+            else:
+                if key:
+                    svc.tasks.reject_retired_key(kind, key)
+                validate_aliases(body.prompt, sources)
+                if (any(isinstance(source := row.get("source"), str) and source[:8].lower().startswith(("https://", "http://"))
+                        for row in sources) and not svc.gateway.media_available(model)):
+                    if existing := _existing(svc, kind, key, signature):
+                        replayed_task = existing
+                    else:
+                        pool = svc.pool.availability(kind)
+                        raise MediaReadinessError(pool.get("reason", "model_unverified"), pool.get("retry_after_seconds"))
+                if replayed_task is None:
+                    t_decode = time.perf_counter()
+                    try:
+                        refs = await load_references(
+                            sources,
+                            resolve_upload=make_upload_resolver(scope, svc, ref_video_ids, versions_out=file_versions),
+                            probe_cache=svc.uploads,
+                            scope=scope,
+                        )
+                    except InvalidRequest as exc:
+                        # Only label checked references before insertion. If another request
+                        # won the key while we awaited decoding/fetching, use its receipt or
+                        # fail closed; never recast its outcome as "didn't send".
+                        if existing := _existing(svc, kind, key, signature):
+                            replayed_task = existing
+                        else:
+                            if key:
+                                svc.tasks.ensure_admission_unclaimed(kind, key)
+                            raise _InputRejected(exc.message, code=exc.code) from None
+                    finally:
+                        diag.mark("decode", time.perf_counter() - t_decode)
+                if replayed_task is None:
+                    diag.raw_bytes = sum(len(ref.data) for ref in refs)
+                    manifest = []
+                    for index, (src, ref) in enumerate(zip(sources, refs, strict=True)):
+                        entry: dict[str, Any] = {
+                            "order": index, "kind": ref.kind, "role": ref.role, "sha256": ref.sha256,
+                            **({"name": ref.name} if ref.name else {}),
+                        }
+                        if src.get("from_reference_video_ids") and (fid := src.get("file_id")) in file_versions:
+                            entry["file_version"] = file_versions[str(fid)]
+                        manifest.append(entry)
+                    meta.update(signature=signature, references=len(refs), input_manifest=manifest, simulated=simulated,
+                                private_output=True, result_ttl_seconds=max(0, int(svc.settings.media_retention_days * 86400)))
+                    req: ImageRequest | VideoRequest
+                    if image:
+                        req = ImageRequest(prompt=body.prompt, model=model, size=size, references=refs,
+                                           timeout=svc.settings.image_timeout)
+                    else:
+                        assert intent is not None
+                        first = next((InputImage(r.data, r.mime) for r in refs if r.role == "first_frame"), None)
+                        # Wait budget is internal and separate from provider duration. Auto may
+                        # return a long clip, so use the longest wait without setting any seconds.
+                        wait_seconds = intent.seconds if intent.seconds is not None else MAX_VIDEO_SECONDS
+                        timeout = svc.settings.video_timeout * max(1, wait_seconds / 10)
+                        req = VideoRequest(prompt=body.prompt, model=model, size=size, duration=intent.seconds,
+                                           duration_source=intent.source, first_frame=first, references=refs, timeout=timeout)
+                    meta["timeout"] = req.timeout
+
+                    async def runner(progress: ProgressCallback) -> dict[str, Any]:
+                        assert committed_task is not None
+                        return await _run(committed_task, req, svc, progress)
+
+                    # A concurrent retry may have finished while inputs were being checked.
+                    if existing := _existing(svc, kind, key, signature):
+                        replayed_task = existing
+                    else:
+                        # Recheck after decoding, and again under the exact account lease.
+                        try:
+                            _require_v2_ready(svc, req)
+                        except MediaReadinessError:
+                            if existing := _existing(svc, kind, key, signature):
+                                replayed_task = existing
+                            else:
+                                raise
+                    if replayed_task is None:
+                        if await request.is_disconnected():
+                            if existing := _existing(svc, kind, key, signature):
+                                replayed_task = existing
+                            else:
+                                raise ClientDisconnected("Client disconnected before task commit.")
+                    if replayed_task is None:
+                        t_persist = time.perf_counter()
+                        try:
+                            committed_task = svc.tasks.submit(kind, meta, runner, idempotency_key=key)
+                        except Conflict:
+                            if existing := _existing(svc, kind, key, signature):
+                                replayed_task = existing
+                            else:
+                                raise
+                        finally:
+                            diag.mark("persist", time.perf_counter() - t_persist)
+                        if committed_task is not None:
+                            svc.events.start_job(committed_task.id, kind=kind, model=model, key_name=request.state.key_name)
+
+        if replayed_task is not None:
+            diag.replayed = True
+            return await _response(replayed_task, body, request, svc)
+        assert committed_task is not None
+        return await _response(committed_task, body, request, svc, replay=False)
+    except BaseException as exc:
+        diag.fail(exc)
         raise
-    try:
-        task = svc.tasks.submit(kind, meta, runner, idempotency_key=key)
-    except Conflict:
-        if existing := _existing(svc, kind, key, signature):
-            return await _response(existing, body, request, svc)
-        raise
-    svc.events.start_job(task.id, kind=kind, model=model, key_name=request.state.key_name)
-    return await _response(task, body, request, svc, replay=False)
+    finally:
+        diag.emit()

@@ -178,7 +178,7 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
             # Extra-field validation can include untrusted object keys. Only expose the
             # schema field and a bounded message, never the uploaded value or location.
             allowed = {"prompt", "model", "seconds", "duration", "image", "input_reference",
-                       "reference_images", "reference_videos", "reference_audios", "previous_video",
+                       "reference_images", "reference_videos", "reference_video_ids", "reference_audios", "previous_video",
                        "n", "size", "aspect_ratio", "background", "response_format", "async"}
             errors = exc.errors()
             def safe_field(loc: tuple) -> str:

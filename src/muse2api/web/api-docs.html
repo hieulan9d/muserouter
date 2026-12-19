@@ -34,19 +34,19 @@ curl -sS "$MUSEROUTER_BASE_URL/models" \
 <p>Các lệnh cURL bên dưới dùng Bash, biến môi trường ở trên và <code>uuidgen</code>. Mỗi tác vụ mới dùng một UUID riêng. Lưu UUID trước khi gửi để có thể tìm lại tác vụ nếu mất mạng.</p></section>
 <section id="video"><h2>02　Tạo video theo prompt</h2>
 <code>POST /v1/videos</code>
-<p>Mẫu này dùng <code>muse-video</code>. Router đã từng nhận được video 30 giây qua luồng này. Thời lượng thực tế tùy kết quả Muse trả về. Khi đã ghi thời lượng trong prompt, hãy bỏ cả <code>duration</code> và <code>seconds</code>.</p>
+<p>Mẫu này dùng <code>muse</code>. Router đã từng nhận được video 30 giây qua luồng này. Thời lượng thực tế tùy kết quả Muse trả về. Khi đã ghi thời lượng trong prompt, hãy bỏ cả <code>duration</code> và <code>seconds</code>.</p>
 <figure><figcaption>Bash · tạo một video, có thể tiêu tốn hạn mức</figcaption><pre>JOB_KEY=$(uuidgen)
 echo "$JOB_KEY"
 curl -sS "$MUSEROUTER_BASE_URL/videos" \
   -H "Authorization: Bearer $MUSEROUTER_API_KEY" \
   -H "Idempotency-Key: $JOB_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"muse-video","prompt":"Tạo video dài 30 giây về một chú mèo màu cam đang chạy trên bãi biển, tỷ lệ 9:16."}'</pre></figure>
+  -d '{"model":"muse","prompt":"Tạo video dài 30 giây về một chú mèo màu cam đang chạy trên bãi biển, tỷ lệ 9:16."}'</pre></figure>
 <p>Để tạo video từ một ảnh khung đầu, thêm trường <code>image</code> với URL HTTPS mà Router đọc được hoặc chuỗi <code>data:image/jpeg;base64,…</code>. Đường dẫn ổ cứng trên máy khách không dùng được.</p>
 <h3>Gửi nhiều tệp tham chiếu</h3>
-<p>Chọn <code>muse-video</code> cho model mặc định của Muse. Router nhận tối đa 10 ảnh, 5 video và 5 tệp âm thanh, tổng 100 MiB. Mỗi ảnh hoặc audio tối đa 20 MiB, video tối đa 50 MiB. Mỗi clip hoặc audio dài tối đa 60 giây và tổng mỗi loại tối đa 120 giây. Khả năng thực tế còn tùy phiên Muse.</p>
+<p>Chọn <code>muse</code> cho model mặc định của Muse. Router nhận tối đa 10 ảnh, 5 video và 5 tệp âm thanh, tổng 100 MiB. Mỗi ảnh hoặc audio tối đa 20 MiB, video tối đa 50 MiB. Mỗi clip hoặc audio dài tối đa 60 giây và tổng mỗi loại tối đa 120 giây. Khả năng thực tế còn tùy phiên Muse.</p>
 <figure><figcaption>JSON · thay các URL mẫu bằng tệp của bạn</figcaption><pre>{
-  "model": "muse-video",
+  "model": "muse",
   "prompt": "Tạo video dài 30 giây. Dùng @Linh làm nhân vật, chuyển động theo @Mau và giọng theo @Giong.",
   "reference_images": [{"source":"https://example.com/linh.jpg","role":"character","name":"Linh","order":0}],
   "reference_videos": [{"source":"https://example.com/mau.mp4","role":"motion","name":"Mau","order":1}],
@@ -94,7 +94,7 @@ key = str(uuid.UUID(sys.argv[2]) if resume else uuid.uuid4())
 headers = {"Authorization": "Bearer " + os.environ["MUSEROUTER_API_KEY"],
            "Idempotency-Key": key}
 print("UUID", key, flush=True)
-body = ({"model": "muse-video", "prompt": "Tạo video dài 30 giây về mèo cam trên biển, tỷ lệ 9:16."}
+body = ({"model": "muse", "prompt": "Tạo video dài 30 giây về mèo cam trên biển, tỷ lệ 9:16."}
         if video else {"model": "muse-image", "prompt": "Mèo cam bên bờ biển",
                        "async": True, "response_format": "url"})
 
@@ -139,12 +139,12 @@ with requests.get(link, stream=True, timeout=90, allow_redirects=False) as r:
 <p>Dùng cùng header Authorization và Content-Type JSON. Đọc <code>choices[0].message.content</code> khi tắt streaming.</p>
 <figure><figcaption>JSON · nội dung yêu cầu</figcaption><pre>{"model":"muse-chat","stream":false,"messages":[{"role":"user","content":"Viết lời giới thiệu ngắn cho một video mèo cam."}]}</pre></figure></section>
 <section id="v2"><h2>07　Khi cần đúng phiên bản Muse 2</h2>
-<p>Nên dùng <code>muse-video</code> và <code>muse-image</code> cho chat mặc định. Hai tên có đuôi -2.0 chỉ dùng khi cần đúng phiên bản. Trước khi tạo với <code>muse-video-2.0</code> hoặc <code>muse-image-2.0</code>, gửi cấu hình dự kiến đến <code>POST /v1/media/preflight</code>. Lệnh sau chỉ kiểm tra khả năng.</p>
+<p>Nên dùng <code>muse</code> và <code>muse-image</code> cho chat mặc định. Hai tên có đuôi -2.0 chỉ dùng khi cần đúng phiên bản. Trước khi tạo với <code>muse-video-2.0</code> hoặc <code>muse-image-2.0</code>, gửi cấu hình dự kiến đến <code>POST /v1/media/preflight</code>. Lệnh sau chỉ kiểm tra khả năng.</p>
 <figure><figcaption>Bash · kiểm tra Video 2</figcaption><pre>curl -sS "$MUSEROUTER_BASE_URL/media/preflight" \
   -H "Authorization: Bearer $MUSEROUTER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model":"muse-video-2.0","prompt":"Tạo video dài 30 giây về mèo cam."}'</pre></figure>
-<p>Nếu <code>available</code> là false, <code>verification</code> là mock hoặc unverified, hãy dừng. Kiểm tra thời lượng trả về khớp yêu cầu. Kết quả 30 giây từ <code>muse-video</code> chưa xác nhận model V2.</p>
+<p>Nếu <code>available</code> là false, <code>verification</code> là mock hoặc unverified, hãy dừng. Kiểm tra thời lượng trả về khớp yêu cầu. Kết quả 30 giây từ <code>muse</code> chưa xác nhận model V2.</p>
 <p>Khi đã có kênh V2 xác minh, dùng cùng đường tạo tương ứng với model V2 và UUID mới. Tra theo id, rồi tải qua <code>GET /v1/jobs/{id}/result</code> bằng đúng API key đã tạo tác vụ. Không dùng cách tải link công khai của mẫu Python cho V2.</p></section>
 <section id="loi"><h2>08　Xử lý lỗi</h2>
 <dl><dt>401 / 403</dt><dd>Kiểm tra Bearer, API key và quyền của khóa. Không gửi khóa vào nhóm hỗ trợ.</dd>
