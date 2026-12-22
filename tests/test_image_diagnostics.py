@@ -99,6 +99,58 @@ async def test_video_error_fails_fast_without_90s_grace_or_asking():
     assert not ctx["asked"]
 
 
+@pytest.mark.parametrize("reply", [
+    (
+        "Failed to generate single video\n"
+        "• Tool: media.generate_single_video\n"
+        "• Error code: integrity_check_failed\n"
+        "• Status: 500, ok: false\n"
+        '• Message: "The video could not be made."\n'
+        "No video was produced in this run."
+    ),
+    (
+        "The media.generate_single_video run failed with status 500 and error code "
+        'integrity_check_failed. The output reported: "The video could not be made." '
+        "The tool returned an error object with ok: false, media_type: video, and kind: integrity_check_failed."
+    ),
+])
+def test_muse_error_code_extracted_into_message_and_provider_code(reply):
+    error = text_failure(reply, kind="video")
+    assert error is not None
+    assert error.code == "video_not_generated"
+    assert error.provider_code == "integrity_check_failed"
+    assert "Error code: integrity_check_failed" in error.message
+    assert "status 500" in error.message
+    assert "The video could not be made." in error.message
+    assert error.to_body()["error"]["providerCode"] == "integrity_check_failed"
+
+
+async def test_video_error_enriches_code_from_muse_modal_dom():
+    import time
+    from types import SimpleNamespace
+    from muse2api.drivers.browser.driver import BrowserDriver
+
+    class _FakeCDP:
+        async def eval(self, script, **kwargs):
+            return (
+                "Failed to generate single video\n"
+                "• Tool: media.generate_single_video\n"
+                "• Error code: integrity_check_failed\n"
+                "• Status: 500, ok: false\n"
+                '• Message: "The video could not be made."'
+            )
+
+    driver = BrowserDriver.__new__(BrowserDriver)
+    tab = SimpleNamespace(cdp=_FakeCDP())
+    ctx = {"base_count": 0, "text_done_at": time.monotonic() - 4.0, "grace": 90.0, "asked": False, "denied": False}
+    state = {"agentCount": 1, "generating": False, "lastText": "Tạo video thất bại. Không có tệp phương tiện nào được tạo ra."}
+    with pytest.raises(UpstreamRefused) as error:
+        await driver._settle_text_only(tab, state, "video", ctx)
+    assert error.value.code == "video_not_generated"
+    assert error.value.provider_code == "integrity_check_failed"
+    assert "Error code: integrity_check_failed" in error.value.message
+
+
 def test_retry_before_send_then_success(client, auth, monkeypatch):
     services = client.app.state.services
     generate = services.driver.generate_image

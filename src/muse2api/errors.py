@@ -10,14 +10,19 @@ class Muse2APIError(Exception):
     error_type: str = "server_error"
     code: str = "internal_error"
 
-    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+    def __init__(self, message: str = "", *, code: str | None = None,
+                 provider_code: str | None = None) -> None:
         super().__init__(message or self.__class__.__name__)
         self.message = message or self.__class__.__name__
         if code:
             self.code = code
+        self.provider_code = provider_code
 
     def to_body(self) -> dict[str, Any]:
-        return {"error": {"message": self.message, "type": self.error_type, "code": self.code}}
+        err: dict[str, Any] = {"message": self.message, "type": self.error_type, "code": self.code}
+        if self.provider_code:
+            err["providerCode"] = self.provider_code
+        return {"error": err}
 
 
 # --- client side ---

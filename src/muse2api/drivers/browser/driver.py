@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 from ...accounts.media import MediaEvidence
 from ...accounts.model import Account
 from ...config import Settings
-from ...core.image_checks import text_failure
+from ...core.image_checks import extract_muse_error, format_muse_error, text_failure
 from ...core.media import MAX_VIDEO_BYTES
 from ...core.media_refs import MAX_IMAGE_BYTES
 from ...core.models import MEDIA_V2
@@ -1574,6 +1574,23 @@ class BrowserDriver(MuseDriver):
         log.info("%s: no media after %.0fs grace; link_count=%d", kind, grace, len(links))
         return "refuse", text
 
+    async def _enrich_muse_error(self, tab: Tab, failure: UpstreamRefused) -> UpstreamRefused:
+        """Best-effort read of Muse's task detail modal to attach the exact error code."""
+        try:
+            raw = await tab.cdp.eval(dom.READ_MUSE_ERROR_DETAIL, timeout=4.0, await_promise=True)
+        except Exception:
+            return failure
+        if not isinstance(raw, str) or not raw:
+            return failure
+        detail = extract_muse_error(raw)
+        if not detail.get("code"):
+            return failure
+        return UpstreamRefused(
+            format_muse_error(failure.message, detail),
+            code=failure.code,
+            provider_code=detail["code"],
+        )
+
     async def _settle_text_only(self, tab: Tab, st: dict[str, Any], kind: str,
                                 ctx: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
         """Wait out text-only replies; ask once, then probe links or refuse."""
@@ -1589,7 +1606,11 @@ class BrowserDriver(MuseDriver):
             # Fail fast once the error reply settles (no need to wait 90s or ask to attach).
             if settled < min(ctx["grace"], 3.0):
                 return "continue", None
-            log.warning("%s failed with explicit upstream text error (%s)", kind, failure.code)
+            if tab is not None and not failure.provider_code:
+                failure = await self._enrich_muse_error(tab, failure)
+            log.warning("%s failed with explicit upstream text error (%s%s)",
+                        kind, failure.code,
+                        f" / {failure.provider_code}" if failure.provider_code else "")
             raise failure
         if settled < ctx["grace"]:
             return "continue", None

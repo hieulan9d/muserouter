@@ -448,6 +448,69 @@ QUOTA_DIALOG_TEXT = """(() => {
   return d ? (d.innerText || '') : '';
 })()"""
 
+# Best-effort read of Muse's task/subagent error detail modal (e.g. "Error code: integrity_check_failed").
+# Only called AFTER a media generation failure is already confirmed; always closes any modal it opens.
+READ_MUSE_ERROR_DETAIL = """(async () => {
+  try {
+    const visible = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const hasCode = t => /error\\s*code|kind\\s*[:=]|integrity_check_failed|outcome_unknown|media\\.generate_/i.test(t || '');
+    const getDialog = () => [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].find(visible);
+
+    const bodyText = document.body ? (document.body.innerText || '') : '';
+    if (hasCode(bodyText)) return bodyText.slice(-3000);
+
+    let dlg = getDialog();
+    let opened = false;
+    if (!dlg) {
+      const btns = [...document.querySelectorAll('button,[role=button]')].filter(visible);
+      const failCard = btns.filter(b => {
+        const t = (b.innerText || '').trim();
+        return t.length >= 6 && t.length <= 240
+          && /(?:failed|retry|blocked|thất bại|không tạo được|error|generate .*video|tạo video)/i.test(t)
+          && !/(?:send|gửi|stop|dừng|settings|cài đặt|new chat|đoạn chat mới|call|gọi|invite|mời)/i.test(t);
+      });
+      const target = failCard.find(b => /(?:failed|retry|blocked|thất bại|error)/i.test(b.innerText || ''))
+        || failCard[failCard.length - 1];
+      if (!target) return '';
+      target.click();
+      opened = true;
+      for (let i = 0; i < 6; i++) {
+        await sleep(100);
+        dlg = getDialog();
+        if (dlg) break;
+      }
+    }
+    if (!dlg) return '';
+
+    let text = dlg.innerText || '';
+    if (!hasCode(text)) {
+      const steps = [...dlg.querySelectorAll('button,[role=button],li,div')].filter(e => {
+        if (!visible(e)) return false;
+        const t = (e.innerText || '').trim();
+        return t.length >= 4 && t.length <= 120
+          && /^(?:failed|thất bại|error|lỗi|blocked)/i.test(t);
+      });
+      const step = steps[steps.length - 1];
+      if (step) {
+        step.click();
+        await sleep(300);
+        text = dlg.innerText || '';
+      }
+    }
+
+    if (opened) {
+      const closeBtn = [...dlg.querySelectorAll('button,[role=button]')].find(b =>
+        visible(b) && (/(?:close|đóng)/i.test(b.getAttribute('aria-label') || '') || (b.innerText || '').trim() === '×'));
+      if (closeBtn) closeBtn.click();
+      else document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+    }
+    return text.slice(0, 3000);
+  } catch {
+    return '';
+  }
+})()"""
+
 _USAGE_HEADINGS = ("usage", "用量", "使用量", "mức sử dụng")
 _LANGUAGE_HEADINGS = ("language", "语言", "語言", "ngôn ngữ")
 _PLAN = re.compile(r"(?:\bplan\b|計劃|计划|方案|\bgói\b)", re.IGNORECASE)
