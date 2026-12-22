@@ -140,3 +140,15 @@ async def test_ten_critical_ram_resume(controller, monkeypatch):
         assert reason == "customers"
     c._metrics()["ram_percent"] = 84
     await asyncio.wait_for(task, 1)
+
+
+@pytest.mark.parametrize("ram,cpu,peak", [(74, 20, 20), (75, 20, 14), (80, 20, 10), (85, 20, 6),
+                                          (90, 20, 2), (74, 90, 10), (75, 90, 10), (90, 90, 2)])
+def test_twenty_slots_turbo_scaling(controller: ResourceController, ram: int, cpu: int, peak: int) -> None:
+    c = controller
+    c._metrics().update(ram_percent=ram, cpu_percent=cpu)
+    snap = c.configure({"mode": "turbo"})
+    assert snap["settings"]["max_concurrent"] == 20
+    assert c.effective_idle_seconds == 20
+    assert c.effective_max_concurrent == 20
+    assert snap["limit"] == peak

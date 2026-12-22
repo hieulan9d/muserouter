@@ -152,6 +152,7 @@ class AccountCreate(BaseModel):
     cookie_expires: dict[str, int] = Field(default_factory=dict)
     enabled: bool = True
     proxy_id: str = ""
+    priority: int = Field(default=3, ge=1, le=5)
 
 
 class AccountsImportRequest(BaseModel):
@@ -168,6 +169,8 @@ class AccountUpdate(BaseModel):
     cookie_expires: dict[str, int] | None = None
     proxy_id: str | None = None
     """Omit to keep the current proxy; ``""`` removes it."""
+    priority: int | None = Field(default=None, ge=1, le=5)
+    """Scheduling priority tier (1 = highest, 5 = lowest)."""
 
 
 class ProxyCreate(BaseModel):

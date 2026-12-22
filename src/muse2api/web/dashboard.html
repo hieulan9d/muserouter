@@ -267,8 +267,14 @@ tr.builtin td:first-child b { font-family: var(--mono); font-size: 12.5px; }
 .acc[data-phase=off] { --rail:var(--border-strong); }
 .badge.b-rest { color:#97410e; background:#fff0db; }
 .badge.b-verify { color:#776000; background:#fff5c8; }
+.badge.b-prio1 { color:#7c2d12; background:#ffedd5; font-weight:700; }
+.badge.b-prio2 { color:#1d4ed8; background:#dbeafe; }
+.badge.b-prio3 { color:var(--muted); background:var(--panel-2); }
+.acc-badges { display:flex; align-items:center; gap:5px; flex-wrap:wrap; justify-content:flex-end; }
 :root[data-theme=dark] .badge.b-rest { color:#ffab65; background:#382410; }
 :root[data-theme=dark] .badge.b-verify { color:#f6d75f; background:#332d17; }
+:root[data-theme=dark] .badge.b-prio1 { color:#fdba74; background:#431407; }
+:root[data-theme=dark] .badge.b-prio2 { color:#93c5fd; background:#172554; }
 .probe-wrap { margin:0 14px 10px 16px; font-size:12px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere; }
 .probe-line { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:1px 8px; }
 .probe-line strong { color:var(--text); font-weight:600; }
@@ -740,6 +746,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
                   <option value="eco">Tiết kiệm · 2 tác vụ, 30 giây</option>
                   <option value="balanced">Cân bằng · 4 tác vụ, 60 giây</option>
                   <option value="high">Hiệu suất cao · 8 tác vụ, 180 giây</option>
+                  <option value="turbo">Tối đa (20 luồng) · 20 tác vụ, 20 giây</option>
                   <option value="custom">Tùy chỉnh</option>
                 </select>
                 <small>Hai thông số là số tác vụ tối đa và thời gian giữ tab nhàn rỗi.</small>
@@ -879,7 +886,10 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <form class="bulk-import panel pad block" id="manual-import" autocomplete="off">
           <h2><svg class="i"><use href="#i-overview"/></svg>Cách 2: Nhập riêng từng Cookie</h2>
           <p class="lead">Cookie bắt buộc: hatch_sess. hatch_vml, hatch_native_auth_device và hatch_gw là tùy chọn, thiếu vẫn dùng được.</p>
-          <label class="f">Nhãn account<input type="text" name="label" placeholder="vd: acc-manual"></label>
+          <div class="fields" style="margin-bottom:8px">
+            <label class="f">Nhãn account<input type="text" name="label" placeholder="vd: acc-manual"></label>
+            <label class="f">Mức ưu tiên<select name="priority"><option value="1">Mức 1 — Cao nhất (dùng trước)</option><option value="2">Mức 2 — Cao</option><option value="3" selected>Mức 3 — Bình thường</option><option value="4">Mức 4 — Thấp</option><option value="5">Mức 5 — Dự phòng</option></select></label>
+          </div>
           <div class="cookie-grid">
             <label class="f">hatch_sess<input type="text" name="hatch_sess" placeholder="Dán giá trị hatch_sess" spellcheck="false" required></label>
             <label class="f">hatch_gw (tùy chọn)<input type="text" name="hatch_gw" placeholder="Dán giá trị hatch_gw (có thể bỏ trống)" spellcheck="false"></label>
@@ -894,7 +904,10 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <div class="bulk-import panel pad block" id="bulk-import">
           <h2 style="margin-top:0">Cách 3: Dán nhiều tài khoản</h2>
           <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Paste cookie strings here, one account per line, as <span class="mono">name | hatch_sess=...; hatch_gw=...;</span> or a bare cookie string. Sent to <span class="mono">/admin/accounts/import</span>.</p>
-          <label class="f" style="margin-bottom:8px">Proxy cho các tài khoản này<select id="bulk-proxy" data-proxy-pick></select></label>
+          <div class="fields" style="margin-bottom:8px">
+            <label class="f">Proxy cho các tài khoản này<select id="bulk-proxy" data-proxy-pick></select></label>
+            <label class="f">Mức ưu tiên<select id="bulk-priority"><option value="1">Mức 1 — Cao nhất (dùng trước)</option><option value="2">Mức 2 — Cao</option><option value="3" selected>Mức 3 — Bình thường</option><option value="4">Mức 4 — Thấp</option><option value="5">Mức 5 — Dự phòng</option></select></label>
+          </div>
           <textarea id="bulk-cookies" placeholder="acc-01 | hatch_sess=...; hatch_gw=...; hatch_vml=...&#10;acc-02 | hatch_sess=...; hatch_gw=...;"></textarea>
           <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
             <button class="btn primary" id="bulk-import-btn" type="button">Import</button>
@@ -1380,6 +1393,30 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     return option("", "Đi trực tiếp (không proxy)")
       + state.proxies.map((p) => option(p.id, p.last_test && !p.last_test.ok ? `${p.name} (test lỗi)` : p.name)).join("")
       + (missing ? option(current, `Không tìm thấy ${current}`) : "");
+  }
+  const PRIORITY_LABELS = {
+    1: "Mức 1 — Cao nhất (dùng trước)",
+    2: "Mức 2 — Cao",
+    3: "Mức 3 — Bình thường",
+    4: "Mức 4 — Thấp",
+    5: "Mức 5 — Dự phòng",
+  };
+  function priorityLevel(a) {
+    return Math.min(5, Math.max(1, Number(a?.priority) || 3));
+  }
+  function priorityOptions(current = 3) {
+    const val = Math.min(5, Math.max(1, Number(current) || 3));
+    return [1, 2, 3, 4, 5].map((lvl) =>
+      `<option value="${lvl}"${lvl === val ? " selected" : ""}>${esc(PRIORITY_LABELS[lvl])}</option>`
+    ).join("");
+  }
+  function priorityBadge(a) {
+    const lvl = priorityLevel(a);
+    const cls = lvl === 1 ? "b-prio1" : lvl === 2 ? "b-prio2" : lvl >= 4 ? "b-mute" : "b-prio3";
+    return `<span class="badge plain ${cls}" title="${esc(PRIORITY_LABELS[lvl])}">Ưu tiên ${lvl}</span>`;
+  }
+  function priorityRow(a) {
+    return `<label class="f" style="margin:10px 12px 0">Mức ưu tiên<select data-act="priority">${priorityOptions(a.priority)}</select></label>`;
   }
   function proxyRow(a) {
     return `<label class="f" style="margin:10px 12px 0">Proxy<select data-act="proxy">${proxyOptions(a.proxy_id || "")}</select></label>`;
@@ -2144,7 +2181,10 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           <div class="name" title="${esc(name)}">${esc(name)}</div>
           <div class="id">${esc(a.id)}</div>
         </div>
-        <span class="badge ${phase?.badge || s.badge}">${esc(phase?.label || s.label)}</span>
+        <div class="acc-badges">
+          ${priorityBadge(a)}
+          <span class="badge ${phase?.badge || s.badge}">${esc(phase?.label || s.label)}</span>
+        </div>
       </div>
       ${phase ? probePanel(a,t,poolView.open.has(a.id),poolView.pending.has(a.id)) : ""}
       <dl class="metrics">
@@ -2163,6 +2203,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         ${a.meta.vm_state_after ? `<span>${esc(a.meta.vm_state_after)}</span>` : ""}
       </div>` : ""}
       ${a.readiness ? "" : sessionLine(a)}
+      ${priorityRow(a)}
       ${proxyRow(a)}
       ${videoTestLine(a)}
       ${phase ? "" : accountReadiness(a)}
@@ -2194,9 +2235,10 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       chip("active", "Phiên hoạt động", "b-ok"), chip("quota", "Hết quota", "b-rest"), chip("cooling", "Tạm nghỉ", "b-rest"),
       chip("invalid", "Cần xử lý", "b-verify"), chip("unknown", "Chưa xác minh", "b-verify"), chip("disabled", "Đã tắt", "b-mute"),
     ].join("") : "");
-    // Problems first, then by label.
+    // Problems first, then by priority (1 -> 5), then by label.
     const order = {quota: 0, invalid: 1, cooling: 2, unknown: 3, active: 4, disabled: 5};
     const list = [...state.accounts].sort((a, b) => (order[accState(a, t).key] - order[accState(b, t).key])
+      || (priorityLevel(a) - priorityLevel(b))
       || (a.label || a.id).localeCompare(b.label || b.id));
     const search = foldName(poolView.search);
     showPoolList(list.filter(a => poolFilters[poolView.filter][1](a) &&
@@ -2235,6 +2277,19 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   }
 
   $("#accounts").addEventListener("change", (e) => {
+    const prio = e.target.closest("select[data-act=priority]");
+    if (prio) {
+      const id = prio.closest("[data-id]").dataset.id;
+      const value = Number(prio.value);
+      prio.blur();
+      guarded(async () => {
+        try {
+          await api(`/admin/accounts/${encodeURIComponent(id)}`, {method: "PATCH", body: {priority: value}});
+          toast(`Đã đặt mức ưu tiên ${value}`);
+        } finally { await loadAccountsPage(); }
+      });
+      return;
+    }
     const pick = e.target.closest("select[data-act=proxy]");
     if (pick) {
       const id = pick.closest("[data-id]").dataset.id;
@@ -2487,8 +2542,9 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const accounts = lines.map((line) => {
       const m = line.match(/^([^|]+)\|(.+)$/);
       const proxy_id = $("#bulk-proxy").value;
-      if (m) return {label: m[1].trim(), cookies: m[2].trim(), proxy_id};
-      return {cookies: line, proxy_id};
+      const priority = Number($("#bulk-priority").value) || 3;
+      if (m) return {label: m[1].trim(), cookies: m[2].trim(), proxy_id, priority};
+      return {cookies: line, proxy_id, priority};
     });
     const btn = $("#bulk-import-btn");
     btn.disabled = true;
@@ -2524,7 +2580,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     show("Đang import…", "var(--muted)");
     guarded(async () => {
       try {
-        await api("/admin/accounts", {method: "POST", body: {label: form.elements.label.value.trim(), cookies}});
+        const priority = Number(form.elements.priority.value) || 3;
+        await api("/admin/accounts", {method: "POST", body: {label: form.elements.label.value.trim(), cookies, priority}});
         form.reset();
         show("✓ Đã thêm account", "var(--ok)");
         await loadAccountsPage();

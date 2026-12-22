@@ -754,7 +754,9 @@ class AccountPool:
                    for a in self._accounts.values())
 
     def _reserve(self, free: list[Account], hint: str | None) -> Account:
-        acc = self.strategy.choose(free, hint)
+        top_priority = min(a.priority for a in free)
+        tier = [a for a in free if a.priority == top_priority]
+        acc = self.strategy.choose(tier, hint)
         self._inflight[acc.id] += 1
         acc.last_used_at = self.wall_time()
         return acc

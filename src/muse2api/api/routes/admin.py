@@ -119,7 +119,7 @@ def _build_account(item: AccountCreate) -> Account:
         raise InvalidRequest(message)
     return Account(label=item.label, cookies=cookies,
                    cookie_expires={**expires, **item.cookie_expires}, enabled=item.enabled,
-                   proxy_id=item.proxy_id)
+                   proxy_id=item.proxy_id, priority=item.priority)
 
 
 def _get(svc: Services, account_id: str) -> Account:
@@ -269,6 +269,8 @@ async def update_account(account_id: str, body: AccountUpdate,
         acc.label = body.label
     if body.enabled is not None:
         acc.enabled = body.enabled
+    if body.priority is not None:
+        acc.priority = body.priority
     if cookies is not None:
         acc.cookies = cookies
         acc.cookie_expires = {k: v for k, v in expires.items() if k in cookies}
@@ -515,6 +517,8 @@ async def configure_resources(body: dict[str, Any], svc: Annotated[Services, Dep
     except ValueError as exc:
         raise InvalidRequest(str(exc)) from exc
     svc.settings.tab_idle_timeout = svc.resources.effective_idle_seconds
+    if svc.settings.max_open_tabs > 0 and svc.settings.max_open_tabs < svc.resources.effective_max_concurrent + 4:
+        svc.settings.max_open_tabs = svc.resources.effective_max_concurrent + 4
     return snapshot
 
 

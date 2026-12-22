@@ -51,6 +51,8 @@ class Services:
         resources = ResourceController(settings.data_dir)
         if "tab_idle_timeout" not in settings.model_fields_set or (settings.data_dir / "resources.json").exists():
             settings.tab_idle_timeout = resources.effective_idle_seconds
+        if settings.max_open_tabs > 0 and settings.max_open_tabs < resources.effective_max_concurrent + 4:
+            settings.max_open_tabs = resources.effective_max_concurrent + 4
         pool = AccountPool(
             JsonAccountStore(settings.accounts_file),
             strategy=settings.pool_strategy,

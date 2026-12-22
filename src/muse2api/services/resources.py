@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..errors import Muse2APIError
 
 log = logging.getLogger(__name__)
-_PRESETS = {"ultra": (1, 15), "eco": (2, 30), "balanced": (4, 60), "high": (8, 180)}
+_PRESETS = {"ultra": (1, 15), "eco": (2, 30), "balanced": (4, 60), "high": (8, 180), "turbo": (20, 20)}
 _SAMPLE_SECONDS = 2.0
 _MAX_PAUSE_SECONDS = 30.0
 _QUEUE_SIZE = 128
@@ -30,7 +30,7 @@ class QueueFull(Muse2APIError):
 
 class _Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    mode: Literal["auto", "ultra", "eco", "balanced", "high", "custom"] = "auto"
+    mode: Literal["auto", "ultra", "eco", "balanced", "high", "turbo", "custom"] = "auto"
     max_concurrent: int = Field(default=4, ge=1, le=32)
     idle_seconds: int = Field(default=60, ge=0, le=3600)
     ram_mb: int = Field(default=0, ge=0, le=1048576)
@@ -87,6 +87,10 @@ class ResourceController:
     def effective_idle_seconds(self) -> int:
         return self._settings.idle_seconds
 
+    @property
+    def effective_max_concurrent(self) -> int:
+        return self._settings.max_concurrent
+
     def _metrics(self) -> dict[str, float]:
         now = time.monotonic()
         if not self._cached or now >= self._sample_at:
@@ -112,12 +116,13 @@ class ResourceController:
         ram = metrics["ram_percent"]
         if budget and rss >= budget:
             return 0, "paused"
-        if self._settings.mode == "custom" and cap == 10:
+        if cap >= 10:
             if ram >= 95:
                 return 0, "paused"
-            for threshold, slots in ((90, 1), (85, 3), (80, 5), (75, 7)):
+            for threshold, ratio in ((90, 0.1), (85, 0.3), (80, 0.5), (75, 0.7)):
                 if ram >= threshold:
-                    return min(slots, 5) if metrics["cpu_percent"] >= 90 else slots, "reduced"
+                    slots = max(1, round(cap * ratio))
+                    return min(slots, max(1, cap // 2)) if metrics["cpu_percent"] >= 90 else slots, "reduced"
         elif ram >= 85:
             return 0, "paused"
         if metrics["ram_percent"] >= 75 or metrics["cpu_percent"] >= 90:
