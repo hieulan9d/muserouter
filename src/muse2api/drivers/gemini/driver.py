@@ -135,6 +135,31 @@ class GeminiDriver(MuseDriver):
         async with self._start_locks.setdefault(account.id, asyncio.Lock()):
             return await self._browser(account).start()
 
+    async def close_window(self, account: Account) -> None:
+        """Close the account's browser, so that nothing else attaches to it by its port."""
+        async with self._start_locks.setdefault(account.id, asyncio.Lock()):
+            browser = self._browser(account)
+            if url := await browser.browser_ws_url():
+                with contextlib.suppress(CDPError, OSError, TimeoutError, asyncio.TimeoutError):
+                    control = await CDPSession.connect(url)
+                    try:
+                        await control.send("Browser.close", timeout=5)
+                    finally:
+                        await control.close()
+            await browser.stop()
+            self._browsers.pop(account.id, None)
+
+    async def check(self, account: Account) -> None:
+        """Raise unless the account can chat. Opens the page only; sends no message."""
+        control, tab, target = await self._open_tab(account)
+        try:
+            await self._wait_ready(tab)
+        except (CDPError, OSError) as exc:
+            message = f"lost the Gemini tab: {exc or type(exc).__name__}"
+            raise UpstreamError(message) from exc
+        finally:
+            await self._close_tab(control, tab, target)
+
     async def _open_tab(self, account: Account) -> tuple[CDPSession, CDPSession, str]:
         try:
             control = await CDPSession.connect(await self.open_window(account))

@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import asyncio
 
-from ..accounts.model import Account
+from ..accounts.model import Account, AccountStatus
 from ..accounts.pool import AccountPool
 from ..accounts.store import JsonAccountStore
 from ..config import Settings
 from ..drivers.gemini.driver import GeminiDriver
-from ..errors import InvalidRequest
+from ..errors import InvalidRequest, UpstreamAuthError
 from .events import EventBus
 from .gateway import Gateway
 
@@ -52,4 +52,27 @@ class GeminiService:
                 port += 1
             acc = Account(label=label or f"Gemini {len(existing) + 1}")
             acc.meta = {"profile": profile or acc.id, "cdp_port": port}
+            if not profile:
+                # A new profile serves nothing until check_account has seen it signed in.
+                acc.enabled = acc.meta["signed_in"] = False
             return await self.pool.upsert(acc)
+
+    async def check_account(self, acc: Account) -> bool:
+        """Whether the account is signed in; it becomes usable again, or is taken out."""
+        try:
+            await self.driver.check(acc)
+        except UpstreamAuthError as exc:
+            acc.status, acc.last_error = AccountStatus.INVALID, str(exc)
+            await self.pool.upsert(acc)
+            return False
+        if acc.meta.get("signed_in") is False:
+            acc.enabled = True
+        acc.meta["signed_in"] = True
+        acc.status, acc.cooldown_until, acc.last_error = AccountStatus.ACTIVE, 0.0, None
+        await self.pool.upsert(acc)
+        return True
+
+    async def remove_account(self, acc: Account) -> None:
+        async with self._add_lock:  # its port is free for a new account only once closed
+            await self.driver.close_window(acc)
+            await self.pool.remove(acc.id)

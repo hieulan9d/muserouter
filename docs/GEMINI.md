@@ -5,8 +5,9 @@ Chat qua gemini.google.com bằng profile Brave đã đăng nhập, chạy cạn
 ## Bật và thêm tài khoản
 
 1. Đặt `MUSE2API_GEMINI_ENABLED=true` rồi khởi động lại muse2api.
-2. `POST /admin/gemini/accounts` với `{"label": "Gemini 1"}`. Một cửa sổ Brave mở ra; tự đăng nhập Google
-   trong đó. Để dùng profile có sẵn trong `data/gemini-profiles/<tên>`
+2. Trang quản trị → Account Pool → **+ Đăng nhập Gemini**, đăng nhập Google trong cửa sổ Brave vừa mở, rồi bấm
+   **Kiểm tra**. Tài khoản mới chỉ được dùng sau khi kiểm tra thành công. Hoặc qua API: `POST /admin/gemini/accounts` với `{"label": "Gemini 1"}`. Một cửa sổ Brave mở ra; tự đăng nhập Google
+   trong đó, rồi gọi `POST /admin/gemini/accounts/{id}/check`. Để dùng profile có sẵn trong `data/gemini-profiles/<tên>`
    (hoặc thư mục `MUSE2API_GEMINI_PROFILES_DIR`), gửi `{"profile": "<tên>"}`.
 3. Dùng **key quản trị** (key khách nhận lỗi 403) gọi `/v1/chat/completions` hoặc `/v1/responses` với một trong các model:
 
@@ -17,7 +18,7 @@ Chat qua gemini.google.com bằng profile Brave đã đăng nhập, chạy cạn
 | `gemini-web-thinking` | Phân tích sâu hơn |
 
 Có thể thu nhỏ cửa sổ Brave. Mất đăng nhập: `POST /admin/gemini/accounts/{id}/open`, đăng nhập lại, rồi
-`POST /admin/gemini/accounts/{id}/reset`. Xoá tài khoản không xoá thư mục profile (vẫn còn phiên đăng nhập).
+`POST /admin/gemini/accounts/{id}/check` (hai nút tương ứng trên thẻ tài khoản). Xoá tài khoản sẽ đóng cửa sổ nhưng không xoá thư mục profile (vẫn còn phiên đăng nhập).
 
 ## Cách hoạt động
 
@@ -31,7 +32,7 @@ Có thể thu nhỏ cửa sổ Brave. Mất đăng nhập: `POST /admin/gemini/a
 
 - Tài khoản Gemini nằm riêng trong `data/gemini-accounts.json`, không vào nhóm tài khoản Muse, không dùng proxy.
 - Bản cập nhật OTA có thể ghi đè các file đã nối Gemini; sau khi cập nhật cần kiểm tra lại.
-- Chưa có tạo ảnh, tạo video, xem hạn mức và nút trên dashboard.
+- Chưa có tạo ảnh, tạo video và xem hạn mức.
 - Selector nằm trong `drivers/gemini/page.py`, khảo sát ngày 2026-12-23. Google đổi giao diện thì sửa ở đó.
 - Cổng DevTools chỉ nghe trên máy này nhưng không có mật khẩu: chương trình khác trên máy có thể
   điều khiển phiên đã đăng nhập khi cửa sổ đang mở.

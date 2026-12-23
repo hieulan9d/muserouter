@@ -25,6 +25,11 @@ class GeminiAccountCreate(BaseModel):
     )
 
 
+class GeminiAccountUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=100)
+    enabled: bool | None = None
+
+
 def _service(svc: Annotated[Services, Depends(get_services)]) -> GeminiService:
     return require_gemini(svc)
 
@@ -67,6 +72,24 @@ async def open_window(account_id: str, gemini: Gemini) -> dict[str, Any]:
     return await _open(gemini, _get(gemini, account_id))
 
 
+@router.post("/accounts/{account_id}/check")
+async def check_account(account_id: str, gemini: Gemini) -> dict[str, Any]:
+    """See whether the account is signed in, without sending a message."""
+    acc = _get(gemini, account_id)
+    return {"signed_in": await gemini.check_account(acc), "account": acc.public()}
+
+
+@router.patch("/accounts/{account_id}")
+async def update_account(account_id: str, body: GeminiAccountUpdate, gemini: Gemini) -> dict[str, Any]:
+    acc = _get(gemini, account_id)
+    if body.label is not None:
+        acc.label = body.label
+    if body.enabled is not None:
+        acc.enabled = body.enabled
+    await gemini.pool.upsert(acc)
+    return {"account": acc.public()}
+
+
 @router.post("/accounts/{account_id}/reset")
 async def reset_account(account_id: str, gemini: Gemini) -> dict[str, Any]:
     """Use the account again after signing in, or before its cooldown ends."""
@@ -78,7 +101,6 @@ async def reset_account(account_id: str, gemini: Gemini) -> dict[str, Any]:
 
 @router.delete("/accounts/{account_id}")
 async def delete_account(account_id: str, gemini: Gemini) -> dict[str, Any]:
-    """Forget the account. Its profile folder, with the signed-in session, stays on disk."""
-    _get(gemini, account_id)
-    await gemini.pool.remove(account_id)
+    """Close the account's window and forget it. Its profile folder, still signed in, stays on disk."""
+    await gemini.remove_account(_get(gemini, account_id))
     return {"deleted": account_id}

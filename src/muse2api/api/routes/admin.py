@@ -140,6 +140,7 @@ async def status(svc: Annotated[Services, Depends(get_services)]) -> dict[str, A
         "availability":svc.pool.availability(),
         "features": {
             "sample_video_reuse_enabled": svc.settings.sample_video_reuse_enabled,
+            "gemini_enabled": svc.gemini is not None,
         },
     }
 

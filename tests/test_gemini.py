@@ -202,6 +202,13 @@ class FakeGemini(gd.GeminiDriver):
         self.opened.append(account.id)
         return ""
 
+    async def check(self, account: Account) -> None:
+        if account.label.startswith("out"):
+            raise UpstreamAuthError("not signed in")
+
+    async def close_window(self, account: Account) -> None:
+        self.opened.remove(account.id)
+
     async def chat_stream(self, account: Account, req: ChatRequest) -> AsyncIterator[str]:
         yield f"gemini:{account.id}"
 
@@ -262,7 +269,7 @@ def test_admin_manages_gemini_accounts(gemini: TestClient, auth, admin):
     first = gemini.post(url, headers=admin, json={"profile": "g1"}).json()["account"]
     second = gemini.post(url, headers=admin, json={}).json()["account"]
     assert first["meta"] == {"profile": "g1", "cdp_port": 19310}
-    assert second["meta"] == {"profile": second["id"], "cdp_port": 19311}
+    assert second["meta"] == {"profile": second["id"], "cdp_port": 19311, "signed_in": False}
     for bad in ("g1", "../x"):
         assert gemini.post(url, headers=admin, json={"profile": bad}).status_code == 400
     assert gemini.post(f"{url}/{first['id']}/open", headers=admin).status_code == 200
@@ -270,6 +277,32 @@ def test_admin_manages_gemini_accounts(gemini: TestClient, auth, admin):
     assert gemini.post(f"{url}/{first['id']}/reset", headers=admin).status_code == 200
     assert gemini.delete(f"{url}/{second['id']}", headers=admin).status_code == 200
     assert [a["id"] for a in gemini.get(url, headers=admin).json()["data"]] == [first["id"]]
+    assert second["id"] not in FakeGemini.opened  # its window is closed, its port free again
+    assert gemini.post(url, headers=admin, json={}).json()["account"]["meta"]["cdp_port"] == 19311
+
+
+def test_new_profile_serves_only_after_sign_in(gemini: TestClient, admin):
+    url = "/admin/gemini/accounts"
+    acc = gemini.post(url, headers=admin, json={"label": "out"}).json()["account"]
+    one = f"{url}/{acc['id']}"
+    assert _chat(gemini, admin, "gemini-web").status_code == 503
+    r = gemini.post(f"{one}/check", headers=admin).json()
+    assert (r["signed_in"], r["account"]["status"], r["account"]["enabled"]) == (False, "invalid", False)
+
+    assert gemini.patch(one, headers=admin, json={"label": "in"}).json()["account"]["label"] == "in"
+    r = gemini.post(f"{one}/check", headers=admin).json()
+    assert (r["signed_in"], r["account"]["status"], r["account"]["enabled"]) == (True, "active", True)
+    assert _chat(gemini, admin, "gemini-web").status_code == 200
+
+    # A later check does not switch an account back on that the admin switched off.
+    gemini.patch(one, headers=admin, json={"enabled": False})
+    assert gemini.post(f"{one}/check", headers=admin).json()["account"]["enabled"] is False
+    assert _chat(gemini, admin, "gemini-web").status_code == 503
+
+
+def test_dashboard_is_told_whether_gemini_is_on(gemini: TestClient, client: TestClient, admin):
+    assert gemini.get("/admin/status", headers=admin).json()["features"]["gemini_enabled"] is True
+    assert client.get("/admin/status", headers=admin).json()["features"]["gemini_enabled"] is False
 
 
 def test_profiles_dir(settings: Settings, tmp_path: Path):

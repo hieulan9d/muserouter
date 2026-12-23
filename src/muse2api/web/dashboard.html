@@ -820,10 +820,11 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       <!-- accounts -->
       <section class="page" id="page-accounts" hidden>
         <div class="page-head">
-          <div class="grow"><h1>Account Pool</h1><div class="sub">Tài khoản muse.ai đang dùng. Tài khoản hết quota sẽ tự quay lại sau thời gian nghỉ.</div></div>
+          <div class="grow"><h1>Account Pool</h1><div class="sub">Tài khoản muse.ai và Gemini đang dùng. Tài khoản hết quota sẽ tự quay lại sau thời gian nghỉ.</div></div>
           <div class="tools">
             <button class="btn" id="acc-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Làm mới</button>
             <button class="btn primary" id="acc-browser-login" type="button">+ Đăng nhập Muse</button>
+            <button class="btn primary" id="gem-add" type="button" hidden>+ Đăng nhập Gemini</button>
             <a class="btn" href="#cookie" style="text-decoration:none;color:inherit">Thêm tài khoản</a>
             <button class="btn primary" id="acc-keepalive" type="button">Keep-alive tất cả</button>
           </div>
@@ -847,6 +848,11 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           <div class="swarm-feed" id="swarm-feed">
             <div class="empty">Chưa có sự kiện nào.</div>
           </div>
+        </div>
+        <div id="gem-section" hidden>
+          <h2>Tài khoản Gemini <span class="badge plain b-mute mono" id="gem-count"></span></h2>
+          <div class="cards" id="gem-accounts"></div>
+          <h2>Tài khoản Muse</h2>
         </div>
         <div class="pool-tools">
           <div class="summary" id="acc-summary"></div>
@@ -1131,7 +1137,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   const PAGES = {overview: "Tổng quan", resources: "Hiệu suất", accounts: "Account Pool", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
-    accounts: [], videoTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {},
+    accounts: [], gemini: null, videoTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {},
     license: null, updateInfo: null, timer: null, modalOpen: false,
     swarm: { status: "idle", es: null, reconnectTimer: null, activeJobs: [], events: [] },
   };
@@ -1184,9 +1190,11 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const [cls, txt] = TASK_BADGE[r.task_status] || ["b-info", "running"];
     return ` <span class="badge plain ${cls}">${esc(txt)}</span>`;
   }
+  // state.gemini is null while Gemini is off on the server.
+  const allAccounts = () => [...state.accounts, ...(state.gemini || [])];
   function accountLabel(id) {
     if (!id) return "";
-    const a = state.accounts.find((x) => x.id === id);
+    const a = allAccounts().find((x) => x.id === id);
     return a && a.label ? a.label : id;
   }
   function keyLabel(id, fallback) {
@@ -1358,12 +1366,15 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     poolView.meta = acc.probes || {};
     poolView.tick = performance.now();
     state.poolAvailability = acc.availability;
+    const gemini = st.features?.gemini_enabled ? (await api("/admin/gemini/accounts")).data || [] : null;
+    if (request !== accountsRequest) return st;
+    state.gemini = gemini;
     await loadProxies();
     state.pool = st.accounts || {};
     $("#version").textContent = `AI Gateway · v${st.version} · ${(st.driver && st.driver.driver) || ""}`;
     updateHealth(st);
     const t = poolClock();
-    const ready = state.accounts.filter((a) => accState(a, t).cls === "ok").length, total = state.accounts.length;
+    const ready = allAccounts().filter((a) => accState(a, t).cls === "ok").length, total = allAccounts().length;
     const nav = $("#nav-accounts");
     nav.textContent = total ? (ready < total ? `${ready}/${total}` : total) : "";
     nav.classList.toggle("warn", ready < total);
@@ -1778,6 +1789,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     return `<p class="reason" role="status"><strong>${esc(state)}</strong> · ${esc(explanation)} ${typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? "Kiểm tra lại sau khoảng "+esc(countdown(delay))+"." : ""}</p>`;
   }
   function accState(a, t) {
+    if (a.meta?.signed_in === false) return {key: "invalid", label: "Chờ đăng nhập", cls: "warn", badge: "b-warn"};
     if (!a.enabled) return {key: "disabled", label: "Đã tắt", cls: "mute", badge: "b-mute"};
     if (a.readiness?.state === "profile_required") return {key: "invalid", label: "Cần hoàn tất hồ sơ Muse", cls: "warn", badge: "b-warn"};
     if (a.status === "invalid") return {key: "invalid", label: a.readiness?.state === "challenge" ? "Cần xác minh" : "Cần đăng nhập lại", cls: "err", badge: "b-err"};
@@ -2025,7 +2037,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     }
   }
 
-  async function renameAccount(id, current) {
+  async function renameAccount(id, current, path = `/admin/accounts/${encodeURIComponent(id)}`) {
     const label = await modal({
       title: "Đổi tên tài khoản",
       body: `<label class="f">Nhãn mới<input type="text" id="acc-label" maxlength="100" value="${esc(current)}" autocomplete="off"></label>`,
@@ -2034,7 +2046,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
          check: (v) => v ? "" : "Hãy nhập tên."}],
     });
     if (!label) return false;
-    await api(`/admin/accounts/${encodeURIComponent(id)}`, {method: "PATCH", body: {label}});
+    await api(path, {method: "PATCH", body: {label}});
     toast("Đã đổi tên");
     return true;
   }
@@ -2108,7 +2120,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const streams = state.accounts.reduce((n,a) => n + countValue(a.readiness?.inflight), 0);
     for (const btn of $$("#pool-accounts [data-pool-filter]")) {
       const key = btn.dataset.poolFilter;
-      const count = state.accounts.filter(poolFilters[key][1]).length;
+      const count = key === "all" ? allAccounts().length : state.accounts.filter(poolFilters[key][1]).length;
       const value = key === "probing" && Number.isSafeInteger(p.active) && Number.isSafeInteger(p.limit)
         ? fmtNum(p.active) + "/" + fmtNum(p.limit) : fmtNum(count);
       $(".v",btn).textContent = value;
@@ -2224,7 +2236,130 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     </article>`;
   }
 
+  // ---- Gemini accounts: their own small pool, so no quota, proxy or cookies here ----
+  function geminiCard(a) {
+    const t = poolClock(), s = accState(a, t), name = a.label || a.id;
+    const waiting = a.meta?.signed_in === false, cooling = s.key === "quota" || s.key === "cooling";
+    const checking = poolView.pending.has(a.id);
+    return `<article class="panel acc s-${s.key}" data-id="${esc(a.id)}">
+      <div class="acc-top">
+        <div class="grow">
+          <div class="name" title="${esc(name)}">${esc(name)}</div>
+          <div class="id">${esc(a.id)}</div>
+        </div>
+        <div class="acc-badges"><span class="badge plain b-mute">Gemini</span>
+          <span class="badge ${s.badge}">${esc(checking ? "Đang kiểm tra…" : s.label)}</span></div>
+      </div>
+      <dl class="metrics">
+        <div><dt>Succeeded</dt><dd>${fmtNum(a.success_count)}</dd></div>
+        <div><dt>Failed</dt><dd>${a.fail_count ? `<span class="f">${fmtNum(a.fail_count)}</span>` : "0"}</dd></div>
+        <div><dt>Last used</dt><dd title="${esc(fullTime(a.last_used_at))}" data-ago="${esc(a.last_used_at || 0)}">${esc(ago(a.last_used_at))}</dd></div>
+      </dl>
+      ${cooling ? `<div class="cooldown"><span class="t" data-until="${esc(a.cooldown_until)}">${esc(countdown(a.cooldown_until - t))}</span>
+        <span class="w"><b>${s.key === "quota" ? "Hết hạn mức" : "Tạm nghỉ"}</b>Tự dùng lại khi hết giờ</span></div>` : ""}
+      ${waiting ? `<div class="reason session-wait">Đăng nhập Google trong cửa sổ Brave, rồi bấm Kiểm tra.</div>`
+        : a.last_error ? `<div class="reason">${esc(a.last_error)}</div>` : ""}
+      <div class="acc-actions">
+        <button class="btn sm" type="button" data-act="check" title="Kiểm tra đăng nhập, không gửi tin nhắn" ${checking ? "disabled" : ""}>Kiểm tra</button>
+        <button class="btn sm" type="button" data-act="open" title="Mở cửa sổ Brave của tài khoản này">Mở cửa sổ</button>
+        ${accButton("rename", "✎", "Đổi tên")}
+        ${accButton("delete", "🗑", "Xóa", "del")}
+        <span class="spacer"></span>
+        ${waiting ? "" : `<label class="acc-on"><span class="switch" title="${a.enabled ? "Tắt tài khoản" : "Bật tài khoản"}"><input type="checkbox" data-act="toggle" ${a.enabled ? "checked" : ""} aria-label="Bật tài khoản ${esc(name)}"><span></span></span>Bật</label>`}
+      </div>
+    </article>`;
+  }
+  function renderGemini() {
+    const all = state.gemini;
+    $("#gem-section").hidden = $("#gem-add").hidden = !all;
+    if (!all) return;
+    const t = poolClock(), search = foldName(poolView.search);
+    $("#gem-count").textContent = `${all.filter(a => accState(a, t).cls === "ok").length}/${all.length} sẵn sàng`;
+    const focused = document.activeElement?.closest("#gem-accounts [data-act]");
+    const id = focused?.closest("[data-id]").dataset.id;
+    $("#gem-accounts").innerHTML = all.filter(a => !search || foldName(a.label).includes(search) || foldName(a.id).includes(search))
+      .map(geminiCard).join("") || `<div class="panel empty">${all.length ? "Không tìm thấy tài khoản phù hợp." : "Chưa có tài khoản Gemini. Bấm “+ Đăng nhập Gemini” để thêm."}</div>`;
+    if (id) $(`#gem-accounts [data-id="${CSS.escape(id)}"] [data-act="${focused.dataset.act}"]`)?.focus({preventScroll: true});
+  }
+  const geminiPath = (id) => `/admin/gemini/accounts/${encodeURIComponent(id)}`;
+  async function checkGemini(id) {
+    if (poolView.pending.has(id)) return false;
+    poolView.pending.add(id);
+    renderGemini();
+    try {
+      const res = await api(`${geminiPath(id)}/check`, {method: "POST"});
+      toast(res.signed_in ? `${res.account.label} đã đăng nhập, sẵn sàng dùng` : "Chưa đăng nhập Gemini trong cửa sổ Brave");
+      return res.signed_in;
+    } finally {
+      poolView.pending.delete(id);
+      await loadAccountsPage();
+    }
+  }
+  async function signInGemini(a) {
+    const done = await modal({
+      title: `Đăng nhập Gemini · ${a.label || a.id}`,
+      body: `<p>Một cửa sổ Brave vừa mở trên máy chạy MuseRouter. Hãy đăng nhập Google trong đó cho tới khi thấy ô chat Gemini, rồi quay lại đây.</p>
+        <p style="font-size:13px;color:var(--muted)">Có thể để sau: thẻ tài khoản vẫn giữ nút Kiểm tra. Bước kiểm tra không gửi tin nhắn nào.</p>`,
+      actions: [{label: "Để sau", value: null}, {label: "Đã đăng nhập, kiểm tra", value: true, primary: true, cls: "primary"}],
+    });
+    if (done) await checkGemini(a.id);
+  }
+  $("#gem-add").addEventListener("click", () => guarded(async () => {
+    const label = await modal({
+      title: "Thêm tài khoản Gemini",
+      body: `<label class="f">Tên tài khoản<input type="text" id="gem-label" maxlength="100" value="${esc(`Gemini ${(state.gemini || []).length + 1}`)}" autocomplete="off"></label>
+        <p style="font-size:13px;color:var(--muted)">Mỗi tài khoản có một cửa sổ Brave riêng. Chỉ key quản trị dùng được Gemini.</p>`,
+      actions: [{label: "Hủy", value: null},
+        {label: "Mở cửa sổ đăng nhập", primary: true, cls: "primary", collect: () => $("#gem-label").value.trim(),
+         check: (v) => v ? "" : "Hãy nhập tên."}],
+    });
+    if (!label) return;
+    const btn = $("#gem-add");
+    btn.disabled = true;
+    let account;
+    try {
+      toast("Đang mở cửa sổ Brave…");
+      account = (await api("/admin/gemini/accounts", {method: "POST", body: {label}})).account;
+    } finally { btn.disabled = false; await loadAccountsPage(); }
+    await signInGemini(account);
+  }));
+  $("#gem-accounts").addEventListener("change", (e) => {
+    const input = e.target.closest("input[data-act=toggle]");
+    if (!input) return;
+    guarded(async () => {
+      try {
+        await api(geminiPath(input.closest("[data-id]").dataset.id), {method: "PATCH", body: {enabled: input.checked}});
+        toast(input.checked ? "Đã bật tài khoản" : "Đã tắt tài khoản");
+      } finally { await loadAccountsPage(); }
+    });
+  });
+  $("#gem-accounts").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-act]");
+    if (!btn) return;
+    const id = btn.closest("[data-id]").dataset.id, act = btn.dataset.act;
+    const a = state.gemini.find((x) => x.id === id);
+    guarded(async () => {
+      if (act === "check") return checkGemini(id);
+      if (act === "open") {
+        btn.disabled = true;
+        try { await api(`${geminiPath(id)}/open`, {method: "POST"}); } finally { btn.disabled = false; }
+        if (accState(a, poolClock()).key === "invalid") return signInGemini(a);
+        toast("Cửa sổ Brave đang mở");
+        return;
+      }
+      if (act === "rename") {
+        if (await renameAccount(id, a.label || "", geminiPath(id))) await loadAccountsPage();
+        return;
+      }
+      if (!await confirmBox("Xóa tài khoản Gemini?", `<p>Đóng cửa sổ Brave và bỏ <b>${esc(a.label || a.id)}</b> khỏi pool. Thư mục profile, gồm phiên đăng nhập, vẫn còn trên máy.</p>`, "Xóa tài khoản")) return;
+      await api(geminiPath(id), {method: "DELETE"});
+      toast("Đã xóa tài khoản");
+      await loadAccountsPage();
+    });
+  });
+
   function renderAccounts() {
+    renderGemini();
     // A refresh must not close a proxy list that is being picked from.
     if (document.activeElement && document.activeElement.matches("#accounts select")) return;
     renderPoolFilters();
@@ -4144,7 +4279,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   function accountsSummary() {
     const t = now();
     const order = {quota: 0, invalid: 1, cooling: 2, unknown: 3, active: 4, disabled: 5};
-    const list = [...state.accounts].sort((a, b) => order[accState(a, t).key] - order[accState(b, t).key]);
+    const list = allAccounts().sort((a, b) => order[accState(a, t).key] - order[accState(b, t).key]);
     return list.slice(0, 7).map((a) => {
       const s = accState(a, t);
       const cool = s.key === "quota" || s.key === "cooling";
@@ -4408,7 +4543,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     keySel.innerHTML = `<option value="">Any key</option><option value="legacy">legacy</option><option value="admin">admin</option>`
       + state.keys.map((k) => `<option value="${esc(k.id)}">${esc(k.name)}${k.revoked ? " (revoked)" : ""}</option>`).join("");
     accSel.innerHTML = `<option value="">Any account</option>`
-      + state.accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.label || a.id)}</option>`).join("");
+      + allAccounts().map((a) => `<option value="${esc(a.id)}">${esc(a.label || a.id)}</option>`).join("");
     for (const [sel, val] of [[keySel, keyVal], [accSel, accVal]]) {
       sel.value = val;
       if (val && sel.value !== val) {
