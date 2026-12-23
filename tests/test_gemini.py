@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import base64
+import io
+import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from muse2api.accounts.model import Account
 from muse2api.app import create_app
 from muse2api.config import Settings
-from muse2api.drivers.base import ChatRequest, InputImage
+from muse2api.drivers.base import ChatRequest, InputImage, MediaResult, VideoRequest
 from muse2api.drivers.browser.cdp import CDPError
 from muse2api.drivers.gemini import driver as gd
 from muse2api.drivers.gemini import page
@@ -22,8 +27,13 @@ from muse2api.errors import (
     UpstreamAuthError,
     UpstreamError,
     UpstreamQuotaError,
+    UpstreamRefused,
     UpstreamTimeout,
 )
+
+_png = io.BytesIO()
+Image.new("RGB", (8, 8), "red").save(_png, "PNG")
+PNG = base64.b64encode(_png.getvalue()).decode()
 
 # Trimmed from a real reply (2026-12-23).
 REPLY = """<div class="markdown"><ol start="1"><li><p>Chạy <code>print("hi")</code> với <b>đậm</b>, xem <response-element><link-block><a href="https://www.python.org">Python.org</a></link-block></response-element>.</p></li>
@@ -320,8 +330,199 @@ async def test_attach_waits_for_the_upload(settings: Settings):
                 seen.extend(Path(f).read_bytes() for f in params["files"])  # noqa: ASYNC240 - tiny temp files
             return {"root": {"nodeId": 1}, "nodeId": 2}
 
-        async def evaluate(self, js: str) -> bool:
-            return js == page.ATTACHED
+        shown = 0
 
-    await gd.GeminiDriver(settings)._attach(Tab(), [InputImage(b"x"), InputImage(b"y")])  # type: ignore[arg-type]
+        async def evaluate(self, js: str) -> int:
+            if js != page.ATTACHED:
+                return 0
+            self.shown += 1  # one more preview each time it is asked
+            return self.shown - 1
+
+    tab = Tab()
+    await gd.GeminiDriver(settings)._attach(tab, [InputImage(b"x"), InputImage(b"y")])  # type: ignore[arg-type]
+    assert tab.shown == 3  # an empty or partial preview is not the end of the upload
     assert seen == [b"x", b"y"]
+
+
+# ---- video ----
+class VideoTab:
+    """``states`` are the snapshots after sending; ``over`` replaces answers of the page."""
+
+    def __init__(self, *states: Any, **over: Any) -> None:
+        self.states, self.clicks, self.moves, self.ratio = list(states), 0, 0, ""
+        self.items: list[Any] = [[5, 5], "ok"]
+        self.on = True
+        self.intro = ["closed", "none"]
+        self.__dict__.update(over)
+
+    async def send(self, method: str, params: dict[str, Any] | None = None, **_: Any) -> dict[str, Any]:
+        self.moves += method == "Input.dispatchMouseEvent"
+        return {"cookies": [{"name": "SID", "value": "secret"}]}
+
+    async def evaluate(self, js: str, **_: Any) -> Any:
+        fixed = {page.PAGE: {"url": page.HOME, "editor": True, "files": True, "account": True},
+                 page.OPEN_TOOLS: True, page.HAS_SEND: True, page.VIDEO_ON: self.on,
+                 "navigator.userAgent": "UA", "location.href": "https://gemini.google.com/app/ab?hl=vi"}
+        if js in fixed:
+            return fixed[js]
+        if js in (page.VIDEO_ITEM, page.VIDEO_INTRO):
+            answers = self.items if js == page.VIDEO_ITEM else self.intro
+            return answers.pop(0) if len(answers) > 1 else answers[0]
+        if js == page.SEND:
+            self.clicks += 1
+            return "clicked"
+        if js == page.VIDEO_STATE:
+            st = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+            if isinstance(st, Exception):
+                raise st
+            return st
+        if "menuitemradio" in js:
+            self.ratio = "9:16" if '"9:16"' in js else "16:9"
+            return f"Tỷ lệ khung hình, ({self.ratio})"
+        assert "setText" in js
+        return "hello"
+
+
+def vstate(src: str = "", text: str = "", *, complete: bool = False, notice: str = "") -> dict[str, Any]:
+    return {"url": "https://gemini.google.com/app/ab?hl=vi", "src": src, "text": text,
+            "complete": complete, "notice": notice}
+
+
+READY = vstate("https://video.test/a")
+
+
+@pytest.fixture
+def video(settings: Settings, monkeypatch: pytest.MonkeyPatch):
+    for name in ("POLL_INTERVAL", "SETTLE", "VIDEO_POLL"):
+        monkeypatch.setattr(gd, name, 0)
+    monkeypatch.setattr(gd, "SEND_WAIT", 0.3)
+
+    def start(tab: VideoTab, **req: Any):
+        drv = gd.GeminiDriver(settings)
+
+        async def open_tab(_: Account) -> tuple[Any, Any, str]:
+            return object(), tab, "t"
+
+        async def close_tab(*_: Any) -> None:
+            tab.closed = True  # type: ignore[attr-defined]
+
+        async def download(_: Any, src: str) -> tuple[bytes, str]:
+            return src.encode(), "video/mp4"
+
+        monkeypatch.setattr(drv, "_open_tab", open_tab)
+        monkeypatch.setattr(drv, "_close_tab", close_tab)
+        monkeypatch.setattr(drv, "_download", req.pop("download", download))
+        return drv.generate_video(Account(id="g"), VideoRequest(**{"prompt": "hello", "model": "gemini-video", **req}))
+
+    return start
+
+
+async def test_video_is_made_in_the_asked_ratio(video):
+    tab, progress = VideoTab(vstate(text="Tôi đang tạo video"), READY), []
+    result = await video(tab, size="9:16", on_progress=progress.append)
+    assert (result.data, result.kind, tab.ratio, tab.clicks) == (b"https://video.test/a", "video", "9:16", 1)
+    assert tab.moves == 2  # the submenu needs a real pointer
+    assert progress == [10, 10]
+    assert tab.closed  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(("over", "error", "code"), [
+    ({"items": ["locked"]}, UpstreamQuotaError, "upstream_quota_exhausted"),
+    ({"items": [None]}, UpstreamError, "media_preflight_connection"),
+    ({"intro": ["consent"]}, UpstreamError, "media_preflight_connection"),
+    ({"on": False}, UpstreamError, "media_preflight_connection"),
+])
+async def test_video_failure_before_sending_may_use_another_account(video, over, error, code):
+    tab = VideoTab(READY, **over)
+    with pytest.raises(error) as err:
+        await video(tab)
+    assert (tab.clicks, err.value.code, err.value.retryable) == (0, code, True)
+
+
+@pytest.mark.parametrize(("answer", "error", "code"), [
+    (vstate(text="Tôi không thể tạo video này", complete=True), UpstreamRefused, "video_not_generated"),
+    (CDPError("gone"), UpstreamTimeout, "media_submission_unknown"),
+])
+async def test_video_is_never_asked_for_twice(video, answer, error, code):
+    tab = VideoTab(answer)
+    with pytest.raises(error) as err:
+        await video(tab)
+    assert (tab.clicks, err.value.code, err.value.retryable) == (1, code, False)
+
+
+async def test_video_quota_and_timeout_after_sending(video):
+    with pytest.raises(UpstreamQuotaError):
+        await video(VideoTab(vstate(text="Bạn đã đạt đến giới hạn tạo video", complete=True)))
+    with pytest.raises(UpstreamTimeout, match="https://gemini.google.com/app/ab ") as err:
+        await video(VideoTab(vstate()), timeout=-1)
+    assert not err.value.retryable
+
+
+async def test_video_download_failure_names_the_chat_and_hides_the_address(video, monkeypatch):
+    calls = []
+
+    async def broken(_: Any, src: str) -> tuple[bytes, str]:
+        calls.append(src)
+        raise httpx.ConnectError(f"failed {src}?token=secret")
+
+    async def no_sleep(_: float) -> None:
+        pass
+
+    monkeypatch.setattr(gd.asyncio, "sleep", no_sleep)
+    tab = VideoTab(READY)
+    with pytest.raises(UpstreamError, match="https://gemini.google.com/app/ab$") as err:
+        await video(tab, download=broken)
+    assert (len(calls), tab.clicks, err.value.retryable) == (3, 1, False)
+    assert "secret" not in str(err.value)
+
+
+async def test_download_follows_redirects_and_rejects_a_web_page(settings: Settings, monkeypatch):
+    seen = []
+
+    def answer(req: httpx.Request) -> httpx.Response:
+        seen.append((req.url.host, req.headers["cookie"]))
+        if req.url.host == "a.test":
+            return httpx.Response(302, headers={"location": "https://b.test/v"})
+        kind = "text/html" if req.url.path == "/login" else "video/mp4"
+        return httpx.Response(200, headers={"content-type": kind}, content=b"mp4")
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(gd.httpx, "AsyncClient", lambda **_: real(transport=httpx.MockTransport(answer)))
+    drv = gd.GeminiDriver(settings)
+    assert await drv._download(VideoTab(), "https://a.test/v") == (b"mp4", "video/mp4")  # type: ignore[arg-type]
+    assert seen == [("a.test", "SID=secret"), ("b.test", "SID=secret")]
+    for bad in ("https://b.test/login", "http://b.test/v", "blob:x"):
+        with pytest.raises(UpstreamError):
+            await drv._download(VideoTab(), bad)  # type: ignore[arg-type]
+
+
+def test_video_api(gemini: TestClient, auth, admin, monkeypatch):
+    got: list[VideoRequest] = []
+
+    async def generate(_: Any, account: Account, req: VideoRequest) -> MediaResult:
+        got.append(req)
+        return MediaResult(data=b"mp4", mime="video/mp4", kind="video")
+
+    monkeypatch.setattr(FakeGemini, "generate_video", generate)
+    gemini.post("/admin/gemini/accounts", headers=admin, json={"profile": "g1"})
+
+    def ask(key: dict[str, str], **body: Any):
+        return gemini.post("/v1/videos", headers=key, json={"model": "gemini-video", "prompt": "a cat", **body})
+
+    assert ask(auth).status_code == 403
+    for bad in ({"duration": 5}, {"seconds": 5}, {"size": "1:1"}, {"aspect_ratio": "21:9"},
+                {"reference_audios": ["data:audio/wav;base64,AA=="]}):
+        assert ask(admin, **bad).status_code == 400
+    assert ask(admin, model="gemini-video-2").status_code == 400
+    assert _chat(gemini, admin, "gemini-video").status_code == 400
+    assert not got
+
+    job = ask(admin, size="9:16", image="data:image/png;base64," + PNG).json()
+    for _ in range(100):
+        job = gemini.get(f"/v1/videos/{job['id']}", headers=admin).json()
+        if job["status"] not in ("queued", "running"):
+            break
+        time.sleep(0.02)
+    assert job["status"] == "succeeded", job
+    assert (got[0].size, got[0].first_frame is not None) == ("9:16", True)
+    assert gemini.get(job["result"]["url"], headers=admin).content == b"mp4"

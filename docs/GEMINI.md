@@ -1,6 +1,6 @@
 # Gemini web
 
-Chat qua gemini.google.com bằng profile Brave đã đăng nhập, chạy cạnh driver chính của muse2api.
+Chat và tạo video qua gemini.google.com bằng profile Brave đã đăng nhập, chạy cạnh driver chính của muse2api.
 
 ## Bật và thêm tài khoản
 
@@ -20,6 +20,16 @@ Chat qua gemini.google.com bằng profile Brave đã đăng nhập, chạy cạn
 Có thể thu nhỏ cửa sổ Brave. Mất đăng nhập: `POST /admin/gemini/accounts/{id}/open`, đăng nhập lại, rồi
 `POST /admin/gemini/accounts/{id}/check` (hai nút tương ứng trên thẻ tài khoản). Xoá tài khoản sẽ đóng cửa sổ nhưng không xoá thư mục profile (vẫn còn phiên đăng nhập).
 
+## Tạo video
+
+`POST /v1/videos` với model `gemini-video`, rồi hỏi `GET /v1/videos/{id}` tới khi `succeeded` (thường khoảng một phút).
+Trên trang quản trị: Test API → Tạo Video → model **Gemini Video**.
+
+- `size`: `16:9` (mặc định) hoặc `9:16`. Gemini tự chọn thời lượng (đã thấy 10 giây), nên gửi `duration` bị từ chối.
+- Ảnh tham chiếu: `image` hoặc `reference_images`, tối đa 10. Không nhận video và âm thanh tham chiếu.
+- Video dùng nhiều hạn mức hơn chat và giữ tài khoản tới khi xong; yêu cầu khác của tài khoản đó xếp hàng.
+- Đã gửi rồi thì không tự tạo lại. Lỗi sau khi gửi có kèm địa chỉ cuộc trò chuyện (khi biết) để xem kết quả.
+
 ## Cách hoạt động
 
 - Mỗi yêu cầu mở một tab và một cuộc trò chuyện mới; lịch sử nằm trong prompt. Các cuộc trò chuyện này
@@ -32,7 +42,7 @@ Có thể thu nhỏ cửa sổ Brave. Mất đăng nhập: `POST /admin/gemini/a
 
 - Tài khoản Gemini nằm riêng trong `data/gemini-accounts.json`, không vào nhóm tài khoản Muse, không dùng proxy.
 - Bản cập nhật OTA có thể ghi đè các file đã nối Gemini; sau khi cập nhật cần kiểm tra lại.
-- Chưa có tạo ảnh, tạo video và xem hạn mức.
+- Chưa có tạo ảnh và xem hạn mức.
 - Selector nằm trong `drivers/gemini/page.py`, khảo sát ngày 2026-12-23. Google đổi giao diện thì sửa ở đó.
 - Cổng DevTools chỉ nghe trên máy này nhưng không có mật khẩu: chương trình khác trên máy có thể
   điều khiển phiên đã đăng nhập khi cửa sổ đang mở.

@@ -1,4 +1,4 @@
-"""Chat driver for the Gemini web app.
+"""Chat and video driver for the Gemini web app.
 
 * Every account owns a browser profile and a DevTools port. The user signs in by hand in
   that window once; no cookie is ever copied out of the profile.
@@ -20,7 +20,9 @@ import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
+
+import httpx
 
 from ...accounts.model import Account
 from ...config import Settings
@@ -29,9 +31,17 @@ from ...errors import (
     UpstreamAuthError,
     UpstreamError,
     UpstreamQuotaError,
+    UpstreamRefused,
     UpstreamTimeout,
 )
-from ..base import ChatRequest, DriverCapabilities, InputImage, MuseDriver
+from ..base import (
+    ChatRequest,
+    DriverCapabilities,
+    InputImage,
+    MediaResult,
+    MuseDriver,
+    VideoRequest,
+)
 from ..browser.cdp import CDPError, CDPSession
 from ..browser.chromium import ChromiumProcess, find_chromium
 from ..browser.driver import SnapshotDeltas
@@ -47,8 +57,16 @@ NOTICED_WAIT = 3.0
 SEND_WAIT = 60.0
 # Only used when the page never flags the reply as complete.
 SETTLED_SECONDS = 6.0
+VIDEO_POLL = 2.0
+VIDEO_USUAL_SECONDS = 90.0
+VIDEO_MAX_BYTES = 300 * 1024 * 1024
+VIDEO_RATIOS = ("16:9", "9:16")
 _PROFILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _LIMIT = re.compile(r"hạn mức|giới hạn|hết lượt|\blimit\b|quota", re.IGNORECASE)
+# Read only when the video tool answered without a video.
+_VIDEO_LIMIT = re.compile(
+    r"hạn mức|hết lượt|đạt (?:đến |tới )?giới hạn|ngày mai|quota|tomorrow|limit (?:reached|resets)"
+    r"|(?:reached|hit) (?:your|the) .{0,40}limit", re.IGNORECASE)
 _BRAVE = (
     Path(os.environ.get("LOCALAPPDATA", "")) / "BraveSoftware/Brave-Browser/Application/brave.exe",
     Path("C:/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe"),
@@ -90,9 +108,22 @@ def _sent(exc: UpstreamError) -> UpstreamError:
     return exc
 
 
+def _unsent(exc: UpstreamError) -> UpstreamError:
+    """The gateway moves a video to another account only for codes that prove it was not sent."""
+    if exc.code == "captcha_required":
+        exc.retryable = False
+    else:
+        exc.code = "media_preflight_connection"
+    return exc
+
+
+def _chat_url(url: str) -> str:
+    return url.split("?")[0]
+
+
 class GeminiDriver(MuseDriver):
     name = "gemini"
-    capabilities = DriverCapabilities(chat=True, chat_images=True)
+    capabilities = DriverCapabilities(chat=True, chat_images=True, video=True)
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -282,7 +313,7 @@ class GeminiDriver(MuseDriver):
             # The files must outlive the upload.
             while time.monotonic() < deadline:
                 await asyncio.sleep(0.5)
-                if await tab.evaluate(page.ATTACHED) and not await tab.evaluate(page.UPLOADING):
+                if await tab.evaluate(page.ATTACHED) >= len(files) and not await tab.evaluate(page.UPLOADING):
                     return
         message = "the image upload to Gemini did not finish"
         raise UpstreamTimeout(message)
@@ -395,3 +426,157 @@ class GeminiDriver(MuseDriver):
         async for snapshot in self._snapshots(account, req):
             final = snapshot
         return final
+
+    # ---- video ----
+    async def _select_video(self, tab: CDPSession, ratio: str) -> None:
+        deadline = time.monotonic() + SEND_WAIT / 3
+        found: Any = None
+        while time.monotonic() < deadline:
+            await tab.evaluate(page.OPEN_TOOLS)
+            await asyncio.sleep(SETTLE)
+            found = await tab.evaluate(page.VIDEO_ITEM)
+            if isinstance(found, str):
+                break
+            if found:
+                x, y = found
+                for dx in (-15, 0):
+                    await tab.send("Input.dispatchMouseEvent",
+                                   {"type": "mouseMoved", "x": x + dx, "y": y}, timeout=10)
+                await asyncio.sleep(SETTLE)
+        if found == "locked":
+            message = "Gemini's video tool is locked for this account, most likely out of quota"
+            raise UpstreamQuotaError(message)
+        if found != "ok":
+            message = "this Gemini account does not offer the video tool; nothing was sent"
+            raise UpstreamError(message)
+        label = ""
+        while time.monotonic() < deadline:
+            await asyncio.sleep(SETTLE)
+            intro = await tab.evaluate(page.VIDEO_INTRO)
+            if intro in ("consent", "unknown"):
+                message = ("Gemini shows a dialog about the video tool; "
+                           "answer it in the Gemini window, then try again. Nothing was sent")
+                raise UpstreamError(message)
+            if intro == "none" and await tab.evaluate(page.VIDEO_ON):
+                label = await tab.evaluate(page.select_ratio(ratio), await_promise=True)
+                break
+        if ratio not in label:
+            message = f"could not select {ratio} in Gemini's video tool; nothing was sent"
+            raise UpstreamError(message)
+
+    async def _wait_video(self, tab: CDPSession, req: VideoRequest) -> str:
+        started = time.monotonic()
+        while True:
+            await asyncio.sleep(VIDEO_POLL)
+            st = await tab.evaluate(page.VIDEO_STATE)
+            if st["src"]:
+                return str(st["src"])
+            said = st["text"] or st["notice"]
+            if st["complete"] or (not st["text"] and _VIDEO_LIMIT.search(st["notice"])):
+                if _VIDEO_LIMIT.search(said):
+                    message = f"Gemini usage limit: {said}"
+                    raise UpstreamQuotaError(message)
+                message = f"Gemini answered without a video: {said}"
+                raise UpstreamRefused(message, code="video_not_generated")
+            waited = time.monotonic() - started
+            if waited > req.timeout:
+                message = (f"the Gemini video was not ready in time; look at {_chat_url(st['url'])} "
+                           "before asking again")
+                raise UpstreamTimeout(message, code="media_submission_unknown")
+            if req.on_progress:
+                req.on_progress(min(90, 10 + int(80 * waited / VIDEO_USUAL_SECONDS)))
+
+    async def _download(self, tab: CDPSession, src: str) -> tuple[bytes, str]:
+        """Fetch the video with the cookies the browser itself would send to each address."""
+        agent = await tab.evaluate("navigator.userAgent")
+        url = src
+        async with httpx.AsyncClient(timeout=60, proxy=self.settings.browser_proxy or None,
+                                     trust_env=False) as client:
+            for _ in range(6):
+                if urlsplit(url).scheme != "https":
+                    break
+                jar = (await tab.send("Network.getCookies", {"urls": [url]}))["cookies"]
+                headers = {"User-Agent": agent, "Referer": "https://gemini.google.com/",
+                           "Cookie": "; ".join(f"{c['name']}={c['value']}" for c in jar)}
+                async with client.stream("GET", url, headers=headers) as res:
+                    if res.is_redirect:
+                        url = urljoin(url, res.headers["location"])
+                        continue
+                    mime = res.headers.get("content-type", "").split(";")[0].strip()
+                    if res.status_code != 200 or not mime.startswith("video/"):
+                        message = f"HTTP {res.status_code}, {mime or 'no type'}"
+                        raise UpstreamError(message)
+                    data = bytearray()
+                    async for chunk in res.aiter_bytes():
+                        data += chunk
+                        if len(data) > VIDEO_MAX_BYTES:
+                            message = "the file is too large"
+                            raise UpstreamError(message)
+                    return bytes(data), mime
+        message = "no downloadable address"
+        raise UpstreamError(message)
+
+    async def _fetch_video(self, tab: CDPSession, src: str) -> tuple[bytes, str]:
+        error: Exception | None = None
+        for attempt in range(3):  # costs no quota, unlike asking again
+            if attempt:
+                await asyncio.sleep(2 * attempt)
+            try:
+                return await self._download(tab, src)
+            except (UpstreamError, httpx.HTTPError) as exc:
+                error = exc
+        where = _chat_url(await tab.evaluate("location.href"))
+        # Never the exception of httpx itself: its text can hold the private address.
+        reason = error if isinstance(error, UpstreamError) else type(error).__name__
+        message = f"the Gemini video is ready but could not be downloaded ({reason}); it is at {where}"
+        raise UpstreamError(message, code="media_download_failed")
+
+    async def generate_video(self, account: Account, req: VideoRequest) -> MediaResult:
+        ratio = req.size or VIDEO_RATIOS[0]
+        if ratio not in VIDEO_RATIOS:
+            message = "Gemini video supports 16:9 and 9:16 only"
+            raise InvalidRequest(message, code="invalid_ratio")
+        images = [InputImage(r.data, r.mime) for r in req.references]
+        if req.first_frame:
+            images.insert(0, req.first_frame)
+        slot = self._slots.setdefault(
+            account.id, asyncio.Semaphore(max(1, self.settings.gemini_max_tabs)))
+        async with slot:
+            tab: CDPSession | None = None
+            control: CDPSession | None = None
+            target, sent = "", False
+            try:
+                control, tab, target = await self._open_tab(account)
+                await self._wait_ready(tab)
+                await self._select_video(tab, ratio)
+                await self._attach(tab, images)
+                await self._fill(tab, req.prompt)
+                if not await tab.evaluate(page.VIDEO_ON):
+                    message = "Gemini's video tool switched itself off; nothing was sent"
+                    raise UpstreamError(message)
+                if req.cancel and req.cancel.is_set():
+                    raise asyncio.CancelledError
+                sent = True
+                try:
+                    await self._click_send(tab)
+                except UpstreamError:
+                    sent = False
+                    raise
+                if req.on_progress:
+                    req.on_progress(10)
+                src = await self._wait_video(tab, req)
+                data, mime = await self._fetch_video(tab, src)
+                return MediaResult(data=data, mime=mime, kind="video")
+            except (UpstreamQuotaError, UpstreamAuthError):
+                raise  # nothing was generated, so another account may still take it
+            except UpstreamError as exc:
+                raise (_sent(exc) if sent else _unsent(exc)) from None
+            except (CDPError, OSError, TimeoutError, asyncio.TimeoutError) as exc:
+                if not sent:
+                    message = f"lost the Gemini page: {exc or type(exc).__name__}"
+                    raise _unsent(UpstreamError(message)) from exc
+                message = "lost the Gemini page after sending; look in Gemini's history before asking again"
+                raise _sent(UpstreamTimeout(message, code="media_submission_unknown")) from exc
+            finally:
+                if tab is not None and control is not None:
+                    await self._close_tab(control, tab, target)

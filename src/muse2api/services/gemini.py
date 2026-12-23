@@ -1,4 +1,4 @@
-"""Gemini web chat: its own accounts and gateway, kept apart from the Muse pool.
+"""Gemini web chat and video: its own accounts and gateway, kept apart from the Muse pool.
 
 The Muse pool drives readiness probes, proxies, renewals and media checks that mean
 nothing for a Gemini profile, so a Gemini account never enters it.
@@ -27,7 +27,8 @@ class GeminiService:
             strategy="lru",
             max_concurrency=settings.gemini_max_tabs,
             cooldown=settings.account_cooldown,
-            acquire_timeout=settings.pool_acquire_timeout,
+            # A video holds its account for minutes; what comes next waits for it.
+            acquire_timeout=max(settings.pool_acquire_timeout, settings.video_timeout),
         )
         self.gateway = Gateway(self.pool, self.driver, max_failover=settings.max_failover,
                                events=events)

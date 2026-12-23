@@ -96,7 +96,8 @@ SEND = f"""(() => {{
 }})()"""
 
 HAS_SEND = f"!!document.querySelector({_q(_SEND)})"
-ATTACHED = "!!document.querySelector('.attachment-preview-wrapper')"
+# One per file. The wrapper around them shows up earlier, still empty.
+ATTACHED = "document.querySelectorAll('.attachment-preview-wrapper uploader-file-preview').length"
 UPLOADING = """[...document.querySelectorAll('input-area-v2 [role="progressbar"], input-area-v2 mat-progress-spinner')]
   .some(e => e.getClientRects().length)"""
 
@@ -127,4 +128,84 @@ def select_mode(mode_id: str) -> str:
   else item.click();
   await sleep(200);
   return 'ok';
+}})()"""
+
+
+# ---- video tool (surveyed 2026-12-23) ----
+_TOOLS = ('button[aria-label="Nội dung tải lên và công cụ"], button[aria-label^="Mở trình đơn của ô nhập"], '
+          'button[aria-label="Upload & tools"], button[aria-label^="Upload"][aria-haspopup="menu"]')
+_ITEMS = """[...document.querySelectorAll('gem-menu-item, .cdk-overlay-container [role^=menuitem]')]
+    .filter(e => e.getClientRects().length)"""
+_LINE = "(e, re) => e.innerText.split('\\n').some(l => re.test(l.trim()))"
+_VIDEO_ITEM = "/^(Tạo video|Create videos?)$/i"
+_MORE_ITEM = "/^(Các công cụ khác|More tools)$/i"
+_RATIO_BUTTON = 'button[aria-label^="Tỷ lệ khung hình"], button[aria-label^="Aspect ratio"]'
+
+OPEN_TOOLS = f"""(() => {{
+  if ({_ITEMS}.length) return true;
+  const b = document.querySelector({_q(_TOOLS)});
+  b?.click();
+  return !!b;
+}})()"""
+
+# "Create video" sits in a submenu that opens for a real mouse pointer only.
+VIDEO_ITEM = f"""(() => {{
+  const has = {_LINE}, items = {_ITEMS};
+  const video = items.find(e => has(e, {_VIDEO_ITEM}));
+  if (video) {{
+    if (video.getAttribute('aria-disabled') === 'true' || video.hasAttribute('data-disabled')) return 'locked';
+    if (video.getAttribute('aria-checked') !== 'true') video.click();
+    return 'ok';
+  }}
+  const more = items.find(e => has(e, {_MORE_ITEM}));
+  if (!more) return null;
+  const r = more.getBoundingClientRect();
+  return [r.x + r.width / 2, r.y + r.height / 2];
+}})()"""
+
+VIDEO_ON = """[...document.querySelectorAll('button')]
+  .some(e => /^(Bỏ chọn Video|Deselect Video)/i.test(e.getAttribute('aria-label') || ''))"""
+
+# The introduction shown the first time an account uses the tool. One that asks for
+# consent is left to the user.
+VIDEO_INTRO = """(() => {
+  const d = [...document.querySelectorAll('[role="dialog"]')].find(e => e.getClientRects().length);
+  if (!d) return 'none';
+  if (/điều khoản|đồng ý|chấp nhận|terms|agree|accept/i.test(d.innerText)) return 'consent';
+  const b = [...d.querySelectorAll('button')].find(e => /^(Dùng thử|Try it|Try it out|Try now)$/i.test(e.innerText.trim()));
+  b?.click();
+  return b ? 'closed' : 'unknown';
+})()"""
+
+
+def select_ratio(ratio: str) -> str:
+    """Pick ``16:9`` or ``9:16``; returns the button's label, which names the chosen one."""
+    return f"""(async () => {{
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const button = () => document.querySelector({_q(_RATIO_BUTTON)});
+  const label = () => button()?.getAttribute('aria-label') || '';
+  for (let i = 0; i < 30 && !button(); i++) await sleep(100);
+  if (!button() || label().includes({_q(ratio)})) return label();
+  button().click();
+  for (let i = 0; i < 30; i++) {{
+    const item = [...document.querySelectorAll('[role="menuitemradio"]')]
+      .find(e => e.getClientRects().length && e.innerText.includes({_q(ratio)}));
+    if (item) {{ item.click(); break; }}
+    await sleep(100);
+  }}
+  for (let i = 0; i < 20 && !label().includes({_q(ratio)}); i++) await sleep(100);
+  return label();
+}})()"""
+
+
+VIDEO_STATE = f"""(() => {{
+  const last = [...document.querySelectorAll({_q(_REPLY)})].pop();
+  const v = last && last.querySelector('video');
+  return {{
+    url: location.href,
+    src: v ? v.currentSrc || v.src || v.querySelector('source')?.src || '' : '',
+    complete: !!(last && last.querySelector('.response-footer.complete')),
+    text: (last?.querySelector('message-content')?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 300),
+    notice: {_NOTICE},
+  }};
 }})()"""

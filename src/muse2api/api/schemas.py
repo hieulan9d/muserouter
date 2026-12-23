@@ -97,7 +97,7 @@ class ImageGenerationRequest(_MediaRequest):
 
 class VideoCreateRequest(_MediaRequest):
     prompt: str = Field(min_length=1)
-    model: str | None = Field(default=None, description="muse (default Muse chat), muse-video (legacy) or muse-video-2.0 (verified combinations only).")
+    model: str | None = Field(default=None, description="muse (default Muse chat), muse-video (legacy), gemini-video (admin key only) or muse-video-2.0 (verified combinations only).")
     size: str | None = None
     duration: int | None = Field(default=None, ge=1, le=60, description=(
         "V2: optional integer 4–30. Must match explicit whole-video duration in prompt. "

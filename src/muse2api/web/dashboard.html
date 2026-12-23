@@ -3151,6 +3151,9 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   };
   const defaultMediaModel = mode => mode === "video" ? "muse" : "muse-" + mode;
   const isV2 = (draft) => !!V2_MODELS[draft.mode] && draft.model === V2_MODELS[draft.mode];
+  const GEMINI_VIDEO = "gemini-video";
+  const isGemini = (draft) => draft.mode === "video" && draft.model === GEMINI_VIDEO;
+  const videoModels = () => state.gemini ? ["muse", GEMINI_VIDEO] : ["muse"];
   function rolesFor(mode, kind) {
     if (kind === "image") return ["reference", "character", "wardrobe", "environment", "prop", "style",
       ...(mode === "video" ? ["first_frame", "last_frame"] : [])];
@@ -3160,6 +3163,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   }
   function limitsFor(d) {
     if (d.mode === "chat") return {image: 8, video: 8, audio: 0};
+    if (isGemini(d)) return {image: 10, video: 0, audio: 0};
     return {image:10, video:d.mode === "video" ? 5 : 0, audio:d.mode === "video" ? 5 : 0};
   }
   function mimeTypes(d) {
@@ -3267,7 +3271,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   }
   function draftProblem(d, files, snapshot) {
     if (d.mode !== "chat") {
-      if (!isV2(d) && d.model !== defaultMediaModel(d.mode) && d.model !== "muse-" + d.mode) return "Chưa chọn model hợp lệ.";
+      if (!isV2(d) && !isGemini(d) && d.model !== defaultMediaModel(d.mode) && d.model !== "muse-" + d.mode) return "Chưa chọn model hợp lệ.";
       if (!RATIOS.includes(d.ratio)) return "Tỉ lệ không hợp lệ.";
       if (d.mode === "video" && d.duration !== null && !allowedSeconds(d, d.duration)) return "Thời lượng không hợp lệ.";
     }
@@ -3320,6 +3324,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     return body;
   }
   function samplePrompt(d) {
+    if (isGemini(d)) return "Quay cận một chiếc đèn.";
     return d.mode === "video" && d.duration === null ? "Tạo video dài 30 giây, quay cận một chiếc đèn." : "Mô tả mẫu";
   }
   function sampleRequest(d, files) {
@@ -3395,7 +3400,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   const selections = new Map(), mediaSettings = new Map();
   function mediaDraft() {
     return {mode:chat.mode, model:$("#chat-model").value, ratio:$("#chat-ratio").value,
-      duration:chat.mode === "video" ? readSeconds($("#chat-duration").value) : null};
+      duration:chat.mode === "video" && $("#chat-model").value !== GEMINI_VIDEO ? readSeconds($("#chat-duration").value) : null};
   }
   function rememberModelSettings() {
     if (chat.mode !== "chat") {
@@ -3411,6 +3416,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       if (seq !== evidenceSeq) return;
       evidenceSnapshot = {driver:st.driver?.driver, capabilities:st.capabilities, accounts:state.accounts,
         models:Array.isArray(models.data) ? models.data : []};
+      const picker = $("#chat-model");
+      if (chat.mode === "video" && !chat.busy && picker.options.length !== videoModels().length) fillVideoModels(picker.value);
     } catch (err) {
       if (seq === evidenceSeq) evidenceSnapshot = null;
       if (err instanceof AuthError) throw err;
@@ -3419,10 +3426,14 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   function selectOptions(sel, options, selected, label = x => x) {
     sel.replaceChildren(...options.map(x => new Option(label(x), x, false, x === selected)));
   }
+  const fillVideoModels = (selected) => selectOptions($("#chat-model"), videoModels(),
+    videoModels().includes(selected) ? selected : "muse", x => x === GEMINI_VIDEO ? "Gemini Video" : x);
   function setMediaModel() {
     const d = mediaDraft();
     const v2 = isV2(d), chatMode = d.mode === "chat";
-    const ratios = v2 ? RATIOS : d.mode === "image" ? RATIOS.slice(0,5) : RATIOS.slice(0,3);
+    const gemini = isGemini(d);
+    $("#chat-time").hidden = d.mode !== "video" || gemini;
+    const ratios = gemini ? RATIOS.slice(0,2) : v2 ? RATIOS : d.mode === "image" ? RATIOS.slice(0,5) : RATIOS.slice(0,3);
     const saved = mediaSettings.get(d.model);
     selectOptions($("#chat-ratio"), ratios, ratios.includes(saved?.ratio) ? saved.ratio : d.mode === "video" ? "9:16" : "1:1");
     const seconds = v2 ? Array.from({length:27}, (_,i) => i+4) : Array.from({length:28}, (_,i) => i+3);
@@ -3435,7 +3446,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     $("#chat-file").accept = mimeTypes(d).join(",");
     $("#chat-file").multiple = true;
     $("#chat-pick-btn").textContent = chatMode ? "Đính kèm" : "Thêm ảnh";
-    for (const button of $$("[data-pick-kind]")) button.hidden = d.mode !== "video";
+    for (const button of $$("[data-pick-kind]")) button.hidden = d.mode !== "video" || gemini;
     $("#chat-send").textContent = chatMode ? "Gửi" : d.mode === "video" ? "Tạo video" : "Tạo ảnh";
     $("#chat-input").placeholder = chatMode ? "Nhập nội dung… (Enter để gửi, Shift+Enter xuống dòng)" :
       d.mode === "image" ? "Mô tả ảnh muốn tạo…" : "Mô tả video muốn tạo…";
@@ -3452,9 +3463,9 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     for (const tab of $$("#chat-tabs .chat-tab")) tab.setAttribute("aria-selected", String(tab.dataset.mode === mode));
     $("#media-options").hidden = mode === "chat";
     $("#chat-panel").classList.toggle("media-mode", mode !== "chat");
-    $("#chat-time").hidden = mode !== "video";
     const model = selections.get(mode);
-    selectOptions($("#chat-model"), mode === "chat" ? [] : [defaultMediaModel(mode)], mode === "video" ? "muse" : model || defaultMediaModel(mode));
+    if (mode === "video") fillVideoModels(model);
+    else selectOptions($("#chat-model"), mode === "chat" ? [] : [defaultMediaModel(mode)], model || defaultMediaModel(mode));
     setMediaModel();
   }
   function updateComposer() {
@@ -3471,7 +3482,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       parts.push("Số liệu bên dưới là trần kiểm tra của Router, không phải hạn mức của Muse." + (status.mock ? " Tối đa 10 tệp khi mô phỏng." : ""));
     }
     if (d.mode !== "chat" && !isV2(d) && files.length) parts.push("Giới hạn hiển thị là của Router. Vai trò tệp được mô tả trong prompt.");
-    if (d.mode === "video" && !isV2(d) && d.duration === null) {
+    if (isGemini(d)) parts.push("Gemini tự chọn thời lượng (thường 10 giây). Tốn hạn mức của tài khoản Gemini.");
+    else if (d.mode === "video" && !isV2(d) && d.duration === null) {
       parts.push("Ghi thời lượng trong prompt, ví dụ “Tạo video dài 30 giây”. Muse tự chọn model.");
     }
     if (problem) parts.push(problem);

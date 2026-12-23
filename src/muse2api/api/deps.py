@@ -113,12 +113,18 @@ def require_gemini(svc: Services) -> GeminiService:
 
 
 def chat_gateway(request: Request, svc: Services, model: str) -> Gateway:
-    """The gateway that serves chat ``model``, once its accounts can take a request.
+    """The gateway that serves chat ``model``, once its accounts can take a request."""
+    if model not in GEMINI_MODELS:
+        svc.pool.require_ready("chat")
+    return model_gateway(request, svc, model)
+
+
+def model_gateway(request: Request, svc: Services, model: str) -> Gateway:
+    """The gateway that serves ``model``, if this key may use it.
 
     Gemini runs on the owner's personal Google account, so customer keys never reach it.
     """
     if model not in GEMINI_MODELS:
-        svc.pool.require_ready("chat")
         return svc.gateway
     if not is_admin(request):
         message = f"model '{model}' is not available for this API key"

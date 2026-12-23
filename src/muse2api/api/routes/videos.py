@@ -10,13 +10,13 @@ from fastapi import APIRouter, Depends, Request
 from ...core.media import load_image_ref
 from ...core.media_refs import inspect_video
 from ...core.video_duration import VideoDurationError, resolve_video_duration
-from ...core.models import VIDEO_V2, resolve_model
+from ...core.models import GEMINI_VIDEO, VIDEO_V2, resolve_model
 from ...drivers.base import InputImage, ProgressCallback, VideoRequest
 from ...errors import Conflict, InvalidRequest, NotFound
 from ...services.container import Services
 from ...services.events import current_job_id
 from ...services.tasks import Task, note_media_phase
-from ..deps import credential_scope, get_services, public_base, require_api_key, submission_key
+from ..deps import credential_scope, get_services, model_gateway, public_base, require_api_key, submission_key
 from ..media_inputs import (
     Source, chat_prompt, chat_references, check_legacy, input_signature, ordered_sources, ratio, validate_aliases,
 )
@@ -47,6 +47,17 @@ async def _prompt_output(prompt: str, data: bytes) -> dict[str, Any]:
             "duration_match": None if actual is None else abs(actual - requested) <= 0.25}
 
 
+def _check_gemini(body: VideoCreateRequest) -> None:
+    """Refuse what the page cannot do, rather than ignore it and spend the quota."""
+    if body.duration or body.seconds:
+        raise InvalidRequest("Gemini chooses the length itself; omit duration and seconds.",
+                             code="unsupported_duration")
+    if (body.aspect_ratio or body.size or "16:9") not in ("16:9", "9:16"):
+        raise InvalidRequest("Gemini video supports 16:9 and 9:16 only.", code="invalid_ratio")
+    if body.reference_videos or body.reference_video_ids or body.reference_audios or body.previous_video:
+        raise InvalidRequest("Gemini video takes image references only.", code="unsupported_reference")
+
+
 def _check_chat_existing(svc: Services, key: str | None, signature: str) -> Task | None:
     if not key:
         return None
@@ -69,6 +80,9 @@ async def create_video(body: VideoCreateRequest, request: Request,
     if spec.id == VIDEO_V2:
         return await submit_v2(body, request, svc)
     request.state.model = body.model or spec.id
+    gateway = model_gateway(request, svc, spec.id)
+    if spec.id == GEMINI_VIDEO:
+        _check_gemini(body)
     diag = IntakeDiag(request.url.path, body.model or spec.id, request)
     try:
         t_parse = time.perf_counter()
@@ -157,7 +171,7 @@ async def create_video(body: VideoCreateRequest, request: Request,
                 )
                 tok = current_job_id.set(job_id)
                 try:
-                    result = await svc.gateway.generate_video(req)
+                    result = await gateway.generate_video(req)
                     name = await asyncio.to_thread(svc.media.save, result.data, result.mime, prefix="vid")
                     note_media_phase(localArtifact={"routerResultId": name, "kind": "video", "mime": result.mime,
                                                     "sha256": hashlib.sha256(result.data).hexdigest(), "size": len(result.data)})
@@ -195,7 +209,8 @@ async def create_video(body: VideoCreateRequest, request: Request,
                     request.state.task_id = existing.id
                     return _task_view(existing)
                 raise ClientDisconnected("Client disconnected before task commit.")
-            svc.pool.require_ready("video")
+            if spec.id != GEMINI_VIDEO:
+                svc.pool.require_ready("video")
             t_persist = time.perf_counter()
             try:
                 task = svc.tasks.submit("video", request_meta, runner, idempotency_key=key)
