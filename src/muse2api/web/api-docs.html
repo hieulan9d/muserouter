@@ -154,7 +154,7 @@ with requests.get(link, stream=True, timeout=90, allow_redirects=False) as r:
 <dt>Timeout, 504 hoặc socket hang up</dt><dd>Máy chủ có thể đã nhận lệnh. Dùng <a href="#ket-qua">tra cứu theo UUID</a>. Khi cần hỗ trợ, gửi mã tác vụ, thời gian, model và mã lỗi đã che thông tin riêng tư.</dd></dl></section>
 <section id="gemini"><h2>09　Gemini: chat và tạo video</h2>
 <p>Dùng cùng Base URL và cùng đường gọi như trên, chỉ đổi tên <code>model</code>.</p>
-<aside>Gemini hiện chỉ nhận <b>key quản trị</b>. API key cấp trong mục API Keys nhận lỗi 403 <code>model_not_allowed</code>. Key quản trị có toàn quyền trên Router, nên chỉ đặt trong biến môi trường ở máy chủ của chính bạn. Không đưa vào app cài trên máy khách, mã giao diện hay Git.</aside>
+<aside>API key cần được <b>bật quyền Gemini</b>, nếu chưa thì nhận lỗi 403 <code>model_not_allowed</code>. Người quản lý bật ở mục <b>API Keys</b>: bấm Edit trên key rồi chọn "Cho phép dùng Gemini". Dùng key riêng cho từng app, không dùng key quản trị.</aside>
 <dl><dt>gemini-web</dt><dd>Chat, chế độ tự động.</dd><dt>gemini-web-fast</dt><dd>Chat, chế độ trả lời nhanh hằng ngày.</dd>
 <dt>gemini-web-thinking</dt><dd>Chat, phân tích sâu hơn và chậm hơn.</dd><dt>gemini-video</dt><dd>Tạo video từ 1 đến 10 giây, có tiếng.</dd></dl>
 <p>Gọi <code>GET /v1/models</code> bằng key của bạn để biết key đó có dùng được Gemini không.</p>
@@ -223,7 +223,7 @@ print(job["id"] + ".mp4")</pre></figure>
 <p>Mỗi tài khoản Gemini làm một việc một lúc. Yêu cầu gửi thêm sẽ xếp hàng, nên hãy đặt thời gian chờ rộng.</p>
 <dl><dt>400 · duration_out_of_range, invalid_ratio, unsupported_reference</dt><dd>Sửa thời lượng, khổ hình hoặc bỏ video, âm thanh mẫu. Chưa tốn hạn mức.</dd>
 <dt>422 · duration_conflict</dt><dd>Số giây trong prompt khác với <code>duration</code>. Chưa tốn hạn mức.</dd>
-<dt>403 · model_not_allowed</dt><dd>Khóa này không được dùng Gemini.</dd>
+<dt>403 · model_not_allowed</dt><dd>Khóa này chưa được bật quyền Gemini.</dd>
 <dt>501</dt><dd>Gemini đang tắt trên Router.</dd>
 <dt>upstream_quota_exhausted</dt><dd>Hết hạn mức Gemini. Chờ hoặc thêm tài khoản.</dd>
 <dt>video_not_generated</dt><dd>Gemini từ chối mô tả này. Sửa prompt rồi gửi tác vụ mới.</dd>

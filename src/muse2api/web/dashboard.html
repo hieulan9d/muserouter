@@ -2324,7 +2324,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const label = await modal({
       title: "Thêm tài khoản Gemini",
       body: `<label class="f">Tên tài khoản<input type="text" id="gem-label" maxlength="100" value="${esc(`Gemini ${(state.gemini || []).length + 1}`)}" autocomplete="off"></label>
-        <p style="font-size:13px;color:var(--muted)">Mỗi tài khoản có một cửa sổ Brave riêng. Chỉ key quản trị dùng được Gemini.</p>`,
+        <p style="font-size:13px;color:var(--muted)">Mỗi tài khoản có một cửa sổ Brave riêng. Key quản trị và các API key đã bật quyền Gemini dùng được tài khoản này.</p>`,
       actions: [{label: "Hủy", value: null},
         {label: "Mở cửa sổ đăng nhập", primary: true, cls: "primary", collect: () => $("#gem-label").value.trim(),
          check: (v) => v ? "" : "Hãy nhập tên."}],
@@ -4434,13 +4434,13 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     ].join("");
     const statusBadgeK = (k) => k.revoked ? `<span class="badge b-err">revoked</span>` : `<span class="badge b-ok">active</span>`;
     const rows = state.keys.map((k) => `<tr class="click" data-id="${esc(k.id)}" tabindex="0" title="View requests for ${esc(k.name)}">
-        <td class="cell-name"><div><b>${esc(k.name)}</b>${k.note ? `<div class="sub" title="${esc(k.note)}">${esc(k.note)}</div>` : ""}</div><span class="m-status">${statusBadgeK(k)}</span></td>
+        <td class="cell-name"><div><b>${esc(k.name)}</b>${k.gemini ? ` <span class="badge plain b-mute">Gemini</span>` : ""}${k.note ? `<div class="sub" title="${esc(k.note)}">${esc(k.note)}</div>` : ""}</div><span class="m-status">${statusBadgeK(k)}</span></td>
         <td class="mono hide-sm" data-label="Key">${esc(k.prefix)}…</td>
         <td class="cell-status" data-label="Status">${statusBadgeK(k)}</td>
         ${usageCells(k.usage)}
         <td class="hide-sm" data-label="Created" title="${esc(fullTime(k.created_at))}">${esc(ago(k.created_at))}</td>
         <td class="actions"><div class="row">
-          <button class="btn sm" type="button" data-act="edit">Rename</button>
+          <button class="btn sm" type="button" data-act="edit">Edit</button>
           <button class="btn sm" type="button" data-act="${k.revoked ? "unrevoke" : "revoke"}">${k.revoked ? "Restore" : "Revoke"}</button>
           <button class="btn sm danger" type="button" data-act="delete">Delete</button>
         </div></td>
@@ -4460,10 +4460,12 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     return modal({
       title,
       body: `<label class="f">Name<input type="text" id="kf-name" maxlength="100" value="${esc(k.name || "")}" placeholder="e.g. alice-laptop, n8n-prod" autocomplete="off"></label>
-        <label class="f">Note <span class="hint">optional — who uses it, and for what</span><input type="text" id="kf-note" maxlength="500" value="${esc(k.note || "")}" autocomplete="off"></label>`,
+        <label class="f">Note <span class="hint">optional — who uses it, and for what</span><input type="text" id="kf-note" maxlength="500" value="${esc(k.note || "")}" autocomplete="off"></label>
+        <label class="acc-on" style="margin-top:12px"><input type="checkbox" id="kf-gemini" ${k.gemini ? "checked" : ""}> Cho phép dùng Gemini (chat và video)</label>
+        <p style="font-size:13px;color:var(--muted);margin:6px 0 0">Key này sẽ dùng chung hạn mức các tài khoản Gemini của bạn.</p>`,
       actions: [{label: "Cancel", value: null},
         {label: submit, primary: true, cls: "primary",
-         collect: () => ({name: $("#kf-name").value.trim(), note: $("#kf-note").value.trim()}),
+         collect: () => ({name: $("#kf-name").value.trim(), note: $("#kf-note").value.trim(), gemini: $("#kf-gemini").checked}),
          check: (v) => v.name ? "" : "A name is required."}],
     });
   }
@@ -4557,7 +4559,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       const ident = `<b>${esc(k.name)}</b> (<span class="mono">${esc(k.prefix)}…</span>)`;
       switch (btn.dataset.act) {
         case "edit": {
-          const form = await keyForm("Rename key", k);
+          const form = await keyForm("Edit key", k);
           if (!form) return;
           await api(path, {method: "PATCH", body: form});
           toast("Key updated");

@@ -9,7 +9,8 @@ Chat và tạo video qua gemini.google.com bằng profile Brave đã đăng nh�
    **Kiểm tra**. Tài khoản mới chỉ được dùng sau khi kiểm tra thành công. Hoặc qua API: `POST /admin/gemini/accounts` với `{"label": "Gemini 1"}`. Một cửa sổ Brave mở ra; tự đăng nhập Google
    trong đó, rồi gọi `POST /admin/gemini/accounts/{id}/check`. Để dùng profile có sẵn trong `data/gemini-profiles/<tên>`
    (hoặc thư mục `MUSE2API_GEMINI_PROFILES_DIR`), gửi `{"profile": "<tên>"}`.
-3. Dùng **key quản trị** (key khách nhận lỗi 403) gọi `/v1/chat/completions` hoặc `/v1/responses` với một trong các model:
+3. Trang **API Keys**: cấp key mới hoặc bấm **Edit** rồi chọn **Cho phép dùng Gemini** (mặc định tắt; key chưa bật nhận lỗi 403).
+   Key quản trị luôn dùng được, `MUSE2API_API_KEY` thì không. Dùng key đó gọi `/v1/chat/completions` hoặc `/v1/responses` với một trong các model:
 
 | Model | Chế độ trên trang |
 |---|---|
@@ -36,7 +37,8 @@ Trên trang quản trị: Test API → Tạo Video → model **Gemini Video**.
 ## Gọi từ app khác
 
 Hướng dẫn và mã mẫu nằm ở phần **09 Gemini** của trang `/api-docs`: cách điền vào app tương thích OpenAI, mẫu Python cho chat
-và tạo video, bảng tham số, mã lỗi. Hiện app phải dùng key quản trị, nên chỉ gọi từ máy chủ của chính bạn.
+và tạo video, bảng tham số, mã lỗi. Cấp cho mỗi app một key riêng có
+quyền Gemini để thu hồi được từng app. Các key dùng chung hạn mức tài khoản Gemini.
 
 ## Thử một tài khoản
 

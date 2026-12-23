@@ -77,6 +77,7 @@ def require_api_key(
     # The admin key is a superset of the API key.
     if _matches(provided, s.admin_key):
         _identify(request, "admin", "admin")
+        request.state.gemini_allowed = True
         svc.license.require_valid()
         return
     if _matches(provided, s.api_key):
@@ -87,6 +88,7 @@ def require_api_key(
     if key is not None:
         svc.keys.touch(key)
         _identify(request, key.id, key.name)
+        request.state.gemini_allowed = key.gemini
         svc.license.require_valid()
         return
 
@@ -101,8 +103,8 @@ def conversation_key(request: Request, user: str | None) -> str | None:
     return f"{getattr(request.state, 'key_id', '')}:{user}"
 
 
-def is_admin(request: Request) -> bool:
-    return getattr(request.state, "key_id", "") == "admin"
+def gemini_allowed(request: Request) -> bool:
+    return getattr(request.state, "gemini_allowed", False)
 
 
 def require_gemini(svc: Services) -> GeminiService:
@@ -122,11 +124,12 @@ def chat_gateway(request: Request, svc: Services, model: str) -> Gateway:
 def model_gateway(request: Request, svc: Services, model: str) -> Gateway:
     """The gateway that serves ``model``, if this key may use it.
 
-    Gemini runs on the owner's personal Google account, so customer keys never reach it.
+    Gemini runs on the owner's personal Google account, so only the admin key and
+    keys the admin allowed reach it.
     """
     if model not in GEMINI_MODELS:
         return svc.gateway
-    if not is_admin(request):
+    if not gemini_allowed(request):
         message = f"model '{model}' is not available for this API key"
         raise ModelForbidden(message)
     return require_gemini(svc).gateway

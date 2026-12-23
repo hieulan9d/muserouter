@@ -19,6 +19,7 @@ from muse2api.accounts.model import Account
 from muse2api.api.routes.videos import _check_gemini
 from muse2api.api.schemas import VideoCreateRequest
 from muse2api.app import create_app
+from muse2api.auth.keys import KeyStore
 from muse2api.config import Settings
 from muse2api.core.media_refs import _run, inspect_video
 from muse2api.core.video_trim import trim_ready, trim_video
@@ -611,3 +612,39 @@ def test_account_test_buttons_use_the_named_account(gemini: TestClient, auth, ad
     status = {a["id"]: a["status"] for a in gemini.get("/admin/gemini/accounts", headers=admin).json()["data"]}
     assert status == {ids[0]: "invalid", ids[1]: "active"}
     assert gemini.post("/admin/gemini/accounts/nope/test-video", headers=admin).status_code == 404
+
+
+def test_a_key_can_be_allowed_to_use_gemini(gemini: TestClient, admin):
+    gemini.post("/admin/gemini/accounts", headers=admin, json={"profile": "g1"})
+    made = gemini.post("/admin/keys", headers=admin, json={"name": "app", "gemini": True}).json()
+    key, path = {"Authorization": f"Bearer {made['api_key']}"}, f"/admin/keys/{made['key']['id']}"
+
+    def sees() -> bool:
+        return "gemini-web" in [m["id"] for m in gemini.get("/v1/models", headers=key).json()["data"]]
+
+    assert sees()
+    assert _chat(gemini, key, "gemini-web").status_code == 200
+    video = {"model": "gemini-video", "prompt": "a cat", "duration": 11}
+    assert gemini.post("/v1/videos", headers=key, json=video).status_code == 400  # past the permission
+    assert gemini.get("/admin/gemini/accounts", headers=key).status_code in (401, 403)
+
+    assert gemini.patch(path, headers=admin, json={"name": "renamed"}).json()["key"]["gemini"] is True
+    assert gemini.patch(path, headers=admin, json={"gemini": False}).json()["key"]["gemini"] is False
+    assert not sees()
+    assert _chat(gemini, key, "gemini-web").status_code == 403
+    assert gemini.post("/v1/videos", headers=key, json=video).status_code == 403
+
+
+async def test_gemini_permission_is_stored_and_off_for_older_keys(tmp_path: Path):
+    path = tmp_path / "keys.json"
+    store = KeyStore(path)
+    allowed, _ = await store.create("a", gemini=True)
+    old, _ = await store.create("b")
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    for row in rows:
+        if row["id"] == old.id:
+            del row["gemini"]
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    again = KeyStore(path)
+    await again.load()
+    assert {k.id: k.gemini for k in again.all()} == {allowed.id: True, old.id: False}
