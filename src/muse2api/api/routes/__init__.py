@@ -1,6 +1,21 @@
 from fastapi import APIRouter
 
-from . import admin, admin_samples, chat, dashboard, files, gemini, health, images, jobs, media, media_preflight, models, responses, videos
+from . import (
+    admin,
+    admin_samples,
+    chat,
+    dashboard,
+    files,
+    gemini,
+    health,
+    images,
+    jobs,
+    media,
+    media_preflight,
+    models,
+    responses,
+    videos,
+)
 
 
 def build_router() -> APIRouter:

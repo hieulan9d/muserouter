@@ -20,16 +20,37 @@ from ..accounts.media import MediaDescriptor
 from ..core.image_checks import validate_prompt
 from ..core.media_refs import MAX_IMAGE_BYTES, load_references
 from ..core.models import IMAGE_V2, MEDIA_V2, VIDEO_V2
-from ..core.video_duration import MAX_SECONDS as MAX_VIDEO_SECONDS, resolve_video_duration
+from ..core.video_duration import MAX_SECONDS as MAX_VIDEO_SECONDS
+from ..core.video_duration import resolve_video_duration
 from ..drivers.base import ImageRequest, InputImage, ProgressCallback, VideoRequest
-from ..errors import AccountUnavailable, Conflict, InvalidRequest, Muse2APIError, NotFound, UpstreamRefused, UpstreamTimeout
+from ..errors import (
+    AccountUnavailable,
+    Conflict,
+    InvalidRequest,
+    Muse2APIError,
+    NotFound,
+    UpstreamRefused,
+    UpstreamTimeout,
+)
 from ..services.container import Services
 from ..services.events import current_job_id
-from ..services.media_output import artifact_store, job_result_url, public_evidence, read_verified, verify_output
+from ..services.media_output import (
+    artifact_store,
+    job_result_url,
+    public_evidence,
+    read_verified,
+    verify_output,
+)
 from ..services.tasks import Task, TaskStatus, note_media_phase
 from .deps import credential_scope, submission_key
 from .media_inputs import (
-    MediaBody, Source, input_signature, make_upload_resolver, ordered_sources, ratio, validate_aliases,
+    MediaBody,
+    Source,
+    input_signature,
+    make_upload_resolver,
+    ordered_sources,
+    ratio,
+    validate_aliases,
 )
 from .schemas import ImageGenerationRequest, VideoCreateRequest
 

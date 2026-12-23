@@ -1,7 +1,8 @@
+import pytest
+
 from muse2api.accounts.model import Account
 from muse2api.accounts.readiness import account_scope
 from muse2api.errors import AccountUnavailable
-import pytest
 
 
 def test_readiness_api_auth_and_pre_dispatch(client, auth, admin):
@@ -53,8 +54,9 @@ async def test_readiness_scoped_and_recovers(settings):
 ])
 async def test_browser_probe_only_navigates_and_reads(auth_path,challenge,ready,expected,monkeypatch):
     from types import SimpleNamespace
-    from muse2api.drivers.browser.driver import BrowserDriver
+
     from muse2api.drivers.browser import dom
+    from muse2api.drivers.browser.driver import BrowserDriver
     commands=[]
     async def send(method,params):
         commands.append(method)

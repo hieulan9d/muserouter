@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from PIL import Image
 
-from muse2api.accounts.media import MediaDescriptor, MediaEvidence
+from muse2api.accounts.media import MediaDescriptor
 from muse2api.accounts.model import Account
 from muse2api.accounts.pool import AccountPool
 from muse2api.accounts.store import JsonAccountStore

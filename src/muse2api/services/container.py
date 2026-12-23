@@ -16,9 +16,9 @@ from ..drivers.registry import create_driver
 from ..licensing import LicenseManager
 from ..updater import UpdateManager
 from .browser_login import BrowserLoginManager
+from .error_report import ErrorReport
 from .events import EventBus
 from .gateway import Gateway
-from .error_report import ErrorReport
 from .gemini import GeminiService
 from .request_log import RequestLog, current_record
 from .resources import ResourceController

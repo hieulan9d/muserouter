@@ -3,9 +3,9 @@ import base64
 import hashlib
 import io
 import json
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -370,7 +370,8 @@ def test_video_profile_upload_preflight_and_recovery_do_not_send_twice(tmp_path,
     monkeypatch.setattr(driver.urllib.request,"build_opener",lambda *args:type("Router",(),{"open":staticmethod(opener)})())
     monkeypatch.setattr(driver,"http_json",transport)
     monkeypatch.setattr(driver,"clip_info",lambda _:dict(duration=10,width=720,height=1280))
-    run=lambda:driver.muse_gen_video("S01","scoped fixture",str(frame),10,str(result),media_refs=records)
+    def run():
+        return driver.muse_gen_video("S01","scoped fixture",str(frame),10,str(result),media_refs=records)
     with pytest.raises(RuntimeError,match="Incomplete preflight"):
         run()
     assert not Path(str(result)+".scene.json").exists()

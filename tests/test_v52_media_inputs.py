@@ -3,9 +3,9 @@ import base64
 import hashlib
 import importlib.util
 import json
-import sys
 import shutil
 import subprocess
+import sys
 import types
 from pathlib import Path
 
@@ -355,7 +355,9 @@ def test_resume_after_account_failover_lost_response_and_router_restart(
     """In-process FastAPI + SQLite + mock driver: no external Muse account."""
     import time
     from urllib.parse import urlsplit
+
     from fastapi.testclient import TestClient
+
     from muse2api.app import create_app
     from muse2api.drivers.mock import MockDriver
     from muse2api.errors import UpstreamTimeout

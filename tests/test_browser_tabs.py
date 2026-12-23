@@ -615,6 +615,7 @@ async def test_image_upload_waits_for_workspace(driver, fast, monkeypatch):
 
 async def test_browser_persists_actual_input_provenance_before_send(driver, fast, monkeypatch, tmp_path):
     import hashlib
+
     from muse2api.drivers.base import InputImage
     from muse2api.services.tasks import TaskManager
 
@@ -716,6 +717,7 @@ async def test_media_account_signal_phase(driver, monkeypatch, phase, error_name
 
 def test_browser_readiness_diagnostics_redact_page_fields(caplog, tmp_path):
     import logging
+
     from muse2api.services.events import current_job_id
 
     state = {"path": "/thread/private-conversation", "head": "login private-person@example.test",

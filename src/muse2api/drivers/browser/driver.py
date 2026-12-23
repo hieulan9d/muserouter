@@ -63,10 +63,10 @@ from ..base import (
     VideoRequest,
 )
 from . import dom, html_markdown, media_v2
-from .verification import VerifiedTrials, registered_binding
 from .cdp import CDPError, CDPSession
 from .chromium import ChromiumProcess, find_chromium
 from .html_markdown import html_to_markdown
+from .verification import VerifiedTrials, registered_binding
 
 log = logging.getLogger(__name__)
 
@@ -818,6 +818,7 @@ class BrowserDriver(MuseDriver):
 
     def readiness_scope(self, account: Account) -> str:
         import hashlib
+
         from ...accounts.readiness import account_scope
         try:
             route=self.resolve_proxy(account)

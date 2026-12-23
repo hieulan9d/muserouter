@@ -212,6 +212,7 @@ def test_image_lineage_recovers_only_same_endpoint_after_lost_acceptance(tmp_pat
 ])
 def test_direct_muse_chat_heartbeat_stream_never_reposts(media, monkeypatch, tail, expected):
     import io
+
     import requests
     _, driver, _ = media
     prefix = (b': heartbeat\n\n'
@@ -249,6 +250,7 @@ def test_direct_muse_chat_heartbeat_stream_never_reposts(media, monkeypatch, tai
 
 def test_direct_chat_explicit_sse_opt_out_one_legacy_request(media, monkeypatch):
     import io
+
     import requests
     _, driver, _ = media
     monkeypatch.setenv("SWARM_MUSE_CHAT_SSE", "0")

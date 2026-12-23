@@ -9,20 +9,40 @@ from fastapi import APIRouter, Depends, Request
 
 from ...core.media import load_image_ref
 from ...core.media_refs import inspect_video
-from ...core.video_duration import VideoDurationError, resolve_video_duration
 from ...core.models import GEMINI_VIDEO, VIDEO_V2, resolve_model
+from ...core.video_duration import VideoDurationError, resolve_video_duration
 from ...drivers.base import InputImage, ProgressCallback, VideoRequest
 from ...errors import Conflict, InvalidRequest, NotFound
 from ...services.container import Services
 from ...services.events import current_job_id
 from ...services.tasks import Task, note_media_phase
-from ..deps import credential_scope, get_services, model_gateway, public_base, require_api_key, submission_key
+from ..deps import (
+    credential_scope,
+    get_services,
+    model_gateway,
+    public_base,
+    require_api_key,
+    submission_key,
+)
 from ..media_inputs import (
-    Source, chat_prompt, chat_references, check_legacy, input_signature, ordered_sources, ratio, validate_aliases,
+    Source,
+    chat_prompt,
+    chat_references,
+    check_legacy,
+    input_signature,
+    ordered_sources,
+    ratio,
+    validate_aliases,
 )
 from ..media_v2 import (
-    V2_DURATION_ERROR_DOC, V2_PARAMETERS, VIDEO_JOB_DOC,
-    ClientDisconnected, IntakeDiag, admission_lock, check_task_scope, submit_v2,
+    V2_DURATION_ERROR_DOC,
+    V2_PARAMETERS,
+    VIDEO_JOB_DOC,
+    ClientDisconnected,
+    IntakeDiag,
+    admission_lock,
+    check_task_scope,
+    submit_v2,
 )
 from ..media_v2 import task_view as _task_view
 from ..schemas import VideoCreateRequest

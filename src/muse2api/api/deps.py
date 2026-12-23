@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import hmac
 import hashlib
+import hmac
 
 from fastapi import Request, Security
-from fastapi.security import APIKeyHeader, HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
 from ..core.models import GEMINI_MODELS
 from ..errors import FeatureNotImplemented, ModelForbidden, Unauthorized

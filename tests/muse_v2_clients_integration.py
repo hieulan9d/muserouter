@@ -24,7 +24,6 @@ from muse2api.app import create_app
 from muse2api.config import Settings
 from muse2api.drivers.mock import MockDriver, _solid_png
 
-
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples" / "muse-v2"
 
@@ -119,7 +118,7 @@ def main(tmp: Path) -> None:
                     before = seen["POST", route]
                     drop_reply.add(route)
 
-                    def run(*args, code=0, token=key):
+                    def run(*args, code=0, token=key, exe=exe, script=script, cwd=cwd, label=label):
                         result = subprocess.run([exe, script, *args], cwd=cwd, env=env_for(token),
                                                 timeout=70, text=True, encoding="utf-8",
                                                 capture_output=True, check=False)

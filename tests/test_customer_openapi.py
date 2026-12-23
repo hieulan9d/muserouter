@@ -4,11 +4,11 @@ import hashlib
 import json
 
 from fastapi.testclient import TestClient
+from scripts.export_muse_v2_openapi import _schema_refs, customer_openapi
 
 from muse2api.app import create_app
 from muse2api.config import Settings
 from muse2api.drivers.mock import MockDriver, _solid_png
-from scripts.export_muse_v2_openapi import _schema_refs, customer_openapi
 
 
 def test_customer_openapi_matches_routes_and_auth_contract(tmp_path):

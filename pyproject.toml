@@ -54,10 +54,17 @@ asyncio_default_fixture_loop_scope = "function"
 line-length = 100
 target-version = "py310"
 src = ["src", "tests"]
+# Muse Studio is a separate toolkit made of templates and skills.
+extend-exclude = ["studio"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "ASYNC"]
 ignore = ["E501", "B008", "B009"]
+
+[tool.ruff.lint.per-file-ignores]
+# These share the `media` fixture by importing it.
+"tests/test_v52_review_windows.py" = ["F811"]
+"tests/test_v52_router_restart_integration.py" = ["F811"]
 
 [tool.pyright]
 include = ["src", "tests"]

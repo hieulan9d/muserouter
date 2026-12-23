@@ -129,8 +129,8 @@ async def test_timeout_temporarily_cools_the_account(tmp_path: Path):
 
 @pytest.mark.parametrize("kind", ["image", "video"])
 async def test_media_switch_and_late_success(tmp_path: Path, kind: str):
-    from muse2api.errors import UpstreamTimeout
     from muse2api.accounts.keepalive import renew_account
+    from muse2api.errors import UpstreamTimeout
 
     pool = await _pool(tmp_path, n=3, cooldown=300)
     seen = []

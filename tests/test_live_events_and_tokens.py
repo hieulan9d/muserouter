@@ -7,12 +7,11 @@ import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from tests.conftest import ADMIN_KEY
 
 from muse2api.config import Settings
 from muse2api.services.events import EventBus
 from muse2api.services.request_log import RequestLog
-from tests.conftest import ADMIN_KEY
-
 
 # ---- EventBus unit tests ----
 

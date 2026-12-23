@@ -522,6 +522,7 @@ async def test_launch_browser_shows_window_on_windows(
 ) -> None:
     import subprocess
     from types import SimpleNamespace
+
     from muse2api.accounts import AccountPool, JsonAccountStore
     from muse2api.accounts.proxy_store import ProxyStore
 

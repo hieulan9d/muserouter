@@ -27,7 +27,7 @@ def _worker(connection, folder: str, entered, release, calls) -> None:
             # the crash test terminates this fixture process mid-generate.
             # Only the parent releases the fixture. A loaded build machine
             # must not make the clip finish before the peer startup assertion.
-            while not Path(release).exists():
+            while not Path(release).exists():  # noqa: ASYNC110, ASYNC240
                 await asyncio.sleep(.03)
             return await super().generate_image(account, req)
 

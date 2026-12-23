@@ -12,11 +12,18 @@ from pydantic import BaseModel, Field
 from ...accounts.media import MediaDescriptor
 from ...core.image_checks import validate_prompt
 from ...core.media_refs import (
-    MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_SECONDS, MAX_TOTAL_BYTES,
-    MAX_TOTAL_SECONDS_PER_KIND, MAX_VIDEO_BYTES, load_references,
+    MAX_AUDIO_BYTES,
+    MAX_IMAGE_BYTES,
+    MAX_SECONDS,
+    MAX_TOTAL_BYTES,
+    MAX_TOTAL_SECONDS_PER_KIND,
+    MAX_VIDEO_BYTES,
+    load_references,
 )
 from ...core.models import IMAGE_V2, V2_RATIOS
-from ...core.video_duration import MAX_SECONDS as MAX_VIDEO_SECONDS, MIN_SECONDS as MIN_VIDEO_SECONDS, DurationSource, resolve_video_duration
+from ...core.video_duration import MAX_SECONDS as MAX_VIDEO_SECONDS
+from ...core.video_duration import MIN_SECONDS as MIN_VIDEO_SECONDS
+from ...core.video_duration import DurationSource, resolve_video_duration
 from ...errors import InvalidRequest
 from ...services.container import Services
 from ..deps import credential_scope, get_services, require_api_key

@@ -25,8 +25,19 @@ from muse2api.core.models import IMAGE_V2, VIDEO_V2
 from muse2api.drivers.base import ImageRequest, InputImage, MediaResult, SessionInfo, VideoRequest
 from muse2api.drivers.browser import dom
 from muse2api.drivers.browser.driver import BrowserDriver, ProfileRequired, Tab
-from muse2api.drivers.browser.media_v2 import Selection, SubmissionResult, UploadReceipt, api_duration_prompt
-from muse2api.errors import AccountUnavailable, UpstreamAuthError, UpstreamQuotaError, UpstreamRefused, UpstreamTimeout
+from muse2api.drivers.browser.media_v2 import (
+    Selection,
+    SubmissionResult,
+    UploadReceipt,
+    api_duration_prompt,
+)
+from muse2api.errors import (
+    AccountUnavailable,
+    UpstreamAuthError,
+    UpstreamQuotaError,
+    UpstreamRefused,
+    UpstreamTimeout,
+)
 from muse2api.services.browser_login import BrowserLoginManager, LoginJob, LoginStatus
 from muse2api.services.gateway import Gateway
 from muse2api.services.tasks import TaskManager

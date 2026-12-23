@@ -115,7 +115,7 @@ async def _terminate_process(proc: asyncio.subprocess.Process | None) -> None:
 
 async def _remove_temp_dir(path: Path) -> None:
     """Delete the temporary profile directory with brief retries for Windows locks."""
-    if not path.exists():
+    if not await asyncio.to_thread(path.exists):
         return
     for _ in range(6):
         try:

@@ -84,6 +84,7 @@ def test_video_text_failure_detection(reply, code):
 
 async def test_video_error_fails_fast_without_90s_grace_or_asking():
     import time
+
     from muse2api.drivers.browser.driver import BrowserDriver
 
     # Simulate 4s elapsed after Muse finished printing an error (well below the 90s video grace)
@@ -128,6 +129,7 @@ def test_muse_error_code_extracted_into_message_and_provider_code(reply):
 async def test_video_error_enriches_code_from_muse_modal_dom():
     import time
     from types import SimpleNamespace
+
     from muse2api.drivers.browser.driver import BrowserDriver
 
     class _FakeCDP:

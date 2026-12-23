@@ -14,7 +14,12 @@ from ..accounts.media import ROLES
 from ..core.media_refs import MAX_IMAGE_BYTES, MAX_TOTAL_BYTES, MediaReference, load_references
 from ..core.models import V2_RATIOS
 from ..errors import InvalidRequest
-from .schemas import ImageGenerationRequest, MediaReferenceInput, ReferenceSource, VideoCreateRequest
+from .schemas import (
+    ImageGenerationRequest,
+    MediaReferenceInput,
+    ReferenceSource,
+    VideoCreateRequest,
+)
 
 Source = dict[str, str | bytes]
 MediaBody = ImageGenerationRequest | VideoCreateRequest
