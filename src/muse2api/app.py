@@ -126,6 +126,8 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
         await services.requests.prune(settings.request_log_retention_days)
         await services.requests.backfill_tasks(services.tasks.list(limit=services.tasks.max_kept))
         await services.driver.startup()
+        if services.gemini:
+            await services.gemini.startup()
         for acc in services.pool.all():
             if acc.enabled and acc.status != AccountStatus.INVALID:
                 services.driver.prewarm(acc)
@@ -153,6 +155,8 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
                         await bg
             await services.browser_login.shutdown()
             await services.tasks.shutdown()
+            if services.gemini:
+                await services.gemini.shutdown()
             await services.driver.shutdown()
             await services.keys.flush()
             await services.requests.close()

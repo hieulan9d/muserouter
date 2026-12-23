@@ -58,6 +58,22 @@ class Settings(BaseSettings):
     driver: DriverName = "mock"
     site_url: str = "https://muse.ai"
 
+    # --- Gemini web (chat models gemini-web*, admin key only), next to the driver above ---
+    gemini_enabled: bool = False
+    gemini_browser_path: str = Field(
+        default="", description="Browser for Gemini profiles. Empty: Brave, else Chrome/Chromium.",
+    )
+    gemini_profiles_dir: Path = Field(
+        default=Path(), description="Signed-in browser profiles. Empty: data/gemini-profiles.",
+    )
+    gemini_cdp_port: int = Field(
+        default=19310, description="First DevTools port; each further Gemini account takes the next.",
+    )
+    gemini_max_tabs: int = Field(
+        default=1, description="Parallel chats per Gemini account; further requests queue. "
+        "Above 1, some messages were left without a reply in testing.",
+    )
+
     # browser driver
     chromium_path: str = ""
     cdp_port: int = 19210

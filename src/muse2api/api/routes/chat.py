@@ -20,7 +20,7 @@ from ...drivers.base import ChatRequest, InputImage
 from ...errors import InvalidRequest, Muse2APIError
 from ...services.container import Services
 from ...services.events import current_job_id
-from ..deps import conversation_key, get_services, require_api_key
+from ..deps import chat_gateway, conversation_key, get_services, require_api_key
 from ..schemas import ChatCompletionRequest
 
 log = logging.getLogger(__name__)
@@ -257,7 +257,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request,
         message = "messages contain no text or images"
         raise InvalidRequest(message)
 
-    svc.pool.require_ready("chat")
+    gateway = chat_gateway(request, svc, spec.id)
     req, cancel = await _build_chat_request(request, body, svc, flat)
     completion_id = "chatcmpl-" + uuid.uuid4().hex[:24]
     created = int(time.time())
@@ -278,7 +278,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request,
         # The driver's final reply text itself, not a join of streamed deltas.
         tok = current_job_id.set(completion_id)
         try:
-            text = await svc.gateway.chat_complete(req)
+            text = await gateway.chat_complete(req)
         except BaseException as exc:
             svc.events.finish_job(
                 completion_id,
@@ -297,7 +297,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request,
 
     current_job_id.set(completion_id)
     return await _streaming(
-        svc.gateway.chat_stream(req),
+        gateway.chat_stream(req),
         _StreamCtx(svc, body, flat, ids, cancel, request, completion_id),
     )
 

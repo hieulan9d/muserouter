@@ -39,6 +39,16 @@ MODELS: dict[str, ModelSpec] = {
     )
 }
 
+GEMINI_MODELS: dict[str, ModelSpec] = {
+    m.id: m
+    for m in (
+        ModelSpec("gemini-web", "chat", "Gemini web, automatic mode", "google"),
+        ModelSpec("gemini-web-fast", "chat", "Gemini web, everyday mode", "google"),
+        ModelSpec("gemini-web-thinking", "chat", "Gemini web, deeper analysis", "google"),
+    )
+}
+"""Served by the separate Gemini service, for the admin key only; not in ``MODELS``."""
+
 # Popular client-side model names are routed to the closest muse model so that
 # existing OpenAI tooling works without reconfiguration.
 ALIASES: dict[str, str] = {
@@ -73,8 +83,11 @@ def resolve_model(name: str | None, kind: ModelKind) -> ModelSpec:
     if not name:
         return MODELS[DEFAULT_BY_KIND[kind]]
     key = "muse-video" if kind == "video" and name == "muse" else ALIASES.get(name, name)
-    spec = MODELS.get(key)
+    spec = MODELS.get(key) or GEMINI_MODELS.get(key)
     if spec is None:
+        if key.startswith("gemini-web"):
+            message = f"unknown model '{name}'"
+            raise InvalidRequest(message, code="unsupported_model")
         # Do not treat typos or an out-of-catalogue Muse media version as Auto.
         if re.search(r"muse[\s._/-]*(?:image|video)[\s._/-]*v?\d", name, re.I):
             raise InvalidRequest("Unknown Muse media version; no fallback.", code="unsupported_model")

@@ -1,12 +1,12 @@
 import time
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
-from ...core.models import ALIASES, IMAGE_V2, MEDIA_V2, MODELS, V2_RATIOS
+from ...core.models import ALIASES, GEMINI_MODELS, IMAGE_V2, MEDIA_V2, MODELS, V2_RATIOS
 from ...core.video_duration import MAX_SECONDS, MIN_SECONDS
 from ...services.container import Services
-from ..deps import get_services, require_api_key
+from ..deps import get_services, is_admin, require_api_key
 
 router = APIRouter(tags=["models"], dependencies=[Depends(require_api_key)])
 
@@ -14,7 +14,7 @@ _CREATED = int(time.time())
 
 
 @router.get("/v1/models")
-async def list_models(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+async def list_models(request: Request, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
     """V2 catalogue is not authorization: exact inputs are checked again at dispatch."""
     data: list[dict[str, Any]] = [
         {"id": m.id, "object": "model", "created": _CREATED, "owned_by": m.owned_by, "kind": m.kind}
@@ -54,4 +54,7 @@ async def list_models(svc: Annotated[Services, Depends(get_services)]) -> dict[s
          "kind": MODELS[target].kind, "alias_of": target}
         for alias, target in ALIASES.items()
     ]
+    if svc.gemini and is_admin(request):
+        data += [{"id": m.id, "object": "model", "created": _CREATED, "owned_by": m.owned_by,
+                  "kind": m.kind} for m in GEMINI_MODELS.values()]
     return {"object": "list", "data": data}

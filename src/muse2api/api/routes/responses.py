@@ -31,7 +31,7 @@ from ...drivers.base import ChatRequest, InputImage
 from ...errors import InvalidRequest, Muse2APIError
 from ...services.container import Services
 from ...services.events import current_job_id
-from ..deps import conversation_key, get_services, require_api_key
+from ..deps import chat_gateway, conversation_key, get_services, require_api_key
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["responses"], dependencies=[Depends(require_api_key)])
@@ -269,7 +269,7 @@ async def create_response(body: ResponseRequest, request: Request,
                           svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any] | StreamingResponse:
     request.state.model = body.model  # logged even if it does not resolve
     spec = resolve_model(body.model, "chat")
-    svc.pool.require_ready("chat")
+    gateway = chat_gateway(request, svc, spec.id)
     request.state.model = body.model or spec.id
     flat = flatten_messages(_to_messages(body))
     if not flat.text and not flat.images:
@@ -297,7 +297,7 @@ async def create_response(body: ResponseRequest, request: Request,
         # The driver's final reply text itself, not a join of streamed deltas.
         tok = current_job_id.set(ids.resp_id)
         try:
-            text = await svc.gateway.chat_complete(req)
+            text = await gateway.chat_complete(req)
         except BaseException as exc:
             svc.events.finish_job(
                 ids.resp_id,
@@ -315,7 +315,7 @@ async def create_response(body: ResponseRequest, request: Request,
         return _non_streaming_response(text, ids, flat)
 
     current_job_id.set(ids.resp_id)
-    stream = svc.gateway.chat_stream(req)
+    stream = gateway.chat_stream(req)
     ctx = _RespStreamCtx(svc, cancel, ids, flat, request, ids.resp_id)
 
     def streaming(first: str | None) -> StreamingResponse:

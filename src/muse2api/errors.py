@@ -44,6 +44,12 @@ class LicenseError(Muse2APIError):
     code = "license_required"
 
 
+class ModelForbidden(Muse2APIError):
+    status_code = 403
+    error_type = "permission_error"
+    code = "model_not_allowed"
+
+
 class NotFound(Muse2APIError):
     status_code = 404
     error_type = "invalid_request_error"

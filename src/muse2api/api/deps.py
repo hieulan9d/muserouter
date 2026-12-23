@@ -6,8 +6,11 @@ import hashlib
 from fastapi import Request, Security
 from fastapi.security import APIKeyHeader, HTTPBearer, HTTPAuthorizationCredentials
 
-from ..errors import Unauthorized
+from ..core.models import GEMINI_MODELS
+from ..errors import FeatureNotImplemented, ModelForbidden, Unauthorized
 from ..services.container import Services
+from ..services.gateway import Gateway
+from ..services.gemini import GeminiService
 
 _INVALID_OR_MISSING_API_KEY = "invalid or missing API key"
 _CUSTOMER_BEARER = HTTPBearer(
@@ -96,6 +99,31 @@ def conversation_key(request: Request, user: str | None) -> str | None:
     if not user:
         return None
     return f"{getattr(request.state, 'key_id', '')}:{user}"
+
+
+def is_admin(request: Request) -> bool:
+    return getattr(request.state, "key_id", "") == "admin"
+
+
+def require_gemini(svc: Services) -> GeminiService:
+    if svc.gemini is None:
+        message = "Gemini is disabled; set MUSE2API_GEMINI_ENABLED=true"
+        raise FeatureNotImplemented(message)
+    return svc.gemini
+
+
+def chat_gateway(request: Request, svc: Services, model: str) -> Gateway:
+    """The gateway that serves chat ``model``, once its accounts can take a request.
+
+    Gemini runs on the owner's personal Google account, so customer keys never reach it.
+    """
+    if model not in GEMINI_MODELS:
+        svc.pool.require_ready("chat")
+        return svc.gateway
+    if not is_admin(request):
+        message = f"model '{model}' is not available for this API key"
+        raise ModelForbidden(message)
+    return require_gemini(svc).gateway
 
 
 def require_admin_key(request: Request) -> None:

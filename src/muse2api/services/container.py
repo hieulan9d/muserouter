@@ -18,6 +18,7 @@ from ..updater import UpdateManager
 from .browser_login import BrowserLoginManager
 from .events import EventBus
 from .gateway import Gateway
+from .gemini import GeminiService
 from .request_log import RequestLog, current_record
 from .resources import ResourceController
 from .tasks import Task, TaskManager
@@ -43,6 +44,7 @@ class Services:
     updater: UpdateManager
     events: EventBus
     resources: ResourceController
+    gemini: GeminiService | None = None
 
     @classmethod
     def build(cls, settings: Settings, driver: MuseDriver | None = None) -> Services:
@@ -101,4 +103,5 @@ class Services:
             license=license_mgr,
             updater=updater,
             events=events,
+            gemini=GeminiService(settings, events) if settings.gemini_enabled else None,
         )
