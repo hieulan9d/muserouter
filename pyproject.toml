@@ -36,6 +36,9 @@ dev = [
     # The official SDK is used as a regression client for OpenAI API
     # compatibility (responses, chat, images). Verified against 3.37.0.
     "openai>=3.0",
+    # Imported by the Muse Studio scripts that the tests load.
+    "numpy>=1.26",
+    "requests>=2.31",
 ]
 
 [project.scripts]

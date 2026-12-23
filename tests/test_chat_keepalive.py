@@ -20,7 +20,7 @@ async def test_heartbeats_arrive_before_first_and_between_events():
         finally:
             closed.set()
 
-    events = _with_sse_keepalive(routed_stream(), 0.01)
+    events = _with_sse_keepalive(routed_stream(), 0.05)  # above the ~16 ms clock step on Windows
     assert await asyncio.wait_for(anext(events), 1) == b": keepalive\n\n"
     before_first.set()
     assert await asyncio.wait_for(anext(events), 1) == b"data: first\n\n"
