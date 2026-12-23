@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 
 from ..errors import InvalidRequest
 
 ModelKind = Literal["chat", "image", "video"]
+IMAGE_V2 = "muse-image-2.0"
+VIDEO_V2 = "muse-video-2.0"
+MEDIA_V2 = (IMAGE_V2, VIDEO_V2)
+V2_RATIOS = ("9:16", "16:9", "1:1", "4:3", "3:4", "21:9")
 
 
 @dataclass(frozen=True)
@@ -29,8 +34,22 @@ MODELS: dict[str, ModelSpec] = {
         ModelSpec("muse-chat", "chat", "Default muse.ai assistant"),
         ModelSpec("muse-image", "image", "Text-to-image / image editing"),
         ModelSpec("muse-video", "video", "Text-to-video / first-frame image-to-video"),
+        ModelSpec(IMAGE_V2, "image", "Muse Image 2.0 (requires verified channel support)"),
+        ModelSpec(VIDEO_V2, "video", "Muse Video 2.0 (requires verified channel support)"),
     )
 }
+
+GEMINI_VIDEO = "gemini-video"
+GEMINI_MODELS: dict[str, ModelSpec] = {
+    m.id: m
+    for m in (
+        ModelSpec("gemini-web", "chat", "Gemini web, automatic mode", "google"),
+        ModelSpec("gemini-web-fast", "chat", "Gemini web, everyday mode", "google"),
+        ModelSpec("gemini-web-thinking", "chat", "Gemini web, deeper analysis", "google"),
+        ModelSpec(GEMINI_VIDEO, "video", "Gemini web video, 16:9 or 9:16", "google"),
+    )
+}
+"""Served by the separate Gemini service, for the admin key only; not in ``MODELS``."""
 
 # Popular client-side model names are routed to the closest muse model so that
 # existing OpenAI tooling works without reconfiguration.
@@ -65,9 +84,15 @@ def resolve_model(name: str | None, kind: ModelKind) -> ModelSpec:
     """
     if not name:
         return MODELS[DEFAULT_BY_KIND[kind]]
-    key = ALIASES.get(name, name)
-    spec = MODELS.get(key)
+    key = "muse-video" if kind == "video" and name == "muse" else ALIASES.get(name, name)
+    spec = MODELS.get(key) or GEMINI_MODELS.get(key)
     if spec is None:
+        if key.startswith(("gemini-web", "gemini-video")):
+            message = f"unknown model '{name}'"
+            raise InvalidRequest(message, code="unsupported_model")
+        # Do not treat typos or an out-of-catalogue Muse media version as Auto.
+        if re.search(r"muse[\s._/-]*(?:image|video)[\s._/-]*v?\d", name, re.I):
+            raise InvalidRequest("Unknown Muse media version; no fallback.", code="unsupported_model")
         return MODELS[DEFAULT_BY_KIND[kind]]
     if spec.kind != kind:
         message = f"model '{name}' is a {spec.kind} model, expected {kind}"

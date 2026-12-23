@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MuseRouter · Tài liệu API</title>
+<style>
+*{box-sizing:border-box}html{scroll-padding-top:82px;background:#101115;color:#ebedf2;font:16px/1.6 system-ui,sans-serif}
+body{margin:0}header{position:sticky;top:0;z-index:2;background:#101115f5;border-bottom:1px solid #303138}
+header div,main{max-width:1120px;margin:auto;padding:0 24px;display:flex;align-items:center;gap:16px}
+header div{height:62px}header a:last-child{margin-left:auto}a{color:#ffab74;text-decoration:none}a:hover{text-decoration:underline}
+b.logo{background:#ff7732;color:#1b130d;border-radius:9px;padding:4px 8px}main{align-items:flex-start;gap:56px}nav{position:sticky;top:96px;flex:0 0 176px}
+nav a{display:block;color:#bdc1cc;font-size:14px;padding:7px 0}nav a:hover,nav a.active{color:#ffab74}article{min-width:0;max-width:812px;padding:36px 0 100px}
+section{padding-bottom:30px;border-bottom:1px solid #303138;margin-bottom:32px}small{color:#ffab74;text-transform:uppercase;font:bold 12px monospace;letter-spacing:1px}
+h1,h2,h3{line-height:1.24;letter-spacing:-.03em}h1{font-size:clamp(29px,4vw,42px);margin:10px 0}h2{font-size:26px;margin:0 0 15px}h3{font-size:18px}
+p,li,dd{color:#c3c7d0}code,pre{font:14px/1.65 Consolas,monospace}code{color:#a2e3cb;overflow-wrap:anywhere}
+figure{margin:14px 0;background:#17191f;border:1px solid #363942;border-radius:10px;overflow:hidden}
+figcaption{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;background:#20222a;color:#cdd0db;font-size:13px}
+pre{padding:15px;margin:0;overflow:auto;color:#e1e4ee}button{cursor:pointer;background:#292c34;color:#eee;border:1px solid #484c57;border-radius:7px;padding:6px 11px}button:hover{border-color:#ffab74}
+aside{border-left:3px solid #ff873a;padding:10px 16px;background:#241e1b;color:#f2d3bc}dt{font-weight:600;margin-top:14px}dd{margin:3px 0 8px}
+@media(max-width:760px){main{display:block}header div,main{padding:0 16px}nav{position:static;display:flex;overflow:auto;gap:20px;white-space:nowrap;padding-top:12px}article{padding-top:22px}header div{gap:9px;font-size:14px}pre{font-size:13px}}
+</style>
+<header><div><b class="logo">MR</b><strong>MuseRouter</strong><a href="#bat-dau">API v1</a><a href="#python">Mẫu Python ↓</a></div></header>
+<main><nav aria-label="Mục lục">
+<a href="#bat-dau">01　Kết nối</a><a href="#video">02　Tạo video</a><a href="#anh">03　Tạo ảnh</a><a href="#ket-qua">04　Nhận kết quả</a><a href="#python">05　Mẫu Python</a><a href="#chat">06　Chat</a><a href="#v2">07　Phiên bản cố định</a><a href="#loi">08　Xử lý lỗi</a><a href="#gemini">09　Gemini</a>
+</nav><article>
+<section id="bat-dau"><small>Tài liệu tích hợp / API v1</small>
+<h1>Kết nối với MuseRouter</h1>
+<p>Tạo ảnh, video và chat từ máy chủ của bạn. Bạn cần địa chỉ API bên dưới và một API key riêng do người quản lý MuseRouter cấp trong mục <b>API Keys</b>.</p>
+<figure><figcaption>Base URL · đã bao gồm /v1</figcaption><pre data-base>https://muse.lamsongnt.click/v1</pre></figure>
+<p>Lưu khóa ở máy chủ trong biến môi trường <code>MUSEROUTER_API_KEY</code>. Mỗi yêu cầu gửi <code>Authorization: Bearer &lt;API_KEY&gt;</code>. Giữ khóa ngoài mã giao diện, Git và nhật ký. Nếu làm website, hãy gọi Router từ backend.</p>
+<figure><figcaption>Bash · kiểm tra kết nối, không tạo nội dung</figcaption><pre data-base>export MUSEROUTER_BASE_URL="https://muse.lamsongnt.click/v1"
+curl -sS "$MUSEROUTER_BASE_URL/models" \
+  -H "Authorization: Bearer $MUSEROUTER_API_KEY"</pre></figure>
+<p>Các lệnh cURL bên dưới dùng Bash, biến môi trường ở trên và <code>uuidgen</code>. Mỗi tác vụ mới dùng một UUID riêng. Lưu UUID trước khi gửi để có thể tìm lại tác vụ nếu mất mạng.</p></section>
+<section id="video"><h2>02　Tạo video theo prompt</h2>
+<code>POST /v1/videos</code>
+<p>Mẫu này dùng <code>muse</code>. Router đã từng nhận được video 30 giây qua luồng này. Thời lượng thực tế tùy kết quả Muse trả về. Khi đã ghi thời lượng trong prompt, hãy bỏ cả <code>duration</code> và <code>seconds</code>.</p>
+<figure><figcaption>Bash · tạo một video, có thể tiêu tốn hạn mức</figcaption><pre>JOB_KEY=$(uuidgen)
+echo "$JOB_KEY"
+curl -sS "$MUSEROUTER_BASE_URL/videos" \
+  -H "Authorization: Bearer $MUSEROUTER_API_KEY" \
+  -H "Idempotency-Key: $JOB_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"muse","prompt":"Tạo video dài 30 giây về một chú mèo màu cam đang chạy trên bãi biển, tỷ lệ 9:16."}'</pre></figure>
+<p>Để tạo video từ một ảnh khung đầu, thêm trường <code>image</code> với URL HTTPS mà Router đọc được hoặc chuỗi <code>data:image/jpeg;base64,…</code>. Đường dẫn ổ cứng trên máy khách không dùng được.</p>
+<h3>Gửi nhiều tệp tham chiếu</h3>
+<p>Chọn <code>muse</code> cho model mặc định của Muse. Router nhận tối đa 10 ảnh, 5 video và 5 tệp âm thanh, tổng 100 MiB. Mỗi ảnh hoặc audio tối đa 20 MiB, video tối đa 50 MiB. Mỗi clip hoặc audio dài tối đa 60 giây và tổng mỗi loại tối đa 120 giây. Khả năng thực tế còn tùy phiên Muse.</p>
+<figure><figcaption>JSON · thay các URL mẫu bằng tệp của bạn</figcaption><pre>{
+  "model": "muse",
+  "prompt": "Tạo video dài 30 giây. Dùng @Linh làm nhân vật, chuyển động theo @Mau và giọng theo @Giong.",
+  "reference_images": [{"source":"https://example.com/linh.jpg","role":"character","name":"Linh","order":0}],
+  "reference_videos": [{"source":"https://example.com/mau.mp4","role":"motion","name":"Mau","order":1}],
+  "reference_audios": [{"source":"https://example.com/giong.wav","role":"voice","name":"Giong","order":2}]
+}</pre></figure>
+<p>Có thể gửi chuỗi data URL hoặc đối tượng chứa <code>file_id</code> từ <code>POST /v1/files</code> thay cho <code>source</code>. Dùng cùng API key. Nếu khai báo order, đánh số liên tục từ 0 cho tất cả tệp. Ảnh khung đầu tính trong giới hạn 10 ảnh. Router ghi vai trò vào prompt. Muse có thể diễn giải âm thanh khác tệp gốc.</p>
+<p>Gửi cùng JSON đến <code>POST /v1/media/preflight</code> để kiểm tra trước. Với model mặc định, <code>available: true</code> chỉ báo đầu vào hợp lệ và có phiên chat. Trường <code>verification: unverified</code> cho biết chưa xác minh phiên bản. Kiểm tra trước không tải URL bên ngoài. Dùng data URL hoặc file_id để kiểm tra đủ tệp. Nếu thấy <code>attachment_unverified</code>, Router đã dừng trước khi gửi prompt.</p>
+<figure><figcaption>Phản hồi minh họa · lưu id</figcaption><pre>{"id":"task_0123456789abcdef","status":"queued","progress":0}</pre></figure></section>
+<section id="anh"><h2>03　Tạo ảnh</h2><code>POST /v1/images/generations</code>
+<p>Dùng <code>async: true</code> để nhận mã tác vụ và tra kết quả sau. Để gửi tối đa 10 ảnh tham chiếu, dùng <code>reference_images</code> như mẫu trên với <code>model: muse-image</code> và n=1. Bỏ trường video và audio. Trường <code>image</code> cũ nhận tối đa 4 ảnh. Với yêu cầu đồng bộ, đọc trực tiếp <code>data[0].url</code>.</p>
+<figure><figcaption>Bash · tạo một ảnh, có thể tiêu tốn hạn mức</figcaption><pre>IMAGE_KEY=$(uuidgen)
+echo "$IMAGE_KEY"
+curl -sS "$MUSEROUTER_BASE_URL/images/generations" \
+  -H "Authorization: Bearer $MUSEROUTER_API_KEY" \
+  -H "Idempotency-Key: $IMAGE_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"muse-image","prompt":"Chú mèo màu cam trên bãi biển lúc hoàng hôn","size":"9:16","n":1,"async":true,"response_format":"url"}'</pre></figure></section>
+<section id="ket-qua"><h2>04　Tra tác vụ và tải tệp</h2>
+<p>Thay mã mẫu bằng <code>id</code> vừa nhận. Tra mỗi 5 giây khi trạng thái là <code>queued</code> hoặc <code>running</code>. Dừng khi gặp <code>succeeded</code>, <code>failed</code> hoặc <code>cancelled</code>.</p>
+<figure><figcaption>Bash · tra video</figcaption><pre>TASK_ID="task_0123456789abcdef"
+curl -sS "$MUSEROUTER_BASE_URL/videos/$TASK_ID" \
+  -H "Authorization: Bearer $MUSEROUTER_API_KEY"</pre></figure>
+<dl><dt>Video · GET /v1/videos/{id}</dt><dd>Đọc <code>result.url</code> khi thành công.</dd>
+<dt>Ảnh · GET /v1/images/generations/{id}</dt><dd>Đọc <code>result.data[0].url</code> khi thành công.</dd></dl>
+<aside>Link /v1/media/ của luồng trên có thể mở trực tiếp. Ai có link cũng có thể xem tệp. Tải về kho riêng trước khi Router dọn tệp và tránh công khai link.</aside>
+<h3>Mất kết nối trước khi nhận id</h3>
+<p>Tra bằng cùng API key và đúng UUID ban đầu. Với ảnh, dùng <code>/images/generations/by-key/current</code> và <code>$IMAGE_KEY</code>. Nếu chưa tìm thấy, giữ mã và liên hệ quản trị viên để đối soát. Tự gửi lại có thể tạo thêm tác vụ.</p>
+<figure><figcaption>Bash · chỉ tra cứu</figcaption><pre>curl -sS "$MUSEROUTER_BASE_URL/videos/by-key/current" \
+  -H "Authorization: Bearer $MUSEROUTER_API_KEY" \
+  -H "Idempotency-Key: $JOB_KEY"</pre></figure></section>
+<section id="python"><h2>05　Tạo và tải tệp bằng Python</h2>
+<p>Lưu thành <code>muse.py</code>, cài <code>python -m pip install requests</code> và đặt biến môi trường API key. Chạy <code>python muse.py video</code> hoặc <code>python muse.py image</code> để tạo một lần. Muốn tiếp tục, thêm UUID đã in ra cuối lệnh, ví dụ <code>python muse.py video UUID_CŨ</code>. Lúc đó chương trình chỉ tra cứu.</p>
+<figure><figcaption>Python 3 · requests</figcaption><pre data-base>import os, sys, time, uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+import requests
+
+base = os.getenv("MUSEROUTER_BASE_URL", "https://muse.lamsongnt.click/v1").rstrip("/")
+if len(sys.argv) not in (2, 3) or sys.argv[1] not in ("image", "video"):
+    raise SystemExit("python muse.py video|image [UUID]")
+video = sys.argv[1] == "video"
+endpoint = base + ("/videos" if video else "/images/generations")
+resume = len(sys.argv) == 3
+key = str(uuid.UUID(sys.argv[2]) if resume else uuid.uuid4())
+headers = {"Authorization": "Bearer " + os.environ["MUSEROUTER_API_KEY"],
+           "Idempotency-Key": key}
+print("UUID", key, flush=True)
+body = ({"model": "muse", "prompt": "Tạo video dài 30 giây về mèo cam trên biển, tỷ lệ 9:16."}
+        if video else {"model": "muse-image", "prompt": "Mèo cam bên bờ biển",
+                       "async": True, "response_format": "url"})
+
+def call(method, route, **kwargs):
+    r = requests.request(method, endpoint + route, headers=headers,
+                         timeout=60, allow_redirects=False, **kwargs)
+    r.raise_for_status()
+    return r.json()
+
+job = call("GET", "/by-key/current") if resume else call("POST", "", json=body)
+print(job["id"], flush=True)
+for _ in range(240):
+    if job["status"] == "succeeded":
+        break
+    if job["status"] not in ("queued", "running"):
+        raise SystemExit(job.get("error") or job["status"])
+    time.sleep(5)
+    job = call("GET", "/" + job["id"])
+else:
+    raise SystemExit("Hết thời gian chờ. Tiếp tục với UUID cũ.")
+
+result = job["result"]
+link = result["url"] if video else result["data"][0]["url"]
+# Chỉ tải từ cùng máy chủ, không gửi API key khi tải file công khai.
+url = urlsplit(link)
+origin = urlsplit(base)
+if (url.scheme, url.netloc) != (origin.scheme, origin.netloc) or not url.path.startswith("/v1/media/"):
+    raise SystemExit("Cần kiểm tra địa chỉ trả tệp với quản trị viên.")
+with requests.get(link, stream=True, timeout=90, allow_redirects=False) as r:
+    r.raise_for_status()
+    mime = r.headers.get("Content-Type", "").split(";")[0]
+    ext = {"video/mp4": ".mp4", "video/webm": ".webm", "image/png": ".png",
+           "image/jpeg": ".jpg", "image/webp": ".webp"}.get(mime)
+    if r.status_code != 200 or not ext or not mime.startswith(sys.argv[1] + "/"):
+        raise SystemExit("Kiểm tra định dạng tệp.")
+    dest = Path(key + ext)
+    with dest.open("xb") as f:
+        for chunk in r.iter_content(65536):
+            f.write(chunk)
+    print(dest)</pre></figure></section>
+<section id="chat"><h2>06　Chat</h2><code>POST /v1/chat/completions</code>
+<p>Dùng cùng header Authorization và Content-Type JSON. Đọc <code>choices[0].message.content</code> khi tắt streaming.</p>
+<figure><figcaption>JSON · nội dung yêu cầu</figcaption><pre>{"model":"muse-chat","stream":false,"messages":[{"role":"user","content":"Viết lời giới thiệu ngắn cho một video mèo cam."}]}</pre></figure></section>
+<section id="v2"><h2>07　Khi cần đúng phiên bản Muse 2</h2>
+<p>Nên dùng <code>muse</code> và <code>muse-image</code> cho chat mặc định. Hai tên có đuôi -2.0 chỉ dùng khi cần đúng phiên bản. Trước khi tạo với <code>muse-video-2.0</code> hoặc <code>muse-image-2.0</code>, gửi cấu hình dự kiến đến <code>POST /v1/media/preflight</code>. Lệnh sau chỉ kiểm tra khả năng.</p>
+<figure><figcaption>Bash · kiểm tra Video 2</figcaption><pre>curl -sS "$MUSEROUTER_BASE_URL/media/preflight" \
+  -H "Authorization: Bearer $MUSEROUTER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"muse-video-2.0","prompt":"Tạo video dài 30 giây về mèo cam."}'</pre></figure>
+<p>Nếu <code>available</code> là false, <code>verification</code> là mock hoặc unverified, hãy dừng. Kiểm tra thời lượng trả về khớp yêu cầu. Kết quả 30 giây từ <code>muse</code> chưa xác nhận model V2.</p>
+<p>Khi đã có kênh V2 xác minh, dùng cùng đường tạo tương ứng với model V2 và UUID mới. Tra theo id, rồi tải qua <code>GET /v1/jobs/{id}/result</code> bằng đúng API key đã tạo tác vụ. Không dùng cách tải link công khai của mẫu Python cho V2.</p></section>
+<section id="loi"><h2>08　Xử lý lỗi</h2>
+<dl><dt>401 / 403</dt><dd>Kiểm tra Bearer, API key và quyền của khóa. Không gửi khóa vào nhóm hỗ trợ.</dd>
+<dt>400 / 422</dt><dd>Kiểm tra tên model, kiểu dữ liệu, tệp và xung đột thời lượng. Đọc trường error trong phản hồi.</dd>
+<dt>409</dt><dd>Kiểm tra UUID đã dùng và tác vụ gốc trước khi tạo yêu cầu khác.</dd>
+<dt>429 / 503</dt><dd>Kiểm tra hạn mức và khả năng phục vụ. Tôn trọng Retry-After nếu có. Tra UUID cũ trước khi quyết định gửi lại.</dd>
+<dt>Timeout, 504 hoặc socket hang up</dt><dd>Máy chủ có thể đã nhận lệnh. Dùng <a href="#ket-qua">tra cứu theo UUID</a>. Khi cần hỗ trợ, gửi mã tác vụ, thời gian, model và mã lỗi đã che thông tin riêng tư.</dd></dl></section>
+<section id="gemini"><h2>09　Gemini: chat và tạo video</h2>
+<p>Dùng cùng Base URL và cùng đường gọi như trên, chỉ đổi tên <code>model</code>.</p>
+<aside>API key cần được <b>bật quyền Gemini</b>, nếu chưa thì nhận lỗi 403 <code>model_not_allowed</code>. Người quản lý bật ở mục <b>API Keys</b>: bấm Edit trên key rồi chọn "Cho phép dùng Gemini". Dùng key riêng cho từng app, không dùng key quản trị.</aside>
+<dl><dt>gemini-web</dt><dd>Chat, chế độ tự động.</dd><dt>gemini-web-fast</dt><dd>Chat, chế độ trả lời nhanh hằng ngày.</dd>
+<dt>gemini-web-thinking</dt><dd>Chat, phân tích sâu hơn và chậm hơn.</dd><dt>gemini-video</dt><dd>Tạo video từ 1 đến 10 giây, có tiếng.</dd></dl>
+<p>Gọi <code>GET /v1/models</code> bằng key của bạn để biết key đó có dùng được Gemini không.</p>
+<h3>Cài vào app có sẵn</h3>
+<p>App nào cho nhập máy chủ tương thích OpenAI thì điền ba mục: Base URL ở <a href="#bat-dau">phần 01</a>, API key, và model <code>gemini-web</code>.</p>
+<figure><figcaption>Python 3 · thư viện openai</figcaption><pre data-base>import os
+from openai import OpenAI
+
+client = OpenAI(base_url="https://muse.lamsongnt.click/v1",
+                api_key=os.environ["MUSEROUTER_API_KEY"], max_retries=0, timeout=300)
+stream = client.chat.completions.create(
+    model="gemini-web", stream=True,
+    messages=[{"role": "user", "content": "Viết một câu chào ngắn."}])
+for chunk in stream:
+    if chunk.choices and chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="", flush=True)</pre></figure>
+<p>Nên bật <code>stream</code>, vì câu trả lời dài có thể vượt thời gian chờ của kết nối. Router không nhớ hội thoại, nên mỗi lần gửi kèm các tin nhắn trước trong <code>messages</code>. Có thể gửi ảnh theo dạng <code>image_url</code> của OpenAI.</p>
+<h3>Tạo video</h3>
+<figure><figcaption>Bash · tạo một video, tốn hạn mức Gemini</figcaption><pre>JOB_KEY=$(uuidgen)
+echo "$JOB_KEY"
+curl -sS "$MUSEROUTER_BASE_URL/videos" \
+  -H "Authorization: Bearer $MUSEROUTER_API_KEY" \
+  -H "Idempotency-Key: $JOB_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gemini-video","prompt":"Một chú mèo cam nhảy lên ghế sofa.","size":"9:16","duration":4}'</pre></figure>
+<p>Phản hồi trả về <code>id</code> ngay. Tra bằng <code>GET /v1/videos/{id}</code> như <a href="#ket-qua">phần 04</a>, thường xong sau khoảng một phút.</p>
+<dl><dt>prompt</dt><dd>Bắt buộc. Mô tả một hành động vừa với số giây đã chọn.</dd>
+<dt>size</dt><dd><code>16:9</code> (mặc định) hoặc <code>9:16</code>.</dd>
+<dt>duration</dt><dd>Số nguyên từ 1 đến 10. Bỏ trống thì lấy theo prompt, ví dụ "video dài 5 giây", nếu không có thì là 10. Gemini luôn tạo 10 giây rồi Router cắt lấy những giây đầu, nên video ngắn vẫn tốn hạn mức như video 10 giây.</dd>
+<dt>image</dt><dd>Một ảnh mẫu, là URL HTTPS hoặc <code>data:image/png;base64,…</code></dd>
+<dt>reference_images</dt><dd>Nhiều ảnh mẫu, tối đa 10, viết như <a href="#video">phần 02</a>. Không nhận video và âm thanh mẫu.</dd></dl>
+<figure><figcaption>Python 3 · requests · tạo, chờ và tải video</figcaption><pre data-base>import base64, mimetypes, os, sys, time, uuid
+from pathlib import Path
+import requests
+
+# python gemini_video.py "mô tả video" [ảnh_mẫu.png]
+base = os.getenv("MUSEROUTER_BASE_URL", "https://muse.lamsongnt.click/v1").rstrip("/")
+headers = {"Authorization": "Bearer " + os.environ["MUSEROUTER_API_KEY"],
+           "Idempotency-Key": str(uuid.uuid4())}
+print("UUID", headers["Idempotency-Key"], flush=True)
+body = {"model": "gemini-video", "prompt": sys.argv[1], "size": "9:16", "duration": 4}
+if len(sys.argv) > 2:
+    image = Path(sys.argv[2])
+    mime = mimetypes.guess_type(image.name)[0] or "image/png"
+    body["image"] = f"data:{mime};base64," + base64.b64encode(image.read_bytes()).decode()
+
+r = requests.post(base + "/videos", headers=headers, json=body, timeout=60)
+if not r.ok:
+    raise SystemExit(r.text)
+job = r.json()
+print(job["id"], flush=True)
+while job["status"] in ("queued", "running"):
+    time.sleep(5)
+    r = requests.get(base + "/videos/" + job["id"], headers=headers, timeout=60)
+    r.raise_for_status()
+    job = r.json()
+if job["status"] != "succeeded":
+    raise SystemExit(job.get("error") or job["status"])
+
+# Link tải mở trực tiếp, không cần gửi API key.
+r = requests.get(job["result"]["url"], timeout=90)
+r.raise_for_status()
+Path(job["id"] + ".mp4").write_bytes(r.content)
+print(job["id"] + ".mp4")</pre></figure>
+<h3>Lưu ý và mã lỗi riêng</h3>
+<p>Mỗi tài khoản Gemini làm một việc một lúc. Yêu cầu gửi thêm sẽ xếp hàng, nên hãy đặt thời gian chờ rộng.</p>
+<dl><dt>400 · duration_out_of_range, invalid_ratio, unsupported_reference</dt><dd>Sửa thời lượng, khổ hình hoặc bỏ video, âm thanh mẫu. Chưa tốn hạn mức.</dd>
+<dt>422 · duration_conflict</dt><dd>Số giây trong prompt khác với <code>duration</code>. Chưa tốn hạn mức.</dd>
+<dt>403 · model_not_allowed</dt><dd>Khóa này chưa được bật quyền Gemini.</dd>
+<dt>501</dt><dd>Gemini đang tắt trên Router.</dd>
+<dt>upstream_quota_exhausted</dt><dd>Hết hạn mức Gemini. Chờ hoặc thêm tài khoản.</dd>
+<dt>video_not_generated</dt><dd>Gemini từ chối mô tả này. Sửa prompt rồi gửi tác vụ mới.</dd>
+<dt>media_submission_unknown, media_download_failed</dt><dd>Đã gửi cho Gemini nhưng chưa lấy được video. Đừng tự gửi lại, vì sẽ tốn thêm một lượt. Xem video trong lịch sử Gemini của tài khoản.</dd></dl>
+<p>Lỗi khi đang tạo video nằm trong trường <code>error</code> của tác vụ, còn lệnh tra cứu vẫn trả về 200.</p></section>
+</article></main>
+<script>
+for(const pre of document.querySelectorAll('pre[data-base]')){
+  pre.textContent=pre.textContent.replaceAll('https://muse.lamsongnt.click/v1',location.origin+'/v1');
+}
+for(const pre of document.querySelectorAll('pre')){
+  const btn=document.createElement('button');
+  btn.textContent='Sao chép';
+  btn.onclick=async()=>{
+    try{await navigator.clipboard.writeText(pre.textContent);btn.textContent='Đã chép'}
+    catch{const range=document.createRange();range.selectNodeContents(pre);const sel=getSelection();sel.removeAllRanges();sel.addRange(range);btn.textContent='Nhấn Ctrl+C'}
+    setTimeout(()=>btn.textContent='Sao chép',2300);
+  };
+  pre.previousElementSibling.append(btn);
+}
+const links=document.querySelectorAll('nav a');
+function active(){for(const a of links)a.classList.toggle('active',a.hash===(location.hash||'#bat-dau'))}
+addEventListener('hashchange',active);active();
+</script></html>

@@ -20,13 +20,14 @@ from fastapi.responses import JSONResponse
 from . import __version__
 from .accounts import AccountStatus
 from .accounts.keepalive import keepalive_loop
-from .api.middleware import RequestLogMiddleware
+from .api.middleware import MediaBodyLimit, MediaBodyTooLarge, RequestLogMiddleware
 from .api.routes import build_router
 from .config import Settings, get_settings
 from .drivers.base import MuseDriver
 from .errors import Muse2APIError
 from .security import is_protected_build, start_anti_debug_guard, verify_code_integrity
 from .services.container import Services
+from .services.uploads import UploadStoreUnavailable
 
 log = logging.getLogger("muse2api")
 
@@ -40,10 +41,17 @@ async def _housekeeping(services: Services) -> None:
     while True:
         await asyncio.sleep(_FLUSH_INTERVAL)
         await services.keys.flush()
+        await services.errors.flush()
         if time.monotonic() - last_prune >= _PRUNE_INTERVAL:
             last_prune = time.monotonic()
             await services.requests.prune(services.settings.request_log_retention_days)
-            removed = services.media.prune(services.settings.media_retention_days * 86400)
+            retention = services.settings.media_retention_days * 86400
+            removed = await asyncio.to_thread(services.media.prune, retention)
+            removed += await asyncio.to_thread(services.private_media.prune, retention)
+            try:
+                await services.uploads.prune()
+            except UploadStoreUnavailable:
+                log.warning("Temporary reference cleanup skipped; upload store unavailable.")
             if removed:
                 log.info("media cleanup: removed %d expired file(s)", removed)
 
@@ -111,17 +119,26 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
 
     @_asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        from .accounts.readiness import run_probes
         await services.pool.load()
         await services.tasks.load()
         await services.keys.load()
+        await services.errors.load()
         await services.requests.open()
         await services.requests.prune(settings.request_log_retention_days)
         await services.requests.backfill_tasks(services.tasks.list(limit=services.tasks.max_kept))
         await services.driver.startup()
+        if services.gemini:
+            await services.gemini.startup()
         for acc in services.pool.all():
             if acc.enabled and acc.status != AccountStatus.INVALID:
                 services.driver.prewarm(acc)
         housekeeping = asyncio.create_task(_housekeeping(services))
+        probes = None
+        if callable(getattr(services.driver,"probe_readiness",None)):
+            services.pool.readiness_enabled = True
+            services.pool.readiness_scope = services.driver.readiness_scope
+            probes = asyncio.create_task(run_probes(services))
         keepalive = None
         if settings.keepalive_enabled and services.driver.capabilities.renew_session:
             keepalive = asyncio.create_task(
@@ -133,15 +150,18 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
             yield
         finally:
             await services.license.stop_loop()
-            for bg in (keepalive, housekeeping):
+            for bg in (probes, keepalive, housekeeping):
                 if bg:
                     bg.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await bg
             await services.browser_login.shutdown()
             await services.tasks.shutdown()
+            if services.gemini:
+                await services.gemini.shutdown()
             await services.driver.shutdown()
             await services.keys.flush()
+            await services.errors.flush()
             await services.requests.close()
 
     app = FastAPI(title="muse2api", version=__version__, lifespan=lifespan)
@@ -149,17 +169,41 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
 
     @app.exception_handler(Muse2APIError)
     async def _muse_error(_: Request, exc: Muse2APIError) -> JSONResponse:
-        return JSONResponse(exc.to_body(), status_code=exc.status_code)
+        delay = getattr(exc, "retry_after", None)
+        headers = {"Retry-After": str(delay)} if type(delay) is int and 1 <= delay <= 3600 else None
+        return JSONResponse(exc.to_body(), status_code=exc.status_code, headers=headers)
 
     @app.exception_handler(RequestValidationError)
-    async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
-        msg = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        if request.url.path.endswith("/images/generations") and any(
+            e["loc"][-1:] == ("prompt",) for e in exc.errors()
+        ):
+            return JSONResponse({"error": {"message": "Cần nhập mô tả ảnh bằng văn bản.",
+                                           "type": "invalid_request_error", "code": "incomplete_prompt"}},
+                                status_code=400)
+        if request.url.path in {"/v1/images/generations", "/v1/videos", "/v1/media/preflight"}:
+            # Extra-field validation can include untrusted object keys. Only expose the
+            # schema field and a bounded message, never the uploaded value or location.
+            allowed = {"prompt", "model", "seconds", "duration", "image", "input_reference",
+                       "reference_images", "reference_videos", "reference_video_ids", "reference_audios", "previous_video",
+                       "n", "size", "aspect_ratio", "background", "response_format", "async"}
+            errors = exc.errors()
+            def safe_field(loc: tuple) -> str:
+                return loc[1] if len(loc) > 1 and loc[1] in allowed else "body"
+            msg = "; ".join(f"{safe_field(e['loc'])}: {e['msg']}" for e in errors[:4])[:500]
+        else:
+            msg = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
         return JSONResponse(
             {"error": {"message": msg, "type": "invalid_request_error", "code": "invalid_request"}},
             status_code=400,
         )
 
+    @app.exception_handler(MediaBodyTooLarge)
+    async def _media_too_large(_: Request, exc: MediaBodyTooLarge) -> JSONResponse:
+        return exc.response()
+
     app.include_router(build_router())
+    app.add_middleware(MediaBodyLimit)
     app.add_middleware(RequestLogMiddleware, request_log=services.requests)
     # The cookie-import extension calls /admin/accounts from chrome-extension://.
     app.add_middleware(

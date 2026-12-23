@@ -1,0 +1,14 @@
+{
+  "model": "muse-video-2.0",
+  "prompt": "Máy quay chậm tiến về phía đèn.",
+  "duration": 10,
+  "aspect_ratio": "16:9",
+  "reference_images": [
+    {
+      "file_id": "<IMAGE_FILE_ID>",
+      "role": "first_frame",
+      "name": "Khung",
+      "order": 0
+    }
+  ]
+}

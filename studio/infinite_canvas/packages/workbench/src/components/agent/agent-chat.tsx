@@ -33,7 +33,7 @@ const toolLabels: Record<string, string> = {
     canvas_create_text_nodes: "Tạo văn bản", canvas_create_generation_flow: "Tạo luồng sinh nội dung",
     generation_get_status: "Xem tiến độ tạo", prompts_search: "Tìm kiếm prompt", assets_list: "Xem tài sản", assets_add: "Thêm tài sản",
     canvas_list_references: "Xem ảnh tham chiếu", canvas_insert_media: "Chèn tài nguyên", canvas_view_image: "Xem ảnh",
-    skills_list: "Xem danh sách Skill", skill_read: "Đọc hướng dẫn Skill", sfx_list: "Xem kho SFX / Nhạc nền", movie_render: "Dựng & xuất phim hoàn chỉnh",
+    skills_list: "Xem danh sách Skill", skill_read: "Đọc hướng dẫn Skill", skill_read_file: "Đọc mô-đun Skill", sfx_list: "Xem kho SFX / Nhạc nền", movie_render: "Dựng & xuất phim hoàn chỉnh", video_qc_inspect: "Kiểm duyệt QC Video",
     hf_compose: "Dựng phim HyperFrames", hf_list_projects: "Danh sách dự án HyperFrames", hf_read_file: "Đọc file HyperFrames",
     hf_write_file: "Sửa file HyperFrames", hf_cli: "Chạy lệnh HyperFrames", hf_preview: "Mở HyperFrames Studio", hf_render: "Render phim HyperFrames",
 };

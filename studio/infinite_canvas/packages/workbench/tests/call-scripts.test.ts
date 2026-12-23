@@ -885,6 +885,35 @@ for (const response of [{ status: "expired" }, { status: "done", video: { url: v
     });
 }
 
+const museImageInput = {model:"muse-image"};
+const museImageFields = {model:"muse-image",prompt:"测试提示词",n:1,size:"1:1",response_format:"b64_json"};
+const museImageResult = [{b64_json:"AA=="}];
+const museVideoInput = {model:"muse-video"};
+fixtures.push({
+    id:"muse-image", cases:[
+        {name:"MuseRouter maps fixed dimensions to aspect ratio in generation",input:museImageInput,
+            steps:[{method:"post",url:root+"/v1/images/generations",headers:bearer,data:museImageFields,response:{data:museImageResult}}],result:museImageResult},
+        {name:"MuseRouter edit attaches references in order",input:{...museImageInput,images:[imageUrl,lastImageUrl]},
+            steps:[{method:"post",url:root+"/v1/images/edits",headers:bearer,
+                data:[...Object.entries(museImageFields).map(([key,value])=>[key,String(value)]),
+                    ...[imageUrl,lastImageUrl].map(()=>["image[]",{name:"ref.png",type:"image/png",text:"image"}])],
+                response:{data:museImageResult}}],result:museImageResult},
+        {name:"Unsupported aspect ratio rejected before request",input:{...museImageInput,options:{size:"4:3"}},
+            steps:[],error:/3 độ phân giải/},
+    ],
+},{
+    id:"muse-video",cases:[
+        {name:"MuseRouter starts only one six-second clip with a first frame",input:{...museVideoInput,images:[imageUrl]},
+            steps:[{method:"post",url:root+"/v1/videos",headers:bearer,data:{model:"muse-video",prompt:"测试提示词",size:"16:9",duration:6,image:imageData},
+                response:{code:0,data:{id:"muse-task"}}}],result:{id:"muse-task"}},
+        {name:"MuseRouter polls existing video instead of creating a new one",input:{...museVideoInput,taskId:"muse-task"},
+            steps:[{method:"get",url:root+"/v1/videos/muse-task",headers:bearer,response:{status:"completed",result:{url:videoUrl}}}],
+            result:{status:"completed",result:{url:videoUrl}}},
+        {name:"Duration over ten seconds rejected before request",input:{...museVideoInput,options:{seconds:"11"}},
+            steps:[],error:/tối đa 10 giây/},
+    ],
+});
+
 test("每个内置脚本都有独立输入输出样例，且 ID 不重复", () => {
     const actual = builtinCallScripts.map((script) => script.id).sort();
     const covered = fixtures.map((fixture) => fixture.id).sort();
@@ -915,7 +944,7 @@ for (const fixture of fixtures) {
             await context.test("业务错误响应被拒绝", () => checkCase(script, {
                 ...create,
                 steps: [{ ...create.steps[0], response: script.capability === "text" ? [error] : error }],
-                error: /request failed/,
+                error: fixture.id==="muse-image" ? /Muse image failed/ : /request failed/,
                 deltas: undefined,
             }));
         }

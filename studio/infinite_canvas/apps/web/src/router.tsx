@@ -11,6 +11,8 @@ import CreateHistoryPage from "@infinite-canvas/workbench/pages/create/history";
 import HomePage from "@infinite-canvas/workbench/pages/home";
 import NotFound from "@infinite-canvas/workbench/pages/not-found";
 import PromptsPage from "@infinite-canvas/workbench/pages/prompts";
+import SkillStorePage from "@infinite-canvas/workbench/pages/skill-store";
+import SwarmPage from "@infinite-canvas/workbench/pages/swarm";
 
 export const router = createBrowserRouter([
     {
@@ -25,6 +27,10 @@ export const router = createBrowserRouter([
             { path: "/", element: <HomePage /> },
             { path: "/create/history", element: <CreateHistoryPage /> },
             { path: "/create", element: <CreatePage /> },
+            { path: "/swarm", element: <SwarmPage /> },
+            { path: "/production", element: <SwarmPage panel="production" /> },
+            { path: "/cast", element: <SwarmPage panel="cast" /> },
+            { path: "/skill-store", element: <SkillStorePage /> },
             { path: "/assets", element: <AssetsPage /> },
             { path: "/prompts", element: <PromptsPage /> },
             { path: "/canvas", element: <CanvasPage /> },

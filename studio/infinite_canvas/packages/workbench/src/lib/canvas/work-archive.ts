@@ -19,7 +19,14 @@ export class ArchivePublishError extends Error {
     }
 }
 
-function canvasSnapshot(project: ReadonlySnapshot<CanvasProject>) {
+// Accept both persisted canvases and deep-frozen plugin snapshots without instantiating recursive Zod metadata types at every caller.
+export type CanvasArchiveSource = Readonly<Omit<CanvasProject,"nodes"|"connections"|"pluginDomains">> & {
+    nodes: readonly (Readonly<Omit<CanvasProject["nodes"][number],"metadata">> & { readonly metadata?: unknown })[];
+    connections: ReadonlySnapshot<CanvasProject["connections"]>;
+    pluginDomains?: unknown;
+};
+
+function canvasSnapshot(project: CanvasArchiveSource) {
     const { schemaVersion, id, title, createdAt, updatedAt, nodes, connections, pluginDomains, viewport, backgroundMode, showImageInfo } = project as CanvasProject;
     const document: CanvasDocument = { schemaVersion, id, title, createdAt, updatedAt, nodes: nodes.map(cloneNodeForCopy), connections, ...(pluginDomains && { pluginDomains }) };
     const snapshot = mapCanvasResources(document, (resource) => resource.key);
@@ -46,7 +53,7 @@ async function collect(entries: ArchiveEntry[], signal: AbortSignal): Promise<Wo
     return { entries: snapshots, files: reads.map((item) => { if (item.status === "rejected") throw item.reason; return item.value; }) };
 }
 
-async function collectCanvases(projects: readonly ReadonlySnapshot<CanvasProject>[], signal: AbortSignal): Promise<WorkArchive> {
+async function collectCanvases(projects: readonly CanvasArchiveSource[], signal: AbortSignal): Promise<WorkArchive> {
     signal.throwIfAborted();
     const results = await Promise.allSettled(projects.map(canvasSnapshot).map(async (entry) => {
         const { threads, activeThreadId } = await readProjectChats(entry.document.id);
@@ -56,7 +63,7 @@ async function collectCanvases(projects: readonly ReadonlySnapshot<CanvasProject
     return collect(entries, signal);
 }
 
-export async function exportProjectArchive(projects: readonly ReadonlySnapshot<CanvasProject>[], signal: AbortSignal) {
+export async function exportProjectArchive(projects: readonly CanvasArchiveSource[], signal: AbortSignal) {
     const zip = await encodeWorkArchive(await collectCanvases(projects, signal));
     signal.throwIfAborted();
     return zip;

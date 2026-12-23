@@ -11,6 +11,15 @@ from fastapi.testclient import TestClient
 from muse2api.config import Settings
 
 
+def test_dashboard_entry(client: TestClient):
+    for method in ("GET", "HEAD"):
+        response = client.request(method, "/", follow_redirects=False)
+        assert response.status_code == 307
+        assert response.headers["location"] == "/dashboard"
+    assert "<title>" in client.get("/").text
+    assert client.get("/admin/status").status_code == 401
+
+
 def test_health(client: TestClient):
     assert client.get("/healthz").json()["ok"] is True
     assert client.get("/readyz").json()["ready"] is True

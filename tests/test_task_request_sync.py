@@ -1,10 +1,12 @@
-"""Sync between TaskManager (tasks.json) and RequestLog (requests.db)."""
+"""Sync between TaskManager (tasks.db) and RequestLog (requests.db)."""
 
 from __future__ import annotations
 
 import base64
 import json
+import sqlite3
 import time
+from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
@@ -53,9 +55,11 @@ def test_sync_image_generation_url_and_b64_tracked_in_tasks_and_requests(
     assert len(tasks) == 2
     assert all(t["kind"] == "image" and t["status"] == "succeeded" and t["progress"] == 100 for t in tasks)
 
-    # b64_json must never be persisted to tasks.json; media URL is saved instead and downloadable.
-    raw_tasks = settings.tasks_file.read_text(encoding="utf-8")
-    assert "b64_json" not in raw_tasks
+    # Store URLs only, never base64 payloads, in the persistent history.
+    with closing(sqlite3.connect(settings.tasks_file.with_suffix(".db"))) as db:
+        rows = db.execute("SELECT body FROM tasks").fetchall()
+    assert len(rows) == 2
+    assert all("b64_json" not in body and "/v1/media/img_" in body for body, in rows)
     for t in tasks:
         url = t["result"]["data"][0]["url"]
         assert "/v1/media/img_" in url
@@ -159,7 +163,9 @@ async def test_task_manager_load_persists_interrupted_tasks(tmp_path) -> None:
     assert loaded.status == TaskStatus.FAILED
     assert loaded.error is not None and loaded.error["code"] == "interrupted"
 
-    on_disk = json.loads(path.read_text(encoding="utf-8"))
-    assert len(on_disk) == 1
-    assert on_disk[0]["status"] == "failed"
-    assert on_disk[0]["error"]["code"] == "interrupted"
+    await manager.shutdown()
+    assert json.loads(path.read_text(encoding="utf-8")) == [running.model_dump(mode="json")]
+    with closing(sqlite3.connect(path.with_suffix(".db"))) as db:
+        rows = db.execute("SELECT body FROM tasks").fetchall()
+    assert len(rows) == 1
+    assert Task.model_validate_json(rows[0][0]) == loaded

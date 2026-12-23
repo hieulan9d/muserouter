@@ -20,7 +20,7 @@ from ...drivers.base import ChatRequest, InputImage
 from ...errors import InvalidRequest, Muse2APIError
 from ...services.container import Services
 from ...services.events import current_job_id
-from ..deps import conversation_key, get_services, require_api_key
+from ..deps import chat_gateway, conversation_key, get_services, require_api_key
 from ..schemas import ChatCompletionRequest
 
 log = logging.getLogger(__name__)
@@ -157,28 +157,37 @@ def _usage_chunk(completion_id: str, created: int, model_name: str,
     })
 
 
-async def _collect_first(stream: AsyncIterator[str], svc: Services) -> tuple[str, list[bytes]]:
-    """Pre-fetch the first delta; emit SSE heartbeats while waiting (C4)."""
-    interval = float(svc.settings.stream_heartbeat_interval)
-    if interval <= 0:
+async def _with_sse_keepalive(events: AsyncIterator[bytes], interval: float) -> AsyncIterator[bytes]:
+    """One producer owns upstream iteration and its context for the entire response."""
+    queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=1)
+
+    async def produce() -> None:
         try:
-            return await anext(stream), []
-        except StopAsyncIteration:
-            return "", []
-    pending = asyncio.ensure_future(anext(stream))
-    heartbeats: list[bytes] = []
+            async for event in events:
+                await queue.put(event)
+        finally:
+            # The stream normally closes upstream itself. Also close when the
+            # response is cancelled while backpressured on queue.put().
+            await events.aclose()  # type: ignore[attr-defined]
+        await queue.put(None)
+
+    producer = asyncio.create_task(produce())
     try:
         while True:
-            done, _ = await asyncio.wait({pending}, timeout=interval)
-            if done:
-                try:
-                    return pending.result(), heartbeats
-                except StopAsyncIteration:
-                    return "", heartbeats
-            heartbeats.append(b": keepalive\n\n")
+            try:
+                event = await asyncio.wait_for(queue.get(), interval)
+            except TimeoutError:
+                if producer.done():
+                    producer.result()
+                    break
+                yield b": keepalive\n\n"
+                continue
+            if event is None:
+                break
+            yield event
     finally:
-        if not pending.done():
-            pending.cancel()
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
 
 
 def _available_tool_names(body: ChatCompletionRequest) -> list[str]:
@@ -248,6 +257,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request,
         message = "messages contain no text or images"
         raise InvalidRequest(message)
 
+    gateway = chat_gateway(request, svc, spec.id)
     req, cancel = await _build_chat_request(request, body, svc, flat)
     completion_id = "chatcmpl-" + uuid.uuid4().hex[:24]
     created = int(time.time())
@@ -268,7 +278,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request,
         # The driver's final reply text itself, not a join of streamed deltas.
         tok = current_job_id.set(completion_id)
         try:
-            text = await svc.gateway.chat_complete(req)
+            text = await gateway.chat_complete(req)
         except BaseException as exc:
             svc.events.finish_job(
                 completion_id,
@@ -287,7 +297,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request,
 
     current_job_id.set(completion_id)
     return await _streaming(
-        svc.gateway.chat_stream(req),
+        gateway.chat_stream(req),
         _StreamCtx(svc, body, flat, ids, cancel, request, completion_id),
     )
 
@@ -397,9 +407,10 @@ async def _stream_events(stream: AsyncIterator[str], ctx: _StreamCtx,
     tok = current_job_id.set(ctx.job_id)
     try:
         if first is None:
-            first, heartbeats = await _collect_first(stream, ctx.svc)
-            for beat in heartbeats:
-                yield beat
+            try:
+                first = await anext(stream)
+            except StopAsyncIteration:
+                first = ""
         if ctx.body.tools:
             async for ev in _stream_tools(stream, ctx, first):
                 yield ev
@@ -430,8 +441,11 @@ async def _streaming(stream: AsyncIterator[str], ctx: _StreamCtx) -> StreamingRe
     # With stream_heartbeat_interval set (C4), the 200 goes out immediately and
     # ': keepalive' SSE comments are sent while the first token is pending;
     # upstream errors then surface as SSE error events instead of HTTP codes.
-    if ctx.svc.settings.stream_heartbeat_interval > 0:
-        return StreamingResponse(_stream_events(stream, ctx, None),
+    interval = float(ctx.svc.settings.stream_heartbeat_interval)
+    if ctx.request.headers.get("X-Muse-SSE-Keepalive") == "1" and interval <= 0:
+        interval = 10.0
+    if interval > 0:
+        return StreamingResponse(_with_sse_keepalive(_stream_events(stream, ctx, None), interval),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache",
                                           "X-Accel-Buffering": "no"})

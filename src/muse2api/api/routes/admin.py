@@ -13,17 +13,18 @@ import io
 import json
 import time
 import zipfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ... import __version__
 from ...accounts.keepalive import renew_account
 from ...accounts.model import Account, AccountStatus
+from ...accounts.pool import AccountPool
 from ...accounts.proxy_store import ProxyEntry
 from ...auth.keys import ApiKey
 from ...core.models import resolve_model
@@ -33,6 +34,7 @@ from ...net.exit_ip import probe_proxy
 from ...net.proxy import ProxyConfigError
 from ...services.container import Services
 from ...services.events import current_job_id
+from ...services.gateway import Gateway
 from ...services.request_log import RequestQuery
 from ...upstream.muse import missing_session_cookies
 from ..deps import get_services, public_base, require_admin_key
@@ -118,7 +120,7 @@ def _build_account(item: AccountCreate) -> Account:
         raise InvalidRequest(message)
     return Account(label=item.label, cookies=cookies,
                    cookie_expires={**expires, **item.cookie_expires}, enabled=item.enabled,
-                   proxy_id=item.proxy_id)
+                   proxy_id=item.proxy_id, priority=item.priority)
 
 
 def _get(svc: Services, account_id: str) -> Account:
@@ -136,12 +138,47 @@ async def status(svc: Annotated[Services, Depends(get_services)]) -> dict[str, A
         "driver": await svc.driver.health(),
         "capabilities": svc.driver.capabilities.__dict__,
         "accounts": svc.pool.stats(),
+        "availability":svc.pool.availability(),
+        "features": {
+            "sample_video_reuse_enabled": svc.settings.sample_video_reuse_enabled,
+            "gemini_enabled": svc.gemini is not None,
+        },
     }
 
 
 @router.get("/accounts")
 async def list_accounts(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    return {"data": [a.public() for a in svc.pool.all()]}
+    return accounts_snapshot(svc.pool)
+
+
+def accounts_snapshot(pool: AccountPool) -> dict[str, Any]:
+    """A single pool read per refresh, never a per-card request to the provider."""
+    ready = {a.id for a in pool._candidates((), "video")[0]}
+    rows = [{**a.public(), "readiness": pool.probe_status(a, video_candidates=ready)}
+            for a in pool.all()]
+    return {"data": rows, "availability": pool.availability(),
+            "probes": {"server_time": pool.wall_time(),
+                       "active": sum(row["readiness"]["probing"] for row in rows),
+                       "limit": pool.probe_limit}}
+
+
+@router.post("/accounts/{account_id}/probe")
+async def schedule_probe(account_id: str,
+                         svc: Annotated[Services, Depends(get_services)]) -> dict[str, bool]:
+    """Queue only one read-only session check; never renew, refresh quota, or submit."""
+    return {"ok": True, "changed": await svc.pool.request_probe(_get(svc, account_id))}
+
+
+@router.post("/accounts/{account_id}/probe/pause")
+async def pause_probe(account_id: str,
+                      svc: Annotated[Services, Depends(get_services)]) -> dict[str, bool]:
+    return {"ok": True, "changed": await svc.pool.set_probe_paused(_get(svc, account_id), True)}
+
+
+@router.post("/accounts/{account_id}/probe/resume")
+async def resume_probe(account_id: str,
+                       svc: Annotated[Services, Depends(get_services)]) -> dict[str, bool]:
+    return {"ok": True, "changed": await svc.pool.set_probe_paused(_get(svc, account_id), False)}
 
 
 def _healthy_proxies(svc: Services) -> list[ProxyEntry]:
@@ -234,6 +271,8 @@ async def update_account(account_id: str, body: AccountUpdate,
         acc.label = body.label
     if body.enabled is not None:
         acc.enabled = body.enabled
+    if body.priority is not None:
+        acc.priority = body.priority
     if cookies is not None:
         acc.cookies = cookies
         acc.cookie_expires = {k: v for k, v in expires.items() if k in cookies}
@@ -284,10 +323,30 @@ async def test_video(account_id: str, request: Request,
     """Make a real 3-second video on this account (it spends quota). Runs as a
     background task, listed with the other tasks."""
     acc = _get(svc, account_id)
+
+    async def clear_blocks() -> None:
+        # Video generation succeeded: clear any stale VM-wake video block/failure flag.
+        changed = False
+        if acc.meta.get("vm_wake_ok") is False:
+            acc.meta["vm_wake_ok"] = None
+            changed = True
+        if acc.meta.pop("wake_blocked_until", None) is not None:
+            changed = True
+        raw_blocks = acc.meta.get("kind_blocked_until")
+        if isinstance(raw_blocks, dict) and "video" in raw_blocks:
+            del raw_blocks["video"]
+            changed = True
+        if changed:
+            await svc.pool.upsert(acc)
+
+    return await start_video_test(svc, request, acc, svc.gateway, resolve_model(None, "video").id, clear_blocks)
+
+
+async def start_video_test(svc: Services, request: Request, acc: Account, gateway: Gateway, model: str,
+                           on_success: Callable[[], Awaitable[None]] | None = None) -> dict[str, Any]:
     if any(not t.finished and t.request.get("test_account_id") == acc.id for t in svc.tasks.list(500)):
         message = "a video test is already running for this account"
         raise Conflict(message)
-    spec = resolve_model(None, "video")
     base = public_base(request)
     prompt_tokens = max(1, len(_TEST_VIDEO_PROMPT) // 4)
     completion_tokens = 2500 * 3
@@ -301,25 +360,14 @@ async def test_video(account_id: str, request: Request,
             progress(pct)
             svc.events.update_job(job_id, stage="generating", progress=pct)
 
-        req = VideoRequest(prompt=_TEST_VIDEO_PROMPT, model=spec.id, size="9:16", duration=3,
+        req = VideoRequest(prompt=_TEST_VIDEO_PROMPT, model=model, size="9:16", duration=3,
                            timeout=svc.settings.video_timeout, on_progress=on_prog)
         tok = current_job_id.set(job_id)
         try:
-            result = await svc.gateway.generate_video_on(acc.id, req)
-            # Video generation succeeded: clear any stale VM-wake video block/failure flag.
-            changed = False
-            if acc.meta.get("vm_wake_ok") is False:
-                acc.meta["vm_wake_ok"] = None
-                changed = True
-            if acc.meta.pop("wake_blocked_until", None) is not None:
-                changed = True
-            raw_blocks = acc.meta.get("kind_blocked_until")
-            if isinstance(raw_blocks, dict) and "video" in raw_blocks:
-                del raw_blocks["video"]
-                changed = True
-            if changed:
-                await svc.pool.upsert(acc)
-            name = svc.media.save(result.data, result.mime, prefix="vid")
+            result = await gateway.generate_video_on(acc.id, req)
+            if on_success:
+                await on_success()
+            name = await asyncio.to_thread(svc.media.save, result.data, result.mime, prefix="vid")
             media_url = f"{base}/v1/media/{name}"
             svc.events.finish_job(
                 job_id,
@@ -339,14 +387,14 @@ async def test_video(account_id: str, request: Request,
         finally:
             current_job_id.reset(tok)
 
-    meta: dict[str, Any] = {"model": spec.id, "prompt": f"[Test 3s] {acc.label or acc.id}",
+    meta: dict[str, Any] = {"model": model, "prompt": f"[Test 3s] {acc.label or acc.id}",
                             "duration": 3, "test_account_id": acc.id}
     task = svc.tasks.submit("video", meta, runner)
     job_id_holder.append(task.id)
     svc.events.start_job(
         task.id,
         kind="video",
-        model=spec.id,
+        model=model,
         prompt=meta["prompt"][:140],
         key_name="admin",
         account_id=acc.id,
@@ -355,8 +403,8 @@ async def test_video(account_id: str, request: Request,
     await svc.requests.add({
         "ts": task.created_at,
         "method": "POST",
-        "path": f"/admin/accounts/{acc.id}/test-video",
-        "model": spec.id,
+        "path": request.url.path,
+        "model": model,
         "key_id": "admin",
         "key_name": "admin",
         "account_id": acc.id,
@@ -384,12 +432,21 @@ async def account_quota(account_id: str,
     implement ``MuseDriver.quota`` raise ``FeatureNotImplemented`` (HTTP 501).
     """
     acc = _get(svc, account_id)
-    if refresh and (forget := getattr(svc.driver, "forget_quota", None)):
-        forget(acc.id)
-    snapshot = await svc.driver.quota(acc)
-    acc.meta["quota"] = {"checked_at": time.time(), **snapshot}
-    await svc.pool.upsert(acc)
-    return {"account_id": acc.id, "quota": acc.meta["quota"]}
+    async with svc.pool.reserve_renewal(acc, automatic=False) as allowed:
+        if not allowed:
+            raise Conflict("Account busy; read quota when it is idle.")
+        epoch = svc.pool.readiness(acc).epoch
+        forget = getattr(svc.driver, "forget_quota", None)
+        if refresh and forget:
+            forget(acc.id)
+        snapshot = await svc.driver.quota(acc.model_copy(deep=True))
+        if svc.pool.get(acc.id) is not acc or svc.pool.readiness(acc).epoch is not epoch:
+            if forget:
+                forget(acc.id)
+            raise Conflict("Account session changed during quota read.")
+        acc.meta["quota"] = {"checked_at": time.time(), **snapshot}
+        await svc.pool.persist()
+        return {"account_id": acc.id, "quota": acc.meta["quota"]}
 
 
 # ---- 1-click browser login ----
@@ -457,10 +514,38 @@ async def extension_zip() -> Response:
         "Content-Disposition": 'attachment; filename="muse2api-extension.zip"'})
 
 
+@router.get("/resources")
+async def resource_status(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    snapshot = svc.resources.snapshot()
+    snapshot["settings"]["idle_seconds"] = svc.settings.tab_idle_timeout
+    return snapshot
+
+
+@router.put("/resources")
+async def configure_resources(body: dict[str, Any], svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    try:
+        snapshot = svc.resources.configure(body)
+    except ValueError as exc:
+        raise InvalidRequest(str(exc)) from exc
+    svc.settings.tab_idle_timeout = svc.resources.effective_idle_seconds
+    if svc.settings.max_open_tabs > 0 and svc.settings.max_open_tabs < svc.resources.effective_max_concurrent + 4:
+        svc.settings.max_open_tabs = svc.resources.effective_max_concurrent + 4
+    return snapshot
+
+
+@router.post("/resources/cleanup")
+async def cleanup_media(svc: Annotated[Services, Depends(get_services)]) -> dict[str, int]:
+    removed = await asyncio.to_thread(svc.media.prune, svc.settings.media_retention_days * 86400)
+    return {"removed": removed}
+
+
 @router.get("/tasks")
 async def list_tasks(svc: Annotated[Services, Depends(get_services)],
                      limit: int = 100) -> dict[str, Any]:
-    return {"data": [t.model_dump(mode="json") for t in svc.tasks.list(limit)]}
+    # Credential scope and request binding are internal replay barriers, not UI data.
+    return {"data": [t.model_dump(mode="json", exclude={
+        "execution": True, "request": {"scope", "signature", "input_manifest"},
+    }) for t in svc.tasks.list(limit)]}
 
 
 @router.delete("/tasks")
@@ -665,7 +750,7 @@ async def key_usage(svc: Annotated[Services, Depends(get_services)]) -> dict[str
 
 @router.post("/keys")
 async def create_key(body: KeyCreate, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    key, plaintext = await svc.keys.create(body.name.strip(), body.note)
+    key, plaintext = await svc.keys.create(body.name.strip(), body.note, gemini=body.gemini)
     # The only time the plaintext key is ever returned.
     return {"key": key.public(), "api_key": plaintext}
 
@@ -679,6 +764,8 @@ async def update_key(key_id: str, body: KeyUpdate, svc: Annotated[Services, Depe
         key.note = body.note
     if body.revoked is not None:
         key.revoked = body.revoked
+    if body.gemini is not None:
+        key.gemini = body.gemini
     await svc.keys.save()
     return {"key": key.public()}
 
@@ -689,6 +776,14 @@ async def delete_key(key_id: str, svc: Annotated[Services, Depends(get_services)
         message = f"key '{key_id}' not found"
         raise NotFound(message)
     return {"deleted": key_id}
+
+
+# ---- error report ----
+@router.get("/errors")
+async def error_report(svc: Annotated[Services, Depends(get_services)],
+                       days: Annotated[float, Query(gt=0, le=90)] = 7) -> dict[str, Any]:
+    """Errors per account, newest first, with the times an account was hidden and reopened."""
+    return {"data": svc.errors.rows(time.time() - days * 86400)}
 
 
 # ---- request log ----

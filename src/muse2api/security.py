@@ -88,7 +88,7 @@ def compute_license_response_sig(
     payload = (
         f"{(key or '').strip().upper()}:{(hwid or '').strip()}:"
         f"{1 if valid else 0}:{expire_at or ''}:{status or ''}:{sig_ts}"
-    ).encode("utf-8")
+    ).encode()
     return hmac.new(get_shared_gateway_salt(), payload, hashlib.sha256).hexdigest()
 
 
@@ -133,7 +133,7 @@ def sign_cache_blob(hwid: str, data_dict: dict[str, Any]) -> str:
     """Compute an HWID-bound HMAC-SHA256 over ``data_dict`` (excluding ``cache_mac``)."""
     clean = {k: v for k, v in data_dict.items() if k != "cache_mac"}
     canonical = json.dumps(clean, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    msg = f"cache:{(hwid or '').strip()}:{canonical}".encode("utf-8")
+    msg = f"cache:{(hwid or '').strip()}:{canonical}".encode()
     return hmac.new(get_shared_gateway_salt(), msg, hashlib.sha256).hexdigest()
 
 

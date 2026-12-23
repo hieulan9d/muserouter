@@ -4,15 +4,15 @@ import asyncio
 import json
 import sqlite3
 import time
+from contextlib import aclosing
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from tests.conftest import ADMIN_KEY
 
 from muse2api.config import Settings
 from muse2api.services.events import EventBus
 from muse2api.services.request_log import RequestLog
-from tests.conftest import ADMIN_KEY
-
 
 # ---- EventBus unit tests ----
 
@@ -21,10 +21,11 @@ async def test_event_bus_lifecycle_and_subscribe() -> None:
     received: list[dict] = []
 
     async def consumer() -> None:
-        async for ev in bus.subscribe():
-            received.append(ev)
-            if len(received) == 3:
-                break
+        async with aclosing(bus.subscribe()) as events:  # leaving the loop alone does not close it
+            async for ev in events:
+                received.append(ev)
+                if len(received) == 3:
+                    break
 
     task = asyncio.create_task(consumer())
     await asyncio.sleep(0)  # let subscriber register

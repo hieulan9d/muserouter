@@ -15,12 +15,25 @@ export type SkillSummary = {
 
 export type SkillDetail = SkillSummary & {
     content: string;
+    subModules: string[];
+};
+
+export type SkillFileResult = {
+    ok: true;
+    id: string;
+    path: string;
+    content: string;
+    truncated: boolean;
 };
 
 export type SkillsListResult = {
     skillsDir: string;
     skills: SkillSummary[];
 };
+
+const MAX_SUBMODULES = 40;
+const MAX_SKILL_FILE_CHARS = 32_000;
+const READABLE_SKILL_EXTS = new Set([".md", ".json", ".txt", ".py"]);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -70,6 +83,31 @@ function isSafeSkillId(id: string): boolean {
     return /^[a-zA-Z0-9_-]{1,100}$/.test(id);
 }
 
+async function scanSubModules(folderPath: string): Promise<string[]> {
+    const subRoot = path.join(folderPath, "01_Skills_Va_Dac_Vu");
+    if (!existsSync(subRoot)) return [];
+    const results: string[] = [];
+
+    async function walk(currentDir: string): Promise<void> {
+        if (results.length >= MAX_SUBMODULES) return;
+        const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => []);
+        entries.sort((a, b) => a.name.localeCompare(b.name));
+        for (const entry of entries) {
+            if (results.length >= MAX_SUBMODULES) return;
+            const full = path.join(currentDir, entry.name);
+            if (entry.isDirectory()) {
+                await walk(full);
+            } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
+                const rel = path.relative(folderPath, full).replace(/\\/g, "/");
+                results.push(rel);
+            }
+        }
+    }
+
+    await walk(subRoot);
+    return results;
+}
+
 export async function listSkills(storageDirectory?: string): Promise<SkillsListResult> {
     const skillsDir = resolveSkillsDir(storageDirectory);
     const entries = await readdir(skillsDir, { withFileTypes: true }).catch(() => []);
@@ -111,6 +149,7 @@ export async function readSkill(id: string, storageDirectory?: string): Promise<
         const { meta, body } = parseFrontmatter(raw);
         const skillId = meta.id || entry.name;
         if (skillId === id || entry.name === id) {
+            const subModules = await scanSubModules(folderPath);
             return {
                 id: skillId,
                 name: meta.name || entry.name,
@@ -118,10 +157,51 @@ export async function readSkill(id: string, storageDirectory?: string): Promise<
                 description: meta.description || "",
                 content: body,
                 folderPath,
+                subModules,
             };
         }
     }
     return null;
+}
+
+export async function readSkillFile(
+    id: string,
+    relPath: string,
+    storageDirectory?: string,
+): Promise<SkillFileResult> {
+    if (!isSafeSkillId(id)) {
+        throw new Error(`Invalid skill id '${id}'.`);
+    }
+    const cleanRel = relPath.trim().replace(/\\/g, "/");
+    if (!cleanRel || cleanRel.startsWith("/") || cleanRel.includes("..") || cleanRel.includes("\0") || /^[a-zA-Z]:/.test(cleanRel)) {
+        throw new Error(`Invalid relative skill file path '${relPath}'.`);
+    }
+    const ext = path.extname(cleanRel).toLowerCase();
+    if (!READABLE_SKILL_EXTS.has(ext)) {
+        throw new Error(`Reading '${ext || "(no extension)"}' files is not allowed. Permitted: .md, .json, .txt, .py.`);
+    }
+    const detail = await readSkill(id, storageDirectory);
+    if (!detail) {
+        throw new Error(`Skill '${id}' not found.`);
+    }
+    const base = path.resolve(detail.folderPath);
+    const target = path.resolve(base, cleanRel);
+    if (!target.startsWith(base + path.sep)) {
+        throw new Error(`Path escapes skill folder: '${relPath}'.`);
+    }
+    if (!existsSync(target)) {
+        throw new Error(`File '${cleanRel}' not found in skill '${id}'.`);
+    }
+    const raw = await readFile(target, "utf8");
+    const truncated = raw.length > MAX_SKILL_FILE_CHARS;
+    const content = truncated ? raw.slice(0, MAX_SKILL_FILE_CHARS) : raw;
+    return {
+        ok: true,
+        id: detail.id,
+        path: cleanRel,
+        content,
+        truncated,
+    };
 }
 
 function openFolderInOs(dirPath: string): void {
@@ -132,6 +212,21 @@ function openFolderInOs(dirPath: string): void {
 export function mountSkills(app: Express, storageDirectory?: string): void {
     app.get("/api/skills", async (_req, res) => {
         res.json(await listSkills(storageDirectory));
+    });
+
+    app.get("/api/skills/:id/file", async (req, res) => {
+        const id = req.params.id;
+        const relPath = typeof req.query.path === "string" ? req.query.path : "";
+        if (!relPath.trim()) {
+            return void res.status(400).json({ ok: false, error: { code: "MISSING_FILE_PATH", message: "Query parameter 'path' is required." } });
+        }
+        try {
+            res.json(await readSkillFile(id, relPath, storageDirectory));
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            const status = /not found/i.test(message) ? 404 : /invalid|escapes|not allowed/i.test(message) ? 400 : 500;
+            res.status(status).json({ ok: false, error: { code: "SKILL_FILE_READ_FAILED", message } });
+        }
     });
 
     app.get("/api/skills/:id", async (req, res) => {

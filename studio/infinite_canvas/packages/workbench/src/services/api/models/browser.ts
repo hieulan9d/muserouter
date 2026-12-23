@@ -56,7 +56,7 @@ export function createBrowserModels(): ModelAdapter {
         async generateImages({ call, images, ...request }, options) {
             return executeModel({ ...browserRun(call, options), ...request, action: "image", inputs: async (signal) => ({
                 images: await readReferences(images.map((media) => ({ media, kind: "image" as const })), signal),
-            }) }, createBrowserScriptHost(options?.signal));
+            }) }, { ...createBrowserScriptHost(options?.signal), museSlot: options?.museSlot, museLookupOnly: options?.museLookupOnly });
         },
         async generateText({ call, messages }, { signal, onEvent }) {
             return executeModel({ ...browserRun(call, { signal }), action: "text", onDelta: (text) => onEvent({ type: "text", text }), inputs: async (signal) => {

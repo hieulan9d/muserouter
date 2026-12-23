@@ -16,6 +16,7 @@ import logging
 import os
 import shutil
 import socket
+import subprocess
 import tempfile
 import time
 import uuid
@@ -103,7 +104,7 @@ async def _terminate_process(proc: asyncio.subprocess.Process | None) -> None:
         proc.terminate()
     try:
         await asyncio.wait_for(proc.wait(), timeout=5.0)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
         with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError, OSError):
@@ -114,7 +115,7 @@ async def _terminate_process(proc: asyncio.subprocess.Process | None) -> None:
 
 async def _remove_temp_dir(path: Path) -> None:
     """Delete the temporary profile directory with brief retries for Windows locks."""
-    if not path.exists():
+    if not await asyncio.to_thread(path.exists):
         return
     for _ in range(6):
         try:
@@ -166,6 +167,12 @@ class BrowserLoginManager:
         self._devtools_timeout = devtools_timeout
         self._jobs: dict[str, LoginJob] = {}
         self._active_job_id: str | None = None
+        self._pool.login_pending = self.is_reauthenticating
+
+    def is_reauthenticating(self, account_id: str) -> bool:
+        """Read-only guard for the exact slot being signed in by the owner."""
+        job = self._jobs.get(self._active_job_id) if self._active_job_id else None
+        return bool(job and job.status == LoginStatus.WAITING and job.account_id == account_id)
 
     def get(self, job_id: str) -> LoginJob | None:
         return self._jobs.get(job_id)
@@ -201,6 +208,10 @@ class BrowserLoginManager:
 
         existing: Account | None = None
         if account_id:
+            # start() has not yielded yet: exclude the reverse race with the
+            # pool reservation before publishing a login job on the event loop.
+            if self._pool.maintenance_pending(account_id):
+                raise Conflict("The account has a pending maintenance operation.")
             existing = self._pool.get(account_id)
             if existing is None:
                 message = f"account '{account_id}' not found"
@@ -314,11 +325,20 @@ class BrowserLoginManager:
         return args
 
     async def _launch_browser(self, args: list[str]) -> asyncio.subprocess.Process:
+        extra: dict[str, Any] = {}
+        if os.name == "nt":
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 1  # SW_SHOWNORMAL — override inherited SW_HIDE from hidden watchdog
+            extra["startupinfo"] = si
+            extra["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            extra["start_new_session"] = True
         return await asyncio.create_subprocess_exec(
             *args,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True,
+            **extra,
         )
 
     async def _find_page_ws(self, port: int) -> str | None:
@@ -433,6 +453,8 @@ class BrowserLoginManager:
             log.info("browser login %s: launching %s on port %d", job.id, executable, port)
             proc = await self._launch_browser(args)
             cdp = await self._wait_for_cdp(port, proc)
+            with contextlib.suppress(Exception):
+                await cdp.send("Page.bringToFront")
 
             deadline = time.monotonic() + self._timeout
             while time.monotonic() < deadline:

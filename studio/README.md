@@ -92,21 +92,27 @@ AI Agent có thể gọi trực tiếp MCP tool **`export_media`** (hoặc `POST
 - Tham số: `outputPath` (bắt buộc — đường dẫn file hoặc thư mục, tự tạo thư mục cha và tự nối đuôi file theo `mimeType`), `nodeId` hoặc `key` (ít nhất một trong hai), tùy chọn `collection` (`"auto" | "media" | "images"`), `projectId`, `overwrite` (mặc định `true`).
 - Ví dụ: `export_media({ nodeId: "video-1", outputPath: "D:\\exports\\scene1.mp4" })` → trả về `{ ok: true, outputPath, bytes, mimeType, collection, key, nodeId }`.
 
-### Đạo diễn Phim AI, Kho SFX/BGM & Ghép Phim FFmpeg (`skills_list`, `skill_read`, `sfx_list`, `movie_render`)
-Muse Studio tích hợp sẵn bộ công cụ làm phim 5 chặng khép kín (từ kịch bản → nhân vật → keyframe → video từng cảnh → hậu kỳ ghép phim `.mp4` hoàn chỉnh) dùng `d:\muserouter\bin\ffmpeg.exe`:
-- **Thư mục Kỹ năng Làm phim (`d:\muserouter\studio\skills\<skill-id>\SKILL.md`)** — tự quét động không cần khởi động lại:
+### Đạo diễn Phim AI, Kho SFX/BGM/Font & Ghép Phim FFmpeg/HyperFrames (`skills_list`, `skill_read`, `skill_read_file`, `sfx_list`, `movie_render`, `video_qc_inspect`, `hf_*`)
+Muse Studio tích hợp sẵn bộ công cụ làm phim 5 chặng khép kín (từ kịch bản → nhân vật → keyframe → video từng cảnh → hậu kỳ ghép phim `.mp4` → kiểm duyệt QC độc lập) dùng `d:\muserouter\bin\ffmpeg.exe` & `d:\muserouter\bin\ffprobe.exe`:
+- **Thư mục Kỹ năng Làm phim (`d:\muserouter\studio\skills\<skill-id>\SKILL.md`)** — tự quét động không cần khởi động lại (6 skill tích hợp sẵn):
   - `phim-dien-anh` (`🎬 Đạo diễn Phim Điện Ảnh 16:9`)
   - `phim-hoat-hinh` (`✨ Phim Hoạt Hình 3D & Anime`)
   - `tvc-san-pham` (`🛍️ TVC Quảng Cáo Sản Phẩm`)
   - `phim-ngan-tiktok` (`📱 Phim Ngắn Dọc TikTok / Reels 9:16`)
+  - `hyperframes-editor` (`🎞️ Dựng & Edit Phim HyperFrames`)
+  - `nam-drama-muse-v51` (`🎭 Phim Nam Drama Muse (V51 Grandmaster)` — bộ skill đa mô-đun 20 cổng đạo diễn, khóa nhân vật 3 ảnh, `SEAT_LOCK`, `STRICT SILENCE LOCK`, kiểm thoại Whisper & cổng QC 2 tầng)
   - *(Bạn có thể thả thêm thư mục mới chứa `SKILL.md` vào `studio\skills\` bất cứ lúc nào.)*
-- **Kho Âm thanh SFX & Nhạc nền BGM (`d:\muserouter\studio\assets\sfx\` & `bgm\`)**:
-  - Có sẵn 9 file SFX (`whoosh_fast`, `whoosh_cinematic`, `boom_impact`, `riser_tension`, `pop_text`, `camera_shutter`, `rain_ambient`, `thunder_roll`, `wind_breeze`) và 4 bản BGM loopable ~20s (`cinematic_epic`, `gentle_piano`, `upbeat_modern`, `mystery_suspense`) mô tả trong `audio_manifest.json`. Người dùng có thể thả thêm file `.mp3`/`.wav` vào hai thư mục này để dùng ngay.
-- **4 MCP Tools & API hậu kỳ FFmpeg & Kỹ năng**:
-  - `skills_list` (`GET /api/skills`): liệt kê toàn bộ kỹ năng làm phim (gồm 5 skill tích hợp sẵn: `phim-dien-anh`, `phim-hoat-hinh`, `tvc-san-pham`, `phim-ngan-tiktok`, `hyperframes-editor`).
-  - `skill_read` (`GET /api/skills/:id`): đọc toàn văn hướng dẫn đạo diễn của 1 skill.
+- **Kho Âm thanh SFX/BGM & Font Điện Ảnh (`d:\muserouter\studio\assets\`)**:
+  - `sfx/` (**13 file SFX**): 9 file starter + 4 file drama V51 (`Clock - Kim Dong Ho Tich Tac`, `Foley - Truot Giay Tai Lieu`, `Impact - Sub Boom Dien Anh`, `Riser - Day Cao Trao Dien Anh`).
+  - `bgm/` (**7 bản BGM**): 4 bản starter + 3 bản drama V51 (`dram_quiet_tension.mp3`, `dram_thrill.mp3`, `piano_warm_family.mp3`), tất cả mô tả đầy đủ trong `audio_manifest.json`.
+  - `fonts/`: `BeVietnamPro-Bold.ttf` & `BeVietnamPro-SemiBold.ttf` (font điện ảnh tiếng Việt tự động ưu tiên trong HyperFrames).
+- **MCP Tools & API Kỹ năng, Hậu kỳ & Kiểm duyệt QC**:
+  - `skills_list` (`GET /api/skills`): liệt kê toàn bộ kỹ năng làm phim.
+  - `skill_read` (`GET /api/skills/:id`): đọc hướng dẫn chính của 1 skill (và danh sách `subModules` nếu có).
+  - `skill_read_file` (`GET /api/skills/:id/file?path=...`): đọc từng mô-đun chi tiết bên trong skill (vd `01_Skills_Va_Dac_Vu/...` của V51) theo nhu cầu.
   - `sfx_list` (`GET /api/audio-library`): liệt kê toàn bộ file SFX & BGM kèm mô tả gợi ý dùng.
   - `movie_render` (`POST /api/movie/render`): ghép nhanh nhiều clip video kèm chuyển cảnh, phụ đề tiếng Việt & tiêu đề (`.ass`), trộn nhạc nền `bgm` + hiệu ứng `sfx` bằng FFmpeg.
+  - `video_qc_inspect` (`POST /api/qc/inspect`): chạy cổng kiểm duyệt QC độc lập (`video_qc_gate.py` + `ffprobe.exe` + `faster-whisper`) xuất 4 bảng ảnh QC (`QC_SPEAKER_LIPSYNC_STRIP.jpg`, `QC_TRANSITION_PAIRS.jpg`, …) và báo cáo `.qc_audit.json`.
 - **HyperFrames Engine cục bộ (`d:\muserouter\studio\hyperframes_runtime\`, `hyperframes@0.10.29`) — 7 MCP Tools & API (`hf_*`)**:
   - `hf_compose` (`POST /api/hyperframes/compose`): dựng dự án HyperFrames HTML/GSAP hoàn chỉnh từ `clips`, `texts` (chữ/tiêu đề động), `bgm`, `sfx`, chạy `check --json` và tự động render `.mp4` (`draft` / `looks` / `delivery`).
   - `hf_list_projects` (`GET /api/hyperframes/projects`): liệt kê các dự án HyperFrames đã tạo.

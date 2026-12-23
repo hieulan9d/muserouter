@@ -1,18 +1,23 @@
+import { readMuseV2Artifact } from "@infinite-canvas/model-runtime/muse-v2";
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
-import { executeModel as runModel, type SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
+import { executeModel as runModel, assertCallScript, type SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
 import type { ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { uploadPublicMedia } from "@infinite-canvas/model-runtime/object-storage";
 import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
-import { ModelExecutionError, type LocalModelRequest, type ModelAsset, type ModelSource } from "@infinite-canvas/shared/model-http";
+import { ModelExecutionError, type LocalModelRequest, type ModelAsset, type ModelSource,type ModelTaskRecovery } from "@infinite-canvas/shared/model-http";
 import type { WorkspaceConfig } from "@infinite-canvas/shared/workspace-config";
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { findChannelGroup } from "./channels.js";
+import {mediaIntentKey,lookupNativeMuseMedia,submitNativeMuseV2,submitNativeMuseImage,submitNativeMuseVideo,type NativeMediaIntent} from "./native-muse-image.js";
 
 export type RemoteVideo = { upstreamId: string; channelFingerprint: string; call: LocalModelRequest["call"] };
-type TaskOptions = { taskId?: string; remote?: RemoteVideo; onUpstream?: (entry: ModelCallUpstream) => void };
+type TaskOptions = { taskId?: string; remote?: RemoteVideo; nativeIntent?:NativeMediaIntent;
+    persistNativeIntent?:(intent:NativeMediaIntent)=>Promise<void>;
+    observeRecovery?:(state:ModelTaskRecovery)=>Promise<void>;onUpstream?: (entry: ModelCallUpstream) => void };
 
 const builtinScriptsById = new Map(builtinCallScripts.map((item) => [item.id, item]));
 
@@ -24,12 +29,16 @@ export function refreshBuiltinCall<T extends LocalModelRequest["call"]>(call: T)
     return call;
 }
 
-export async function executeModel(storage: FsStorage, request: LocalModelRequest, signal: AbortSignal, onText: (text: string) => void, { taskId, remote, onUpstream }: TaskOptions = {}): Promise<ModelAsset | ModelAsset[] | string | RemoteVideo | { pending: true }> {
+export async function executeModel(storage: FsStorage, request: LocalModelRequest, signal: AbortSignal, onText: (text: string) => void, { taskId, remote, nativeIntent, persistNativeIntent, observeRecovery, onUpstream }: TaskOptions = {}): Promise<ModelAsset | ModelAsset[] | string | RemoteVideo | { pending: true } | { submittedNativeMedia:true }> {
     const freshCall = refreshBuiltinCall(request.call);
     const freshRemote = remote ? { ...remote, call: refreshBuiltinCall(remote.call) } : undefined;
     if (freshRemote && (!taskId || !freshRemote.channelFingerprint)) throw new ModelExecutionError("MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED");
     const { channel, group } = await findChannelGroup(storage, freshCall.groupId);
     if (freshRemote && freshRemote.channelFingerprint !== await modelConnectionFingerprint(taskId!, channel, group)) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
+    if (nativeIntent && (!taskId || nativeIntent.routerKey!==mediaIntentKey(taskId,nativeIntent.kind) ||
+        nativeIntent.call.model !== freshCall.model || (nativeIntent.kind??"image")!==request.action || nativeIntent.channelFingerprint!==await modelConnectionFingerprint(taskId,channel,group))) {
+        throw new ModelExecutionError(request.action==="video"?"MODEL_VIDEO_CONNECTION_CHANGED":"MODEL_IMAGE_CONNECTION_CHANGED");
+    }
     const model = group.models.find((item) => item.name === freshCall.model);
     if (!model || !group.apiKey || !channel.baseUrl) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
     const capability = request.action === "video-query" ? "video" : request.action;
@@ -37,7 +46,7 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
     const config = { ...freshCall, baseUrl: channel.baseUrl, apiKey: group.apiKey, agentSettings: model.agentSettings };
     const workspace = await storage.read<WorkspaceConfig>("privateConfig", "workspace");
     const savedScripts = await storage.read<{ state: SavedCallScripts }>("scripts", "state");
-    const toBlob = async (source: string | Blob) => {
+    const toBlob = async (source: string | Blob, rejectRedirects = false) => {
         signal.throwIfAborted();
         if (source instanceof Blob) return source;
         if (source.startsWith("asset:")) {
@@ -48,7 +57,7 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
             try { return new Blob([await asset.handle.readFile({ signal })], { type: asset.mime }); }
             finally { await asset.handle.close(); }
         }
-        const response = await fetch(source, { signal });
+        const response = await fetch(source, { signal, redirect: rejectRedirects ? "error" : "follow" });
         if (!response.ok) throw new ModelExecutionError("MODEL_REFERENCE_MISSING");
         return response.blob();
     };
@@ -69,12 +78,12 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
             return uploadPublicMedia(source, workspace.value.objectStorage, toBlob, (url) => url, signal);
         },
     };
-    const saveMedia = async (sources: (string | Blob)[], collection: ModelAsset["collection"], prefix: string): Promise<ModelAsset[]> => {
+    const saveMedia = async (sources: (string | Blob)[], collection: ModelAsset["collection"], prefix: string, rejectRedirects = false): Promise<ModelAsset[]> => {
         signal.throwIfAborted();
         const files = sources.map(() => ({ collection, key: `${prefix}:${randomUUID()}` }));
         const results = await Promise.allSettled(sources.map(async (source, index) => {
             let blob: Blob;
-            try { blob = await toBlob(source); }
+            try { blob = await toBlob(source, rejectRedirects); }
             catch { signal.throwIfAborted(); throw new ModelExecutionError("MODEL_RESULT_MISSING"); }
             if (!blob.size || blob.type.includes("json") || blob.type.startsWith("text/")) throw new ModelExecutionError("MODEL_RESULT_MISSING");
             const bytes = Buffer.from(await blob.arrayBuffer());
@@ -90,6 +99,42 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
         });
     };
     const scripts = savedScripts?.value?.state ?? { scripts: [], removedBuiltinIds: [], pluginScripts: [] };
+    const v2 = isMuseV2(freshCall.model);
+    if (v2 && (!taskId || !persistNativeIntent || freshCall.model !== "muse-" + request.action + "-2.0" ||
+        freshCall.scriptId !== "muse-" + request.action)) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+    if ((request.action==="image" || request.action==="video") && taskId && persistNativeIntent &&
+        freshCall.scriptId==="muse-"+request.action && (v2 || freshCall.model.trim().toLowerCase()==="muse-"+request.action)) {
+        const conn={baseUrl:config.baseUrl,apiKey:config.apiKey};
+        if (nativeIntent) {
+            const result=await lookupNativeMuseMedia(conn,nativeIntent,signal);
+            if (result.intent && result.intent.upstreamId!==nativeIntent.upstreamId) await persistNativeIntent(result.intent);
+            if ("pending" in result) {
+                await observeRecovery?.(result.recovery);
+                return {pending:true};
+            }
+            const proof = result.recovery.media?.output;
+            if (v2 && !proof) throw new ModelExecutionError("MODEL_RESULT_MISSING");
+            const sources = proof ? [await readMuseV2Artifact(result.urls[0], proof, signal, fetch,
+                result.authenticateResult ? conn.apiKey : undefined)] : result.urls;
+            const assets=await saveMedia(sources,request.action==="image"?"images":"media",request.action,true);
+            await observeRecovery?.(result.recovery);
+            return request.action==="image"?assets:assets[0];
+        }
+        assertCallScript(scripts,freshCall,request.action);
+        const intent:NativeMediaIntent={kind:request.action,call:freshCall,
+            channelFingerprint:await modelConnectionFingerprint(taskId,channel,group),
+            routerKey:mediaIntentKey(taskId,request.action)};
+        const submission={connection:conn,intent,signal,prompt:request.prompt,options:request.options,
+            images:request.images?.map(sourceUrl)??[],persist:persistNativeIntent,trace:onUpstream};
+        if (v2) await submitNativeMuseV2({
+            ...submission, host, videos: request.videos?.map(sourceUrl), audios: request.audios?.map(sourceUrl),
+        });
+        else if (request.videos?.length || request.audios?.length) throw new ModelExecutionError("SCRIPT_VIDEO_REFERENCES_UNSUPPORTED");
+        else if (request.action==="image") await submitNativeMuseImage({...submission,toBlob});
+        else await submitNativeMuseVideo({...submission,toDataUrl});
+        return {submittedNativeMedia:true};
+    }
+    if(nativeIntent) throw new ModelExecutionError(request.action==="video"?"MODEL_VIDEO_CONNECTION_CHANGED":"MODEL_IMAGE_CONNECTION_CHANGED");
     // 文本只记录摘要，图片、音频与视频记录实际发给模型服务的请求。
     const run = { config, scripts, signal, onDelta: onText, onUpstream: request.action === "text" ? undefined : onUpstream };
     if (request.action === "video-query") {

@@ -10,14 +10,19 @@ class Muse2APIError(Exception):
     error_type: str = "server_error"
     code: str = "internal_error"
 
-    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+    def __init__(self, message: str = "", *, code: str | None = None,
+                 provider_code: str | None = None) -> None:
         super().__init__(message or self.__class__.__name__)
         self.message = message or self.__class__.__name__
         if code:
             self.code = code
+        self.provider_code = provider_code
 
     def to_body(self) -> dict[str, Any]:
-        return {"error": {"message": self.message, "type": self.error_type, "code": self.code}}
+        err: dict[str, Any] = {"message": self.message, "type": self.error_type, "code": self.code}
+        if self.provider_code:
+            err["providerCode"] = self.provider_code
+        return {"error": err}
 
 
 # --- client side ---
@@ -37,6 +42,12 @@ class LicenseError(Muse2APIError):
     status_code = 403
     error_type = "license_error"
     code = "license_required"
+
+
+class ModelForbidden(Muse2APIError):
+    status_code = 403
+    error_type = "permission_error"
+    code = "model_not_allowed"
 
 
 class NotFound(Muse2APIError):
@@ -99,6 +110,8 @@ class UpstreamQuotaError(UpstreamError):
 
     status_code = 429
     code = "upstream_quota_exhausted"
+    video_only = False
+    """Only video is used up; the account can still chat."""
 
 
 class UpstreamTimeout(UpstreamError):
@@ -111,3 +124,17 @@ class UpstreamRefused(UpstreamError):
 
     code = "upstream_refused"
     retryable = False
+
+
+class AccountUnavailable(Muse2APIError):
+    status_code = 503
+    code = "account_unavailable"
+
+    def __init__(self, *, category: str = "account") -> None:
+        super().__init__("No account has fresh positive Muse readiness; no request dispatched.")
+        self.category=category
+
+    def to_body(self) -> dict[str, Any]:
+        body = super().to_body()
+        body["error"].update(category=self.category, acceptance="not_created")
+        return body

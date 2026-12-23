@@ -1,8 +1,11 @@
+import type { ReferenceImage } from "@workbench/types/image";
+import type { MuseLocalReference } from "@workbench/types/media";
 import type { CreateMode } from "@workbench/services/create/logs";
 
 export type PendingCreateDraft = {
     type: CreateMode;
     files: File[];
+    muse?: { model: string; prompt: string; images: ReferenceImage[]; media: MuseLocalReference[] };
 };
 
 let pending: PendingCreateDraft | undefined;

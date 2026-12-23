@@ -45,10 +45,34 @@ class Settings(BaseSettings):
         default=14, description="Days generated media files are kept in data/media. "
         "0 disables automatic cleanup.",
     )
+    sample_video_reuse_enabled: bool = Field(
+        default=False,
+        description="Enable reference_video_ids reuse on /v1/media/preflight and /v1/videos (default OFF).",
+    )
+    sample_video_ttl_seconds: int = Field(
+        default=7 * 86400,
+        description="Default TTL in seconds for admin-managed sample videos.",
+    )
 
     # --- upstream driver ---
     driver: DriverName = "mock"
     site_url: str = "https://muse.ai"
+
+    # --- Gemini web (chat models gemini-web*, admin key only), next to the driver above ---
+    gemini_enabled: bool = False
+    gemini_browser_path: str = Field(
+        default="", description="Browser for Gemini profiles. Empty: Brave, else Chrome/Chromium.",
+    )
+    gemini_profiles_dir: Path = Field(
+        default=Path(), description="Signed-in browser profiles. Empty: data/gemini-profiles.",
+    )
+    gemini_cdp_port: int = Field(
+        default=19310, description="First DevTools port; each further Gemini account takes the next.",
+    )
+    gemini_max_tabs: int = Field(
+        default=1, description="Parallel chats per Gemini account; further requests queue. "
+        "Above 1, some messages were left without a reply in testing.",
+    )
 
     # browser driver
     chromium_path: str = ""
@@ -62,11 +86,12 @@ class Settings(BaseSettings):
     browser_profile_dir: Path | None = None
     page_ready_timeout: float = 45.0
     warm_threads: int = Field(
-        default=2,
+        default=0,
         description="Pre-started muse.ai threads kept per account. A new thread takes muse.ai "
         "20-40s to answer its first message, a started one about 5s, so a chat that opens a new "
         "thread goes into a warm one instead. Each costs one extra short message of quota. "
-        "Needs MUSE2API_ACCOUNT_MAX_CONCURRENCY of at least 2; 0 disables.",
+        "Opt in explicitly; requires MUSE2API_ACCOUNT_MAX_CONCURRENCY of at least 2. "
+        "Leave at 0 for no-submit readiness checks.",
     )
     warm_prompt: str = Field(default="Hi", description="Message that starts a warm thread.")
     tab_idle_timeout: float = Field(

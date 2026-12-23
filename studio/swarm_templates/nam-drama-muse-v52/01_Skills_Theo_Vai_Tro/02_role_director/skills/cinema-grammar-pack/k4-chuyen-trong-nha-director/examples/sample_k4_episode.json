@@ -1,0 +1,555 @@
+{
+  "title": "Cuốn sổ đỏ trong tủ bếp",
+  "episode_id": "K4_EP_SAMPLE",
+  "aspect_ratios": [
+    "9:16",
+    "16:9"
+  ],
+  "sku_ref": "SP_HTPM_SAMPLE_CUTOUT.png",
+  "cast": {
+    "CH-1": {
+      "role": "Mẹ chồng"
+    },
+    "CH-2": {
+      "role": "Nàng dâu"
+    },
+    "CH-3": {
+      "role": "Em chồng"
+    },
+    "BO-1": {
+      "role": "Phòng khách"
+    },
+    "BO-2": {
+      "role": "Bếp"
+    },
+    "PR-1": {
+      "role": "Sổ tiết kiệm bìa đỏ"
+    }
+  },
+  "initial_locations": {
+    "CH-1": "phòng khách",
+    "CH-2": "phòng khách",
+    "CH-3": "phòng khách"
+  },
+  "scenes": [
+    {
+      "id": "K4_S01",
+      "act": 1,
+      "setting": "BO-1",
+      "camera_side": "A",
+      "shot_size": "WS",
+      "duration_s": 4,
+      "characters": [
+        "CH-1",
+        "CH-2",
+        "CH-3"
+      ],
+      "start_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "ngồi ghế sofa"
+        },
+        "CH-3": {
+          "side": "center",
+          "place": "ngồi cạnh mẹ"
+        },
+        "CH-2": {
+          "side": "right",
+          "place": "đứng cạnh cửa bếp"
+        }
+      },
+      "end_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "ngồi ghế sofa"
+        },
+        "CH-3": {
+          "side": "center",
+          "place": "ngồi cạnh mẹ"
+        },
+        "CH-2": {
+          "side": "right",
+          "place": "đứng cạnh cửa bếp"
+        }
+      },
+      "table_props": [],
+      "events": [],
+      "dialogue": [
+        {
+          "speaker": "CH-1",
+          "text": "Cưới về ba năm mà chưa mua nổi cho mẹ cái gì!"
+        }
+      ]
+    },
+    {
+      "id": "K4_S02",
+      "act": 1,
+      "setting": "BO-1",
+      "camera_side": "A",
+      "shot_size": "CU",
+      "duration_s": 3,
+      "characters": [
+        "CH-2"
+      ],
+      "start_positions": {
+        "CH-2": {
+          "side": "right",
+          "place": "đứng cạnh cửa bếp"
+        }
+      },
+      "end_positions": {
+        "CH-2": {
+          "side": "right",
+          "place": "đứng cạnh cửa bếp"
+        }
+      },
+      "events": [],
+      "dialogue": [],
+      "action": "CH-2 cúi mặt, siết chặt vạt áo."
+    },
+    {
+      "id": "K4_S03",
+      "act": 2,
+      "setting": "BO-1",
+      "camera_side": "A",
+      "shot_size": "MS",
+      "duration_s": 3,
+      "characters": [
+        "CH-3"
+      ],
+      "start_positions": {
+        "CH-3": {
+          "side": "center",
+          "place": "ngồi cạnh mẹ"
+        }
+      },
+      "end_positions": {
+        "CH-3": {
+          "side": "left",
+          "place": "đứng dậy đi về phía bếp"
+        }
+      },
+      "events": [
+        {
+          "type": "move",
+          "actor": "CH-3",
+          "to": "tủ bếp",
+          "mode": "walk"
+        }
+      ],
+      "dialogue": [
+        {
+          "speaker": "CH-3",
+          "text": "Con đi lấy nước cho mẹ."
+        }
+      ]
+    },
+    {
+      "id": "K4_S04",
+      "act": 2,
+      "setting": "BO-2",
+      "camera_side": "A",
+      "shot_size": "MLS",
+      "duration_s": 4,
+      "characters": [
+        "CH-3"
+      ],
+      "start_positions": {
+        "CH-3": {
+          "side": "center",
+          "place": "đứng trước tủ bếp"
+        }
+      },
+      "end_positions": {
+        "CH-3": {
+          "side": "center",
+          "place": "đứng trước tủ bếp"
+        }
+      },
+      "props": [
+        "PR-1"
+      ],
+      "events": [
+        {
+          "type": "hide",
+          "actor": "CH-3",
+          "item": "PR-1",
+          "location": "tủ bếp"
+        }
+      ],
+      "dialogue": []
+    },
+    {
+      "id": "K4_S05",
+      "act": 2,
+      "setting": "BO-2",
+      "camera_side": "A",
+      "shot_size": "MS",
+      "duration_s": 3,
+      "characters": [
+        "CH-3",
+        "CH-2"
+      ],
+      "start_positions": {
+        "CH-3": {
+          "side": "center",
+          "place": "đứng trước tủ bếp"
+        },
+        "CH-2": {
+          "side": "right",
+          "place": "bước vào cửa bếp"
+        }
+      },
+      "end_positions": {
+        "CH-3": {
+          "side": "left",
+          "place": "lách ra cửa phòng khách"
+        },
+        "CH-2": {
+          "side": "right",
+          "place": "đứng cạnh bồn rửa"
+        }
+      },
+      "table_props": [],
+      "events": [
+        {
+          "type": "move",
+          "actor": "CH-2",
+          "to": "tủ bếp",
+          "mode": "walk"
+        },
+        {
+          "type": "discover",
+          "actor": "CH-2",
+          "item": "PR-1",
+          "method": "thoáng thấy CH-3 đóng sập cánh tủ, mép bìa đỏ lòi ra"
+        },
+        {
+          "type": "move",
+          "actor": "CH-3",
+          "to": "phòng khách",
+          "mode": "walk"
+        }
+      ],
+      "dialogue": []
+    },
+    {
+      "id": "K4_S06",
+      "act": 3,
+      "setting": "BO-1",
+      "camera_side": "A",
+      "shot_size": "WS",
+      "duration_s": 4,
+      "characters": [
+        "CH-1",
+        "CH-3"
+      ],
+      "start_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "lục ngăn kéo kệ tivi"
+        },
+        "CH-3": {
+          "side": "center",
+          "place": "đứng sau lưng mẹ"
+        }
+      },
+      "end_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "lục ngăn kéo kệ tivi"
+        },
+        "CH-3": {
+          "side": "center",
+          "place": "đứng sau lưng mẹ"
+        }
+      },
+      "table_props": [],
+      "events": [],
+      "dialogue": [
+        {
+          "speaker": "CH-3",
+          "text": "Sáng nay con thấy chị dâu lảng vảng chỗ này đấy mẹ."
+        }
+      ]
+    },
+    {
+      "id": "K4_S07",
+      "act": 3,
+      "setting": "BO-1",
+      "camera_side": "A",
+      "shot_size": "MCU",
+      "duration_s": 3,
+      "characters": [
+        "CH-1",
+        "CH-2"
+      ],
+      "start_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "đứng cạnh kệ tivi"
+        },
+        "CH-2": {
+          "side": "right",
+          "place": "bước từ cửa bếp ra"
+        }
+      },
+      "end_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "đứng cạnh kệ tivi"
+        },
+        "CH-2": {
+          "side": "right",
+          "place": "đứng đối diện mẹ"
+        }
+      },
+      "table_props": [],
+      "events": [
+        {
+          "type": "move",
+          "actor": "CH-2",
+          "to": "phòng khách",
+          "mode": "walk"
+        }
+      ],
+      "dialogue": [
+        {
+          "speaker": "CH-1",
+          "text": "Cô trả sổ tiết kiệm cho tôi ngay!"
+        }
+      ]
+    },
+    {
+      "id": "K4_S08",
+      "act": 3,
+      "setting": "BO-1",
+      "camera_side": "A",
+      "shot_size": "CU",
+      "duration_s": 2,
+      "characters": [
+        "CH-2"
+      ],
+      "start_positions": {
+        "CH-2": {
+          "side": "right",
+          "place": "đứng đối diện mẹ"
+        }
+      },
+      "end_positions": {
+        "CH-2": {
+          "side": "right",
+          "place": "ghé sát tai mẹ"
+        }
+      },
+      "events": [
+        {
+          "type": "tip_off",
+          "actor": "CH-2",
+          "to": "CH-1",
+          "item": "PR-1"
+        }
+      ],
+      "dialogue": [
+        {
+          "speaker": "CH-2",
+          "text": "Mẹ đi theo con, mẹ sẽ thấy ai lấy."
+        }
+      ]
+    },
+    {
+      "id": "K4_S09",
+      "act": 4,
+      "setting": "BO-2",
+      "camera_side": "A",
+      "shot_size": "MS",
+      "duration_s": 3,
+      "characters": [
+        "CH-3"
+      ],
+      "start_positions": {
+        "CH-3": {
+          "side": "center",
+          "place": "lẻn vào bếp"
+        }
+      },
+      "end_positions": {
+        "CH-3": {
+          "side": "center",
+          "place": "mở tủ bếp rút cuốn sổ"
+        }
+      },
+      "events": [
+        {
+          "type": "move",
+          "actor": "CH-3",
+          "to": "tủ bếp",
+          "mode": "walk"
+        }
+      ],
+      "dialogue": []
+    },
+    {
+      "id": "K4_S10",
+      "act": 4,
+      "setting": "BO-2",
+      "camera_side": "A",
+      "shot_size": "WS",
+      "duration_s": 4,
+      "characters": [
+        "CH-1",
+        "CH-2",
+        "CH-3"
+      ],
+      "start_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "bước nhanh qua cửa bếp"
+        },
+        "CH-3": {
+          "side": "center",
+          "place": "cầm sổ trước tủ bếp"
+        },
+        "CH-2": {
+          "side": "right",
+          "place": "theo sau mẹ"
+        }
+      },
+      "end_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "đứng sát tủ bếp"
+        },
+        "CH-3": {
+          "side": "center",
+          "place": "cầm sổ trước tủ bếp"
+        },
+        "CH-2": {
+          "side": "right",
+          "place": "đứng sau mẹ"
+        }
+      },
+      "table_props": [],
+      "props": [
+        "PR-1"
+      ],
+      "events": [
+        {
+          "type": "move",
+          "actor": "CH-1",
+          "to": "tủ bếp",
+          "mode": "walk"
+        },
+        {
+          "type": "move",
+          "actor": "CH-2",
+          "to": "tủ bếp",
+          "mode": "walk"
+        },
+        {
+          "type": "catch",
+          "actor": "CH-1",
+          "target": "CH-3",
+          "item": "PR-1"
+        }
+      ],
+      "dialogue": [
+        {
+          "speaker": "CH-1",
+          "text": "Thì ra là con!"
+        }
+      ]
+    },
+    {
+      "id": "K4_S11",
+      "act": 4,
+      "setting": "BO-2",
+      "camera_side": "A",
+      "shot_size": "CU",
+      "duration_s": 2,
+      "characters": [
+        "CH-1"
+      ],
+      "start_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "đứng sát tủ bếp"
+        }
+      },
+      "end_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "đứng sát tủ bếp"
+        }
+      },
+      "props": [
+        "PR-1"
+      ],
+      "events": [
+        {
+          "type": "recover",
+          "actor": "CH-1",
+          "item": "PR-1"
+        }
+      ],
+      "dialogue": []
+    },
+    {
+      "id": "K4_S12",
+      "act": 5,
+      "setting": "BO-1",
+      "camera_side": "A",
+      "shot_size": "MS",
+      "duration_s": 5,
+      "characters": [
+        "CH-1",
+        "CH-2"
+      ],
+      "start_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "ngồi ghế sofa"
+        },
+        "CH-2": {
+          "side": "right",
+          "place": "ngồi cạnh mẹ"
+        }
+      },
+      "end_positions": {
+        "CH-1": {
+          "side": "left",
+          "place": "ngồi ghế sofa"
+        },
+        "CH-2": {
+          "side": "right",
+          "place": "ngồi cạnh mẹ"
+        }
+      },
+      "table_props": [],
+      "events": [
+        {
+          "type": "move",
+          "actor": "CH-1",
+          "to": "phòng khách",
+          "mode": "walk"
+        },
+        {
+          "type": "move",
+          "actor": "CH-2",
+          "to": "phòng khách",
+          "mode": "walk"
+        }
+      ],
+      "product": {
+        "sku_ref": "SP_HTPM_SAMPLE_CUTOUT.png",
+        "placement": "CH-2 hai tay trao hộp cho CH-1, CH-1 xoay mặt nhãn về phía máy rồi mỉm cười"
+      },
+      "dialogue": [
+        {
+          "speaker": "CH-1",
+          "text": "Mẹ xin lỗi con. Mẹ già rồi nên nóng tính."
+        }
+      ]
+    }
+  ]
+}

@@ -3,6 +3,7 @@ import type { ModelChannel, ModelGroup, ModelListFormat } from "@infinite-canvas
 export interface ChannelAdapter {
     load(): Promise<ModelChannel[] | null>;
     save(channels: ModelChannel[]): Promise<ModelChannel[]>;
+    verifiedMuseModels?(channel: ModelChannel, group: ModelGroup, signal: AbortSignal): Promise<string[]>;
     listModels(channel: ModelChannel, group: ModelGroup, format: ModelListFormat, signal?: AbortSignal): Promise<string[]>;
 }
 

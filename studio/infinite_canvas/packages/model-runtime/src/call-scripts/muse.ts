@@ -5,9 +5,10 @@ export const museScripts: CallScript[] = [
     {
         id: "muse-image",
         name: "Muse AI Image (18610)",
-        description: "POST /v1/images/generations & /v1/images/edits\nChỉ hỗ trợ muse-image với 3 độ phân giải: 9:16 (1152x2016), 16:9 (1536x864), 1:1 (1024x1024).",
+        description: "POST /v1/images/generations & /v1/images/edits\nmuse-image-2.0 cần Router xác minh; muse-image cũ: 9:16 (1152x2016), 16:9 (1536x864), 1:1 (1024x1024).",
         capability: "image",
         source: createCallScriptSource("image", String.raw`const { model, prompt, images, apiKey, options, utils } = params;
+if (model === "muse-image-2.0") return utils.runMuseV2();
 if (String(model || "").trim().toLowerCase() !== "muse-image") {
     throw new Error("Muse Studio chỉ cho phép tạo ảnh bằng model muse-image.");
 }
@@ -39,7 +40,8 @@ if (images.length) {
         form.set(key, String(value));
     }
     const field = images.length > 1 ? "image[]" : "image";
-    for (const image of images.slice(0, 4)) {
+    if (images.length > 4) throw new Error("Muse Image chỉ cho phép tối đa 4 ảnh tham chiếu.");
+    for (const image of images) {
         form.append(field, await utils.toBlob(image), "ref.png");
     }
     data = await utils.request({
@@ -66,10 +68,11 @@ return data.data || data.images || data.results;`),
     },
     {
         id: "muse-video",
-        name: "Muse AI Video ≤10s (18610)",
-        description: "POST /v1/videos (JSON với trường image base64, thời lượng 1..10s, tỉ lệ 16:9 / 9:16 / 1:1).",
+        name: "Muse AI Video (18610)",
+        description: "POST /v1/videos • muse-video: 1–10s. muse-video-2.0: 4–30s, chỉ khi Router xác minh.",
         capability: "video",
         source: createCallScriptSource("video", String.raw`const { model, prompt, images, taskId, options, utils } = params;
+if (model === "muse-video-2.0") return utils.runMuseV2();
 if (String(model || "").trim().toLowerCase() !== "muse-video") {
     throw new Error("Muse Studio chỉ cho phép tạo video bằng model muse-video.");
 }
@@ -110,6 +113,7 @@ if (taskId) {
     }
     return { status: "pending" };
 }
+if (images.length > 1 || params.videos?.length || params.audios?.length) throw new Error("SCRIPT_VIDEO_REFERENCES_UNSUPPORTED");
 const seconds = Math.floor(Number(options.seconds) || 5);
 if (seconds < 1 || seconds > 10) {
     throw new Error("Muse AI chỉ hỗ trợ video tối đa 10 giây (1..10s).");

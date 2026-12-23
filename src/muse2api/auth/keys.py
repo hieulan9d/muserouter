@@ -45,6 +45,8 @@ class ApiKey(BaseModel):
     last_used_at: float = 0.0
     revoked: bool = False
     note: str = ""
+    gemini: bool = False
+    """May use the Gemini models, which run on the owner's own Google accounts."""
 
     def public(self) -> dict[str, Any]:
         """Serialisable view without the hash."""
@@ -90,9 +92,9 @@ class KeyStore:
             key.last_used_at = now
             self._dirty = True
 
-    async def create(self, name: str, note: str = "") -> tuple[ApiKey, str]:
+    async def create(self, name: str, note: str = "", *, gemini: bool = False) -> tuple[ApiKey, str]:
         plaintext = generate_key()
-        key = ApiKey(name=name, note=note, prefix=plaintext[:_DISPLAY_LEN],
+        key = ApiKey(name=name, note=note, gemini=gemini, prefix=plaintext[:_DISPLAY_LEN],
                      hash=hash_key(plaintext))
         self._keys[key.id] = key
         await self.save()

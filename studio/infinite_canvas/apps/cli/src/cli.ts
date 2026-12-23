@@ -44,7 +44,7 @@ export async function runCli(web: LocalWeb, entryUrl: string) {
             }
             try {
                 await writeFile(urlFile, service.url);
-                saveConfig({ url: service.url });
+                if (process.env.MUSE_STUDIO_PREVIEW !== "1") saveConfig({ url: service.url });
             } catch (error) {
                 await service.close();
                 throw error;

@@ -17,7 +17,7 @@ from muse2api.errors import UpstreamError
 class _LazyVideoSession:
     closed = False
 
-    def __init__(self, *, video_bytes: bytes = b"fake-mp4-data", fail_download: bool = False) -> None:
+    def __init__(self, *, video_bytes: bytes = b"\x00\x00\x00\x18ftypmp42fake-mp4-data", fail_download: bool = False) -> None:
         self.calls: list[str] = []
         self.dialog_open = False
         self.dialog_closed = False
@@ -88,10 +88,19 @@ async def test_step_media_opens_lazy_video_and_download_closes_dialog(tmp_path: 
     assert payload.get("_from_dialog") is True
 
     result = await drv._download(tab, payload, "video")
-    assert result.data == b"fake-mp4-data"
+    assert result.data == session.video_bytes
     assert result.mime == "video/mp4"
     assert result.width == 720 and result.height == 1280
     assert session.dialog_closed is True
+
+
+async def test_reject_webp_preview_even_when_labelled_video(tmp_path: Path) -> None:
+    drv = BrowserDriver(Settings(_env_file=None, data_dir=tmp_path))  # type: ignore[call-arg]
+    session = _LazyVideoSession(video_bytes=b"RIFF0000WEBPVP8 ")
+    session.dialog_open = True
+    tab = _Tab("a0", "ctx", "t0", session)  # type: ignore[arg-type]
+    with pytest.raises(UpstreamError, match="preview"):
+        await drv._download(tab, {"src": "blob:https://muse.ai/video-123"}, "video")
 
 
 async def test_download_still_closes_dialog_on_fetch_error(tmp_path: Path) -> None:
@@ -106,7 +115,7 @@ async def test_download_still_closes_dialog_on_fetch_error(tmp_path: Path) -> No
     assert session.dialog_closed is True
 
 
-async def test_dismiss_modals_and_pending_attachment_timeout_guard(tmp_path: Path, monkeypatch) -> None:
+async def test_manual_profile_and_pending_attachment_timeout_guard(tmp_path: Path, monkeypatch) -> None:
     from muse2api.drivers.browser import driver as drv_mod
 
     drv = BrowserDriver(Settings(_env_file=None, data_dir=tmp_path))  # type: ignore[call-arg]
@@ -116,14 +125,18 @@ async def test_dismiss_modals_and_pending_attachment_timeout_guard(tmp_path: Pat
 
         async def evaluate(self, expression: str, *, await_promise: bool = False, timeout: float = 30.0) -> Any:
             _ = await_promise, timeout
-            if expression == dom.DISMISS_FULL_NAME_MODAL:
-                return True
+            if expression == dom.CHAT_STATE:
+                return {"profileRequired": True}
             if expression == dom.DIAGNOSE_ATTACHMENTS:
                 return '<div data-testid="hatch-chat-attachment-presentation-video"></div>'
             return None
 
     tab = _Tab("a0", "ctx", "t0", _ModalSession())  # type: ignore[arg-type]
-    assert await drv._dismiss_modals(tab) is True
+    with pytest.raises(UpstreamError) as caught:
+        await drv._wait_media(tab, {}, "video", 2, on_progress=None, cancel=None)
+    assert caught.value.code == "media_submission_unknown" and not caught.value.retryable
+    assert tab.stale
+    assert ".click(" not in dom.PROFILE_REQUIRED and "dispatchEvent" not in dom.PROFILE_REQUIRED
 
     now = [1000.0]
     monkeypatch.setattr(drv_mod.time, "monotonic", lambda: now[0])

@@ -66,7 +66,7 @@ def test_profile_owners_reports_every_match_and_skips_our_own_pid():
 def test_profile_owners_matches_a_relative_profile_against_an_absolute_one(
         tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    processes = [ProcessInfo(7, f"chrome --user-data-dir={tmp_path / 'browser-profile'}")]
+    processes = [_chrome(7, f'"{tmp_path / "browser-profile"}"')]
     assert [p.pid for p in profile_owners(Path("browser-profile"), processes)] == [7]
 
 

@@ -1,4 +1,6 @@
 import axios, { type AxiosRequestConfig, type AxiosResponse } from "axios";
+import { createMuseBrowserHttp } from "./muse-v2-api.js";
+import { runBrowserMuseV2 } from "./muse-v2.js";
 import { createParser } from "eventsource-parser";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
 import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
@@ -40,6 +42,9 @@ export type ScriptArgs = {
 };
 
 export type ScriptHost = {
+    museLookupOnly?: boolean;
+    museSlot?: string;
+    museJournal?: import("@infinite-canvas/shared/muse-v2").MuseWebJournal;
     mapUrl: (url: string) => string;
     toBlob: (source: string | Blob) => Promise<Blob>;
     toDataUrl: (source: string | Blob) => Promise<string>;
@@ -247,6 +252,7 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
         taskId: args.taskId,
         signal,
         utils: {
+            runMuseV2: () => runBrowserMuseV2(args, host, createMuseBrowserHttp(config.baseUrl, config.apiKey, host.mapUrl, signal), createPoll(signal)),
             http: createPluginHttp(config, host, { signal, onUpstream: args.onUpstream }),
             request: createPluginRequest(config, host, { signal, onUpstream: args.onUpstream }),
             stream: (options: ScriptStreamOptions, onEvent: (event: Record<string, unknown>) => void) => streamModelEvents(config, host, options, onEvent, { signal, onUpstream: args.onUpstream }),

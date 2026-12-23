@@ -34,6 +34,11 @@ class Account(BaseModel):
     proxy_id: str = ""
     """Entry of the proxy list this account goes out through; empty for none."""
 
+    priority: int = Field(
+        default=3, ge=1, le=5,
+        description="Scheduling priority tier (1 = highest, 5 = lowest). Lower tiers are only used when all higher tiers are busy or unavailable.",
+    )
+
     created_at: float = Field(default_factory=_now)
     last_used_at: float = 0.0
     cooldown_until: float = 0.0

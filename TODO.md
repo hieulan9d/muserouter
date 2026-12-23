@@ -76,7 +76,7 @@ All v0.1 code is written but has never been run. This group must be done first; 
 - Check whether Chromium's sandbox flags need adjusting when the container runs as a non-root user.
 
 ### A6 Enable GitHub Actions CI · P1
-- The repository already contains `.github/workflows/ci.yml` (lint and tests on Python 3.10 / 3.12).
+- The repository already contains `.github/workflows/ci.yml` (lint and tests on Python 3.11 / 3.12).
 - Pushing this file with a token requires the `workflow` scope; pushing over SSH does not.
 - **Done when**: PRs run CI automatically and show the result.
 

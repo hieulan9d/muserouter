@@ -1,3 +1,5 @@
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
+import { MuseV2Settings } from "./muse-v2-settings";
 import { type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, useRef, useState } from "react";
 import { Slider } from "radix-ui";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
@@ -19,7 +21,7 @@ const resolutionOptions = [
 ];
 
 export const videoResolutionOptions = resolutionOptions.map((item) => ({ value: item.value, label: item.label }));
-export const videoSizeOptions = videoRatioOptions.map((item) => ({ value: item.value, label: item.value === "auto" ? "Tự động" : item.value }));
+export const videoSizeOptions = videoRatioOptions.map((item) => ({ value: item.value, label: item.value }));
 export const videoSecondsRange = { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MAX };
 
 type VideoSettingsPanelProps = {
@@ -31,6 +33,8 @@ type VideoSettingsPanelProps = {
 };
 
 export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
+    if (isMuseV2(config.videoModel || config.model)) return <MuseV2Settings config={config} video className={className}
+        onChange={(key, value) => { if (key === "videoSize" || key === "videoMode" || key === "videoSeconds") onConfigChange(key, value); }} />;
     const seconds = Number(clampVideoSeconds(config.videoSeconds || "5"));
     const videoMode = normalizeVideoModeValue(config.videoMode);
     const resolution = parseVideoResolution(config.vquality);

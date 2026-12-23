@@ -15,7 +15,8 @@ export type ImageLog = {
     id: string;
     generationId: string;
     sessionId?: string;
-    slots: { id: string; error?: string }[];
+    browserMuse?: boolean;
+    slots: { id: string; error?: string; held?: string }[];
     createdAt: number;
     title: string;
     prompt: string;
@@ -35,6 +36,7 @@ export type ImageLog = {
 };
 
 export type VideoLog = {
+    museMedia?: import("@workbench/types/media").MuseLocalReference[];
     kind: "video";
     id: string;
     generationId: string;

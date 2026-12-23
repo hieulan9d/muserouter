@@ -12,11 +12,14 @@ import { storage } from "@workbench/services/storage/runtime";
 import { hasUnverifiedVideoTask, submittingRecords, updateGenerationRecord } from "@workbench/services/generation-records";
 import { registerMediaAsset } from "@workbench/stores/use-asset-store";
 import { boolConfig, channelWrites, getModelConfigIssue, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
-import { clampVideoSeconds } from "@workbench/lib/media-size";
+import { videoBindings } from "./muse-video-bindings";
+import type { MuseLocalReference } from "@workbench/types/media";
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
 import { normalizeVideoResolutionValue, normalizeVideoSizeValue } from "@workbench/components/video-settings-panel";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import type { ReferenceImage } from "@workbench/types/image";
 import { buildAudioLog, buildImageLog, buildVideoLog, serializeLog, type AudioLog, type CreateLog, type ImageLog, type VideoLog } from "@workbench/services/create/logs";
+import { applyImageOutcome, imageFailure, type ImageOutcome } from "./image-task-state";
 import { prepareImageResult } from "./image-result";
 import { prepareVideoResult, saveVideoChange, type VideoChange, type VideoDelivery } from "./video-result";
 import { prepareAudioResult, saveAudioChange } from "./audio-result";
@@ -27,35 +30,20 @@ type RecordsApi = {
     remove: (ids: string[]) => void;
 };
 
-export type LogOptions = { prompt: string; sessionId: string; references: ReferenceImage[]; onStarted?: () => void; onLog?: (log: CreateLog) => void; overrides?: Partial<AiConfig> };
-type ImageOutcome = { image: ImageLog["images"][number] } | { error: string };
-const savingVideoResults = new Set<string>();
+export type LogOptions = { museMedia?: MuseLocalReference[]; prompt: string; sessionId: string; references: ReferenceImage[]; onStarted?: () => void; onLog?: (log: CreateLog) => void; overrides?: Partial<AiConfig> };
 
-function applyImageOutcome(log: ImageLog, slotId: string, outcome: ImageOutcome, durationMs: number): ImageLog {
-    const slots = log.slots.map((slot) => slot.id === slotId ? ("error" in outcome ? { ...slot, error: outcome.error } : { id: slot.id }) : slot);
-    const images = slots.flatMap((slot) => "image" in outcome && outcome.image.id === slot.id ? [outcome.image] : log.images.filter((image) => image.id === slot.id));
-    const successCount = images.length, failCount = slots.filter((slot) => slot.error).length;
-    return {
-        ...log, slots, images, successCount, failCount, durationMs: Math.max(log.durationMs, durationMs),
-        status: successCount + failCount < slots.length ? "pending" : successCount ? "success" : "failed",
-    };
-}
+const savingVideoResults = new Set<string>();
 
 function buildVideoConfig(config: AiConfig, model: string): AiConfig {
     return {
         ...config, model, videoModel: model,
-        size: normalizeVideoSizeValue(config.size),
-        videoSeconds: normalizeVideoSeconds(config.videoSeconds),
+        size: isMuseV2(model) ? config.size : normalizeVideoSizeValue(config.size),
+        videoSeconds: config.videoSeconds,
         vquality: normalizeResolution(config.vquality),
         videoGenerateAudio: String(boolConfig(config.videoGenerateAudio, true)),
         videoWatermark: String(boolConfig(config.videoWatermark, false)),
         videoMode: config.videoMode === "reference" ? "reference" : "frames",
     };
-}
-
-function normalizeVideoSeconds(value: string) {
-    if (String(value) === "-1") return "-1";
-    return clampVideoSeconds(value);
 }
 
 function normalizeResolution(value: string) {
@@ -95,14 +83,30 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         else records.remove([log.id]);
     };
 
+    async function reconcileImage(log: ImageLog, id: string, signal: AbortSignal) {
+        if (log.browserMuse) {
+            if (models.tasks || !isMuseV2(log.model)) throw new ModelExecutionError("MODEL_IMAGE_TASK_PAUSED");
+            // Reconstruct the exact digest. Missing files, changed settings or a missing journal cannot authorize a POST.
+            const saved = { ...config, ...log.config, model: log.model, count: "1", background: "" };
+            const check = { signal, museSlot: id, museLookupOnly: true };
+            const images = log.references.length ? await requestEdit(saved, log.prompt, log.references, check)
+                : await requestGeneration(saved, log.prompt, check);
+            return images[0].dataUrl;
+        }
+        if (!log.tasks?.some(slot => slot.taskId === id) || !models.tasks) throw new ModelExecutionError("MODEL_IMAGE_TASK_PAUSED");
+        const task = await models.tasks.wait(id, { signal, resume: true, target: { page: "image", recordId: log.id } });
+        return modelAssetUrl((task.result as ModelAsset[])[0]);
+    }
+
     async function runImageLog(log: ImageLog, submit: ((slotId: string, signal: AbortSignal | undefined) => Promise<string>) | undefined, onStarted?: () => void) {
+        if (submittingRecords.has(log.id)) return;
         const signal = pageSignal.current.signal;
         startSession(log.sessionId || "");
         records.upsert(log);
         submittingRecords.add(log.id);
         try {
             try {
-                await storage.imageRecords.setItem(log.id, serializeLog(log));
+                if (submit) await storage.imageRecords.setItem(log.id, serializeLog(log));
                 notifyCreateSessionsChanged();
                 onStarted?.();
             } catch {
@@ -117,21 +121,19 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                 if (slot.error || log.images.some((image) => image.id === slot.id)) return;
                 const started = performance.now();
                 let outcome: ImageOutcome;
+                let received = false;
                 try {
                     const observation = log.tasks ? signal : undefined;
                     observation?.throwIfAborted();
                     const url = submit
                         ? await submit(slot.id, observation)
-                        : modelAssetUrl(((await models.tasks!.wait(slot.id, { signal, target: { page: "image", recordId: log.id } })).result as ModelAsset[])[0]);
+                        : await reconcileImage(log, slot.id, signal);
+                    received = true;
                     outcome = { image: await prepareImageResult(slot.id, url, started, observation) };
                 } catch (error) {
                     if (log.tasks && signal.aborted) return;
-                    const text = error instanceof ModelExecutionError ? error.message : "Tạo ảnh chưa hoàn tất, vui lòng kiểm tra cài đặt tạo rồi thử lại.";
-                    if (log.tasks && error instanceof ModelExecutionError && error.code === "MODEL_UNAVAILABLE") {
-                        records.update(log.id, (current) => current.kind === "image" ? applyImageOutcome(current, slot.id, { error: text }, current.durationMs) : current);
-                        return;
-                    }
-                    outcome = { error: text };
+                    outcome = !submit && log.browserMuse ? { held: "Chưa khớp dữ liệu và kết nối trình duyệt gốc. Không gửi lại." }
+                        : imageFailure(error, !!log.tasks, received);
                 }
                 const durationMs = Date.now() - log.createdAt;
                 try {
@@ -147,7 +149,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                     }).catch((error) => console.error("[assets] register generated image", error));
                 } catch (error) {
                     console.error("[create] save image result", error);
-                    records.update(log.id, (current) => current.kind === "image" ? applyImageOutcome(current, slot.id, { error: "Chưa lưu được kết quả tạo, vui lòng tạo lại." }, durationMs) : current);
+                    records.update(log.id, (current) => current.kind === "image" ? applyImageOutcome(current, slot.id, { held: "Chưa lưu được kết quả. Giữ mã gốc, không tạo lại." }, durationMs) : current);
                 }
             }));
             if (signal.aborted) return;
@@ -169,12 +171,18 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             openConfigDialog(true, "builtin:channels", model);
             return;
         }
+        if (isMuseV2(model) && activeConfig.count !== "1") {
+            toast.warning("Muse Image 2 chỉ nhận một ảnh cho mỗi lệnh. Chọn số lượng 1.");
+            return;
+        }
         const count = Math.max(1, Math.min(10, Number(activeConfig.count) || 1));
         const log = buildImageLog(options.prompt, model, activeConfig, options.references, options.sessionId, count);
         options.onLog?.(log);
         if (models.tasks) log.tasks = log.slots.map((slot) => ({ taskId: slot.id }));
+        else if (isMuseV2(model)) log.browserMuse = true;
         await runImageLog(log, async (slotId, signal) => {
-            const requestOptions = log.tasks ? { taskId: slotId, signal, target: { page: "image" as const, recordId: log.id } } : undefined;
+            const requestOptions = log.tasks ? { taskId: slotId, signal, target: { page: "image" as const, recordId: log.id } }
+                : log.browserMuse ? { museSlot: slotId } : undefined;
             const requestConfig = { ...activeConfig, model, count: "1" };
             const images = log.references.length
                 ? await requestEdit(requestConfig, options.prompt, log.references, requestOptions)
@@ -257,6 +265,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         }
         const requestConfig = buildVideoConfig({ ...activeConfig, size: activeConfig.videoSize }, model);
         const log = buildVideoLog(options.prompt, model, requestConfig, options.references, options.sessionId);
+        if (options.museMedia?.length) log.museMedia = options.museMedia;
         options.onLog?.(log);
         startSession(log.sessionId || "");
         const signal = models.tasks ? pageSignal.current.signal : undefined;
@@ -272,7 +281,14 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             const fingerprint = taskId ? undefined : await videoChannelFingerprint(requestConfig, requestConfig.model, log.generationId);
             let task: VideoGenerationTask;
             try {
-                task = await createVideoGenerationTask(requestConfig, options.prompt, options.references, { signal, taskId, target: { page: "video", recordId: log.id } });
+                const media = log.museMedia ?? [];
+                task = await createVideoGenerationTask(requestConfig, options.prompt, options.references, {
+                    signal, taskId, target: { page: "video", recordId: log.id },
+                    ...(isMuseV2(model) ? {
+                        videos: media.filter(ref => ref.kind === "video"), audios: media.filter(ref => ref.kind === "audio"),
+                        museReferences: videoBindings(options.references, media, requestConfig.videoMode),
+                    } : {}),
+                });
             } catch (error) {
                 if (signal?.aborted) return;
                 const pending = models.tasks && isLocalVideoPending(error);
@@ -347,7 +363,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
     function resume(log: CreateLog) {
         if (log.status !== "pending" || submittingRecords.has(log.id) || unconfirmed.current.has(log.id)) return;
         if (log.kind === "image") {
-            if (!log.tasks?.length || !models.tasks) return;
+            if (!log.browserMuse && (!log.tasks?.length || !models.tasks)) return;
             void runImageLog(log, undefined);
             return;
         }
@@ -362,6 +378,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         generateVideo,
         generateAudio,
         resume,
+        waitImageResult(log: ImageLog) { if (log.browserMuse || (log.tasks?.length && models.tasks)) void runImageLog(log, undefined); },
         waitVideoResult(log: VideoLog) { void pollVideoLog(log); },
     };
 }

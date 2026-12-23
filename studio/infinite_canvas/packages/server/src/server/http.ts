@@ -18,9 +18,24 @@ import { type ServerConfig } from "../config.js";
 import { logger } from "../utils/logger.js";
 import { createCanvasMcpServer } from "./mcp.js";
 import { exportMediaFile } from "./export-media.js";
-import { listSkills, mountSkills, readSkill } from "./skills.js";
+import { listSkills, mountSkills, readSkill, readSkillFile } from "./skills.js";
 import { listAudioLibrary, mountAudioLibrary } from "./audio-library.js";
 import { mountMovieRender, renderMovie } from "./movie-render.js";
+import { mountQcGate, runVideoQcInspect } from "./qc-gate.js";
+import { production } from "./swarm-production.js";
+import { listSwarmCatalog, mountSwarmStore } from "./swarm-store.js";
+import {
+    createSwarmProject,
+    decideSwarmGate,
+    getSwarmRun,
+    getSwarmTeam,
+    inspectScenes,
+    reviseScene,
+    controlProduction,
+    listSwarmProjects,
+    mountSwarmWorkflow,
+    startSwarmRun,
+} from "./swarm-workflow.js";
 import {
     hfCliInputSchema,
     hfCompose,
@@ -47,7 +62,7 @@ export function createCanvasHttpApp(config: ServerConfig, session: CanvasSession
         res.setHeader("X-Content-Type-Options", "nosniff");
         const origin = req.headers.origin;
         const sameOrigin = !origin || origin === `http://${req.headers.host}`;
-        const storageRequest = /^\/api\/(?:archive|storage|storage-inspection|assets|models|channels|network|workspace-config|plugins|skills|audio-library|movie|hyperframes)(?:\/|$)/i.test(req.path);
+        const storageRequest = /^\/api\/(?:archive|storage|storage-inspection|assets|models|channels|network|workspace-config|plugins|skills|audio-library|movie|hyperframes|qc|swarm-store|swarm)(?:\/|$)/i.test(req.path);
         if (storageRequest && !sameOrigin) return void res.sendStatus(403);
         res.setHeader("Vary", "Origin");
         res.setHeader("Access-Control-Allow-Headers", "content-type,x-canvas-client-id,x-canvas-project-id,mcp-protocol-version,mcp-session-id");
@@ -70,6 +85,9 @@ export function createCanvasHttpApp(config: ServerConfig, session: CanvasSession
     mountAudioLibrary(app, options?.storage.directory);
     mountMovieRender(app, options?.storage);
     mountHyperframes(app, options?.storage);
+    mountQcGate(app, options?.storage);
+    mountSwarmStore(app, options?.storage);
+    mountSwarmWorkflow(app, options?.storage);
     app.get("/health", (_req, res) => res.json(session.health()));
     app.get("/config", (_req, res) => res.json({ ok: true, protocolVersion: AGENT_PROTOCOL_VERSION, url: config.url, mcp: config.mcp }));
     app.post("/canvas/state", (req, res) => {
@@ -120,10 +138,18 @@ export function createCanvasHttpApp(config: ServerConfig, session: CanvasSession
                     if (!skill) throw new Error(`Skill '${id}' not found.`);
                     return skill;
                 },
+                skillReadFile: async (input) => {
+                    const { id, path: relPath } = input as { id?: string; path?: string };
+                    return readSkillFile(String(id ?? ""), String(relPath ?? ""), options?.storage.directory);
+                },
                 sfxList: () => listAudioLibrary(options?.storage.directory),
                 movieRender: async (input, signal) => {
                     if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
                     return renderMovie(options.storage, input, signal ? AbortSignal.any([connection, signal]) : connection);
+                },
+                videoQcInspect: async (input, signal) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    return runVideoQcInspect(options.storage, input, signal ? AbortSignal.any([connection, signal]) : connection);
                 },
                 hfCompose: async (input, signal) => {
                     if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
@@ -157,6 +183,62 @@ export function createCanvasHttpApp(config: ServerConfig, session: CanvasSession
                     if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
                     const { hfProjectId, quality, outputPath } = hfRenderInputSchema.parse(input ?? {});
                     return hfRenderProject(options.storage, hfProjectId, { quality, outputPath }, signal ? AbortSignal.any([connection, signal]) : connection);
+                },
+                swarmStoreList: () => listSwarmCatalog(options?.storage?.directory),
+                batchLaunch:async(input)=>{
+                    if(!options?.storage)throw new Error("STORAGE_UNAVAILABLE");
+                    return production(options.storage,(input as {projectId:string}).projectId,input);
+                },
+                sceneSelect:async(input)=>{
+                    if(!options?.storage)throw new Error("STORAGE_UNAVAILABLE");
+                    const {projectId,runId}=input as {projectId:string;runId:string};
+                    return reviseScene(options.storage,projectId,runId,input);
+                },
+                controlProduction:async(input)=>{
+                    if(!options?.storage)throw new Error("STORAGE_UNAVAILABLE");
+                    return controlProduction(options.storage,input);
+                },
+                sceneList:async(input)=>{
+                    if(!options?.storage)throw new Error("STORAGE_UNAVAILABLE");
+                    const {projectId,runId}=input as {projectId:string;runId:string};
+                    return inspectScenes(options.storage,projectId,runId);
+                },
+                queueList:async(input)=>{
+                    if(!options?.storage)throw new Error("STORAGE_UNAVAILABLE");
+                    return production(options.storage,(input as {projectId:string}).projectId);
+                },
+                seriesPlan:async(input)=>{
+                    if(!options?.storage)throw new Error("STORAGE_UNAVAILABLE");
+                    const args=input as {projectId:string;commandId:string};
+                    const result=await production(options.storage,args.projectId,{...args,action:"plan"});
+                    return {revision:result.revision,planId:args.commandId};
+                },
+                swarmTeam: async(input)=>{
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    return getSwarmTeam(options.storage,(input as {projectId:string}).projectId);
+                },
+                swarmProjectList: async () => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    return listSwarmProjects(options.storage);
+                },
+                swarmProjectCreate: async (input) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    return createSwarmProject(options.storage, input);
+                },
+                swarmRunStart: async (input) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    const { projectId, ...rest } = input as { projectId: string };
+                    return startSwarmRun(options.storage, projectId, rest);
+                },
+                swarmRunStatus: async (input) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    const { projectId, runId } = input as { projectId: string; runId: string };
+                    return getSwarmRun(options.storage, projectId, runId);
+                },
+                swarmGateDecide: async (input) => {
+                    if (!options?.storage) throw new Error("STORAGE_UNAVAILABLE");
+                    const { projectId, runId, ...rest } = input as { projectId: string; runId: string };
+                    return decideSwarmGate(options.storage, projectId, runId, rest);
                 },
             },
         );

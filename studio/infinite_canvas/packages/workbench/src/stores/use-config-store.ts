@@ -71,6 +71,8 @@ export const defaultMuseChannels: ModelChannel[] = [
                 models: [
                     { name: "muse-image", capability: "image", scriptId: "muse-image" },
                     { name: "muse-video", capability: "video", scriptId: "muse-video" },
+                    { name: "muse-image-2.0", capability: "image", scriptId: "muse-image" },
+                    { name: "muse-video-2.0", capability: "video", scriptId: "muse-video" },
                     { name: "muse-chat", capability: "text", scriptId: "openai-chat-text" },
                 ],
             },
@@ -223,8 +225,9 @@ export function normalizeChannelModels(models: ChannelModel[]): ChannelModel[] {
     const seen = new Set<string>();
     return models.filter((model) => {
         const lower = model.name.trim().toLowerCase();
-        if (model.capability === "image" && lower !== "muse-image") return false;
-        if (model.capability === "video" && lower !== "muse-video") return false;
+        if (model.capability === "image" && lower !== "muse-image" && model.name !== "muse-image-2.0") return false;
+        if (model.capability === "video" && lower !== "muse-video" && model.name !== "muse-video-2.0") return false;
+        if ((lower === "muse-video-2.0" || lower === "muse-image-2.0") && lower !== "muse-" + model.capability + "-2.0") return false;
         if (model.capability === "text" && !lower.startsWith("muse-")) return false;
         if (seen.has(model.name)) return false;
         seen.add(model.name);
@@ -313,8 +316,8 @@ export const channelWrites = createSettingsWriter(async (value: ModelChannel[]) 
 
 export async function loadChannelConfig() {
     const saved = await channels.load();
-    const hasMuse = Array.isArray(saved) && saved.some((ch) => ch.groups.some((g) => g.models.some((m) => m.name.toLowerCase().startsWith("muse-"))));
-    const initial = (!saved || !hasMuse) ? await channels.save(defaultMuseChannels) : saved;
+    // Never replace existing channel data simply because a catalog no longer advertises Muse.
+    const initial = !saved?.length ? await channels.save(defaultMuseChannels) : saved;
     useConfigStore.setState((state) => ({ config: withChannels(state.config, initial.map(createModelChannel)) }));
     void importChannelFromUrl();
 }

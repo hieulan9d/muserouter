@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
@@ -98,8 +99,15 @@ def format_tools_prompt(tools: list[dict[str, Any]]) -> str:
         ("4. The client runs the tool and returns its output in a `[Tool Output]` "
          "block; base your answer on that output."),
         "5. When all needed information is already in context, answer directly.",
+        ("6. When invoking a tool, output the JSON block directly (never reply "
+         "with a prose-only promise). Never generate images or videos directly "
+         "in web chat when image/video generation tools are provided."),
     ])
     return "\n".join(lines)
+
+
+def _compact_tool_key(name: str) -> str:
+    return re.sub(r"[_-]", "", name.lower())
 
 
 def _normalize_tool_name(name: str, available_tools: list[str] | None) -> str | None:
@@ -116,6 +124,12 @@ def _normalize_tool_name(name: str, available_tools: list[str] | None) -> str | 
     alias = _TOOL_ALIASES.get(low)
     if alias is not None and alias.lower() in names_map:
         return names_map[alias.lower()]
+
+    # muse.ai's web DOM strips underscores from tool names (e.g. canvas_create_generation_flow -> canvascreategenerationflow)
+    compact_map = {_compact_tool_key(t): t for t in available_tools}
+    compact = _compact_tool_key(name)
+    if compact in compact_map:
+        return compact_map[compact]
     return None
 
 
@@ -152,10 +166,20 @@ def _build_call_entry(
     }
 
 
+def _raw_tool_calls(payload: dict[str, Any]) -> list[Any] | None:
+    """Return the tool_calls list from a payload, accepting muse.ai's stripped 'toolcalls' alias."""
+    raw = payload.get("tool_calls")
+    if isinstance(raw, list):
+        return cast(_LIST_ANY, raw)
+    alt = payload.get("toolcalls")
+    if isinstance(alt, list):
+        return cast(_LIST_ANY, alt)
+    return None
+
+
 def _single_tool_entry(payload: dict[str, Any]) -> list[dict[str, Any]] | None:
-    """A bare {name, arguments} payload, or None when it carries tool_calls."""
-    raw_calls = payload.get("tool_calls")
-    if isinstance(raw_calls, list) or "name" not in payload:
+    """A bare {name, arguments} payload, or None when it carries tool_calls/toolcalls."""
+    if _raw_tool_calls(payload) is not None or "name" not in payload:
         return None
     args: Any = payload.get("arguments", payload.get("parameters", {}))
     return [{"name": payload["name"], "arguments": args}]
@@ -178,9 +202,8 @@ def _tool_list_items(data: Any) -> list[Any]:
         return cast(_LIST_ANY, data)
     if not isinstance(data, dict):
         return []
-    payload = cast(_DICT_STR_ANY, data)
-    raw_calls = payload.get("tool_calls")
-    return cast(_LIST_ANY, raw_calls) if isinstance(raw_calls, list) else []
+    raw_calls = _raw_tool_calls(cast(_DICT_STR_ANY, data))
+    return raw_calls if raw_calls is not None else []
 
 
 def _tool_entries(data: Any) -> list[dict[str, Any]]:
@@ -317,6 +340,56 @@ def _bare_json_calls(
     return calls or None
 
 
+def _inline_json_tool_blocks(
+    text: str, available_tools: list[str] | None,
+) -> tuple[list[dict[str, Any]], str | None] | None:
+    """Extract JSON tool-call objects when muse.ai's DOM stripped markdown fences.
+
+    Handles outputs like:
+      ``json {"toolcalls": [{"name": "canvascreategenerationflow", "arguments": {...}}]}``
+      or prose followed by ``json {...}`` / bare ``{...}``.
+    """
+    decoder = json.JSONDecoder()
+    calls: list[dict[str, Any]] = []
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    n = len(text)
+
+    while pos < n:
+        brace = text.find("{", pos)
+        if brace < 0:
+            break
+        try:
+            payload, end = decoder.raw_decode(text, brace)
+        except ValueError:
+            pos = brace + 1
+            continue
+        extracted = _calls_from_payload(payload, available_tools)
+        if extracted:
+            span_start = brace
+            # Consume a preceding stripped "json" fence label (e.g. "json {...}")
+            prefix_match = re.search(r"(?:^|\s)json\s*$", text[:brace], re.IGNORECASE)
+            if prefix_match:
+                span_start = prefix_match.start()
+            calls.extend(extracted)
+            spans.append((span_start, end))
+            pos = end
+        else:
+            pos = brace + 1
+
+    if not calls:
+        return None
+
+    remaining_parts: list[str] = []
+    prev = 0
+    for start, end in spans:
+        remaining_parts.append(text[prev:start])
+        prev = end
+    remaining_parts.append(text[prev:])
+    remaining = "".join(remaining_parts).strip()
+    return calls, remaining or None
+
+
 def extract_tool_calls(
     text: str,
     available_tools: list[str] | None = None,
@@ -333,5 +406,9 @@ def extract_tool_calls(
     calls = _bare_json_calls(text, available_tools)
     if calls:
         return calls, None
+
+    inline = _inline_json_tool_blocks(text, available_tools)
+    if inline is not None:
+        return inline
 
     return None, text

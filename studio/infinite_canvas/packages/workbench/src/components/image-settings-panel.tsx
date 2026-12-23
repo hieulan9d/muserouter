@@ -1,3 +1,5 @@
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
+import { MuseV2Settings } from "./muse-v2-settings";
 import { generationLevelLabels } from "@workbench/constant/labels";
 import { type ReactNode, useState } from "react";
 import { Switch } from "@infinite-canvas/plugin-sdk/ui/switch";
@@ -18,8 +20,8 @@ export const imageQualityOptions = [
 ];
 const DIMENSION_STEP = 16;
 
-export const imageAspectOptions = mediaRatioOptions.map((item) => ({ value: item.value, label: item.value === "auto" ? "Tự động" : item.value }));
-export const imageScaleOptions = mediaScaleOptions.map((value) => ({ value, label: value === "auto" ? "Tự động" : value }));
+export const imageAspectOptions = mediaRatioOptions.map((item) => ({ value: item.value, label: item.value }));
+export const imageScaleOptions = mediaScaleOptions.map((value) => ({ value, label: value }));
 
 type ImageSettingsPanelProps = {
     config: AiConfig;
@@ -33,6 +35,8 @@ type ImageSettingsPanelProps = {
 
 export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = true, fixedRatio, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: ImageSettingsPanelProps) {
     const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
+    if (isMuseV2(config.imageModel || config.model)) return <MuseV2Settings config={config} video={false} fixedRatio={fixedRatio} className={className}
+        onChange={(key, value) => { if (key === "size" || key === "count" || key === "background") onConfigChange(key, value); }} />;
     const quality = config.quality || "auto";
     const count = Math.max(1, Math.floor(Math.abs(Number(config.count)) || 1));
     const activeSize = config.size || "auto";

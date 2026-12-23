@@ -201,16 +201,24 @@ function extractMediaKeysFromNode(node: CanvasNodeData): string[] {
     return keys;
 }
 
+function matchNodeById(nodes: CanvasNodeData[] | undefined, nodeId: string): CanvasNodeData | undefined {
+    if (!nodes?.length) return undefined;
+    const exact = nodes.find((n) => n.id === nodeId);
+    if (exact) return exact;
+    const stripped = nodeId.replace(/_/g, "");
+    return nodes.find((n) => n.id.replace(/_/g, "") === stripped);
+}
+
 async function findNode(storage: FsStorage, nodeId: string, projectId?: string): Promise<CanvasNodeData | null> {
     if (projectId) {
         const rec = await storage.read<CanvasDocument>("projects", projectId);
-        const found = rec?.value?.nodes?.find((n) => n.id === nodeId);
+        const found = matchNodeById(rec?.value?.nodes, nodeId);
         if (found) return found;
     }
     const projects = await storage.list("projects");
     for (const rec of projects) {
         const doc = rec?.value as CanvasDocument | null;
-        const found = doc?.nodes?.find((n) => n.id === nodeId);
+        const found = matchNodeById(doc?.nodes, nodeId);
         if (found) return found;
     }
     return null;

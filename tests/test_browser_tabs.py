@@ -539,3 +539,196 @@ async def test_a_failed_warm_round_is_retried(tmp_path, monkeypatch, fast):
     await drv._fill_warm(ACC)
     assert len(attempts) == 2
     assert sum(t.warm for t in drv._tabs[ACC.id]) == 1
+
+
+async def test_cleanup_orphan_targets_closes_only_untracked_muse_tabs(driver):
+    tracked = await driver._checkout(ACC)
+
+    class _FakeBrowser:
+        closed = False
+
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, method, params=None):
+            self.sent.append((method, params))
+            if method == "Target.getTargets":
+                return {
+                    "targetInfos": [
+                        {"type": "page", "targetId": tracked.target_id, "url": "https://muse.ai/thread/1", "browserContextId": "ctx"},
+                        {"type": "page", "targetId": "orphan-1", "url": "https://muse.ai/thread/old1", "browserContextId": "old-ctx"},
+                        {"type": "page", "targetId": "orphan-2", "url": "https://muse.ai/thread/old2", "browserContextId": "old-ctx"},
+                        {"type": "page", "targetId": "blank-1", "url": "about:blank", "browserContextId": "ctx-blank"},
+                    ]
+                }
+            return {}
+
+    fake = _FakeBrowser()
+    driver._browser = fake
+    closed = await driver._cleanup_orphan_targets(dispose_contexts=False)
+    assert closed == 2
+    closed_ids = [p["targetId"] for m, p in fake.sent if m == "Target.closeTarget"]
+    assert closed_ids == ["orphan-1", "orphan-2"]
+    await driver._checkin(tracked)
+
+
+@pytest.mark.parametrize("kind", ["image", "video"])
+async def test_media_stalled_without_progress_is_not_replayed(driver, fast, monkeypatch, kind):
+    from muse2api.errors import UpstreamTimeout
+
+    monkeypatch.setattr("muse2api.drivers.browser.driver.STALL_GIVE_UP", 0)
+    tab = _media_tab([{"tail": "Connecting...", "agentCount": 0}])
+    with pytest.raises(UpstreamTimeout) as caught:
+        await driver._wait_media(tab, {}, kind, 2, on_progress=None, cancel=None)
+    assert caught.value.code == f"{kind}_workspace_stalled"
+    assert not caught.value.retryable
+    assert tab.stale
+
+
+async def test_image_progress_wins_over_stale_connection_hint(driver, fast, monkeypatch):
+    monkeypatch.setattr("muse2api.drivers.browser.driver.STALL_GIVE_UP", 0)
+    tab = _media_tab([{"tail": "Connecting..."}, {"tail": "Connecting...", "generating": True},
+                      {**DONE, "attachments": [IMG]}])
+    assert await driver._wait_media(tab, {}, "image", 2, on_progress=None, cancel=None) == IMG
+
+
+async def test_image_upload_waits_for_workspace(driver, fast, monkeypatch):
+    from muse2api.drivers.base import InputImage
+
+    sent = []
+    tab = _media_tab([{}, {"tail": "Still sending"}, {}])
+
+    async def noop(*args):
+        pass
+
+    async def send(tab, prompt, *, wait, media_upload):
+        assert media_upload
+        sent.append((prompt, wait))
+
+    monkeypatch.setattr(driver, "_new_thread", noop)
+    monkeypatch.setattr(driver, "_attach", noop)
+    monkeypatch.setattr(driver, "_send", send)
+    await driver._prepare(tab, "portrait", [InputImage(data=b"image")])
+    assert sent == [("portrait", 25.0)]
+    assert tab.session.states == [{}]
+
+
+async def test_browser_persists_actual_input_provenance_before_send(driver, fast, monkeypatch, tmp_path):
+    import hashlib
+
+    from muse2api.drivers.base import InputImage
+    from muse2api.services.tasks import TaskManager
+
+    tab = _media_tab([{}, {}])
+    mgr = TaskManager(tmp_path / "provenance.json")
+    await mgr.load()
+    record = mgr.start_sync("image", {})
+
+    async def noop(*args):
+        pass
+
+    async def send(tab, prompt, **kwargs):
+        assert record.execution["dispatchPrompt"] == prompt
+        assert type(record.execution["dispatchAt"]) is int
+        assert record.execution["inputDigests"] == [
+            {"order": n, "mime": "image/jpeg", "sha256": hashlib.sha256(b).hexdigest()}
+            for n, b in enumerate((b"portrait", b"prop"), 1)]
+        raise TimeoutError("post-send response lost")
+
+    monkeypatch.setattr(driver, "_new_thread", noop)
+    monkeypatch.setattr(driver, "_attach_checked", noop)
+    monkeypatch.setattr(driver, "_send", send)
+    with mgr.track_phase(record), pytest.raises(TimeoutError):
+        await driver._prepare(tab, "exact browser prompt",
+                              [InputImage(data=b, mime="image/jpeg") for b in (b"portrait", b"prop")])
+    await mgr.finish_sync(record, error={"code": "internal_error"})
+    assert record.execution["recovery"] == "manual_unmatchable"
+    await mgr.shutdown()
+    reopened = TaskManager(tmp_path / "provenance.json")
+    await reopened.load()
+    caught = reopened.get(record.id)
+    assert caught.execution["dispatchHistory"][0]["dispatchPrompt"] == "exact browser prompt"
+    assert caught.execution.get("remoteRef") is None
+    assert caught.execution.get("principalProof") is None
+    await reopened.shutdown()
+
+
+async def test_disabled_upload_does_not_press_enter(driver, fast, monkeypatch):
+    from muse2api.drivers.browser import dom
+    from muse2api.errors import UpstreamTimeout
+
+    tab = _media_tab([{}])
+
+    async def evaluate(expr, **kwargs):
+        if expr == dom.CLICK_SEND:
+            return "disabled"
+        return {"ok": True, "matches": True}
+
+    async def no_key(*args, **kwargs):
+        pytest.fail("must not press Enter while the upload is pending")
+
+    monkeypatch.setattr(tab.session, "evaluate", evaluate)
+    monkeypatch.setattr(tab.session, "send", no_key, raising=False)
+    with pytest.raises(UpstreamTimeout) as caught:
+        await driver._send(tab, "portrait", wait=0.01, media_upload=True)
+    assert caught.value.code == "media_preflight_connection"
+    assert tab.stale
+
+@pytest.mark.parametrize("phase", ["before", "after"])
+@pytest.mark.parametrize("error_name", ["UpstreamAuthError", "UpstreamProxyError", "UpstreamQuotaError"])
+async def test_media_account_signal_phase(driver, monkeypatch, phase, error_name):
+    from muse2api import errors
+
+    error_type = getattr(errors, error_name)
+    tab = _media_tab([{}])
+    sends = []
+
+    async def checkout(*args, **kwargs):
+        return tab
+
+    async def prepare(*args):
+        if phase == "before":
+            raise error_type("explicit account failure before sending")
+        sends.append(True)
+        return {}
+
+    async def wait_media(*args, **kwargs):
+        raise error_type("incidental account signal after the media was sent")
+
+    async def checkin(*args):
+        pass
+
+    monkeypatch.setattr(driver, "_checkout", checkout)
+    monkeypatch.setattr(driver, "_prepare", prepare)
+    monkeypatch.setattr(driver, "_wait_media", wait_media)
+    monkeypatch.setattr(driver, "_checkin", checkin)
+
+    with pytest.raises(error_type if phase == "before" else errors.UpstreamTimeout) as caught:
+        await driver._generate(ACC, "test", [], "video", 10, on_progress=None, cancel=None)
+    if phase == "after":
+        assert sends == [True]
+        assert caught.value.code == "media_submission_unknown"
+        assert not caught.value.retryable
+    else:
+        assert sends == []
+        assert caught.value.retryable
+
+
+
+def test_browser_readiness_diagnostics_redact_page_fields(caplog, tmp_path):
+    import logging
+
+    from muse2api.services.events import current_job_id
+
+    state = {"path": "/thread/private-conversation", "head": "login private-person@example.test",
+             "readyState": "interactive", "hasInput": True, "inputEnabled": False,
+             "hydration": "pending", "connecting": True, "ready": False}
+    token = current_job_id.set("local-trace")
+    try:
+        with caplog.at_level(logging.WARNING):
+            BrowserDriver._note_readiness_failure(state, "page_not_ready", 2)
+    finally:
+        current_job_id.reset(token)
+    assert "local-trace" in caplog.text and "existing_thread" in caplog.text
+    assert "'inputEnabled': False" in caplog.text and "'probeFailures': 2" in caplog.text
+    assert "private-conversation" not in caplog.text and "private-person" not in caplog.text

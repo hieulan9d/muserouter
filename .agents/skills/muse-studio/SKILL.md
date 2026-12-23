@@ -106,21 +106,23 @@ Violating any of these rules is blocked at both UI and `model-runtime` (`muse-im
 
 ---
 
-## 6. Filmmaking Skills, SFX/BGM Library, HyperFrames (`hf_*`) & FFmpeg Movie Renderer
+## 6. Filmmaking Skills, SFX/BGM/Fonts, HyperFrames (`hf_*`), FFmpeg & Video QC Gate
 
-Muse Studio ships with standalone `d:\muserouter\bin\ffmpeg.exe`, local **`hyperframes@0.10.29`** (`d:\muserouter\studio\hyperframes_runtime\`), **5 built-in filmmaking skills** in `d:\muserouter\studio\skills\`, and a starter royalty-free audio pack in `d:\muserouter\studio\assets\sfx\` & `bgm\` (`audio_manifest.json`):
+Muse Studio ships with standalone `d:\muserouter\bin\ffmpeg.exe` & `d:\muserouter\bin\ffprobe.exe`, local **`hyperframes@0.10.29`** (`d:\muserouter\studio\hyperframes_runtime\`), **6 built-in filmmaking skills** in `d:\muserouter\studio\skills\`, `BeVietnamPro` Vietnamese cinema fonts (`studio\assets\fonts\BeVietnamPro-Bold.ttf` & `BeVietnamPro-SemiBold.ttf`), and a royalty-free audio pack (`13 SFX` + `7 BGM` in `studio\assets\sfx\` & `bgm\`, indexed by `audio_manifest.json`):
 
-- **`skills_list`** (`GET /api/skills`): Lists available filmmaking skill folders (`phim-dien-anh`, `phim-hoat-hinh`, `tvc-san-pham`, `phim-ngan-tiktok`, `hyperframes-editor`, plus any user-added folders).
-- **`skill_read({ id })`** (`GET /api/skills/:id`): Reads the full Vietnamese director instructions from `studio\skills\<id>\SKILL.md`.
-- **`sfx_list`** (`GET /api/audio-library`): Lists all available `sfx` (9 starter MP3s) and `bgm` (4 loopable 20s MP3s) with Vietnamese descriptions & suggested uses.
-- **HyperFrames HTML/GSAP Post-Production (`hf_*`, preferred for rich animated titles/captions & frame-accurate editing)**:
-  - `hf_compose` (`POST /api/hyperframes/compose`): Generates a contract-valid HyperFrames project (`index.html` + local assets + Vietnamese `@font-face`), runs `check --json`, and optionally renders `.mp4` (`quality`: `"draft"|"looks"|"delivery"`).
+- **`skills_list`** (`GET /api/skills`): Lists available filmmaking skill folders (`phim-dien-anh`, `phim-hoat-hinh`, `tvc-san-pham`, `phim-ngan-tiktok`, `hyperframes-editor`, `nam-drama-muse-v51`, plus any user-added folders).
+- **`skill_read({ id })`** (`GET /api/skills/:id`): Reads the top-level `SKILL.md` (and `subModules` list for multi-module kits like `nam-drama-muse-v51`).
+- **`skill_read_file({ id, path })`** (`GET /api/skills/:id/file?path=...`): Progressive-disclosure reader for detailed sub-modules inside a skill folder (e.g., `01_Skills_Va_Dac_Vu/...` in `nam-drama-muse-v51`).
+- **`sfx_list`** (`GET /api/audio-library`): Lists all available `sfx` (13 MP3s incl. V51 drama foley/impacts) and `bgm` (7 MP3s incl. `dram_quiet_tension.mp3`, `dram_thrill.mp3`, `piano_warm_family.mp3`) with Vietnamese descriptions & suggested uses.
+- **HyperFrames HTML/GSAP Post-Production (`hf_*`, preferred for rich animated titles/captions with `BeVietnamPro` & frame-accurate editing)**:
+  - `hf_compose` (`POST /api/hyperframes/compose`): Generates a contract-valid HyperFrames project (`index.html` + local assets + `BeVietnamPro` `@font-face`), runs `check --json`, and optionally renders `.mp4` (`quality`: `"draft"|"looks"|"delivery"`).
   - `hf_list_projects` (`GET /api/hyperframes/projects`): Lists HyperFrames projects in `projects/hyperframes/`.
   - `hf_read_file` / `hf_write_file`: Read/edit `.html`/`.css`/`.js`/`.json` inside a HyperFrames project for frame-accurate tweaks.
   - `hf_cli`: Run allowlisted HyperFrames CLI commands (`check`, `lint`, `timeline`, `info`, `compositions`, `snapshot`, `catalog`, `add`, `beats`, `normalize-audio`, `audio`, `docs`).
   - `hf_preview`: Launch/reuse HyperFrames Studio live preview server and return `previewUrl`.
   - `hf_render`: Render `.mp4` from an edited HyperFrames project (`quality`, optional `outputPath`), importing into `FsStorage` `media`.
 - **`movie_render`** (`POST /api/movie/render`): Direct FFmpeg fast movie renderer (`xfade` transitions, `.ass` Vietnamese captions/titles, looped `bgm`, timed `sfx`), great as a lightweight/quick fallback.
+- **`video_qc_inspect`** (`POST /api/qc/inspect`): Runs the independent V51 QC Gate (`video_qc_gate.py` with `ffprobe.exe` & `faster-whisper`) on a rendered video (`nodeId` or `key`, optional `hookEndSec` / `cuts`), generating 4 QC contact sheets (`QC_SPEAKER_LIPSYNC_STRIP.jpg`, `QC_TRANSITION_PAIRS.jpg`, etc.) and `.qc_audit.json`.
 
 ---
 

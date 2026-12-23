@@ -1,0 +1,30 @@
+{
+  "model": "muse-video-2.0",
+  "prompt": "Giữ diện mạo @Linh, tham khảo động tác @Mau và chất giọng @GiongLinh.",
+  "duration": 15,
+  "aspect_ratio": "9:16",
+  "reference_images": [
+    {
+      "file_id": "<IMAGE_FILE_ID>",
+      "role": "character",
+      "name": "Linh",
+      "order": 0
+    }
+  ],
+  "reference_videos": [
+    {
+      "file_id": "<VIDEO_FILE_ID>",
+      "role": "motion",
+      "name": "Mau",
+      "order": 1
+    }
+  ],
+  "reference_audios": [
+    {
+      "file_id": "<AUDIO_FILE_ID>",
+      "role": "voice",
+      "name": "GiongLinh",
+      "order": 2
+    }
+  ]
+}

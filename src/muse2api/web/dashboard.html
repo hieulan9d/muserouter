@@ -236,8 +236,66 @@ tr.builtin td:first-child b { font-family: var(--mono); font-size: 12.5px; }
 .s-quota .cooldown { background: var(--warn-bg); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn-line) 55%, transparent); }
 .reason { margin: 0 14px 10px 16px; font-size: 12px; border-radius: 7px; padding: 6px 9px; overflow-wrap: anywhere; background: var(--err-bg); color: var(--err); font-family: var(--mono); line-height: 1.45; max-height: 82px; overflow-y: auto; }
 .s-quota .reason, .s-cooling .reason { background: var(--panel-2); color: var(--muted); }
+.reason.session-ready { background: var(--ok-bg); color: var(--ok); }
+.reason.session-wait { background: var(--warn-bg); color: var(--warn); }
+.reason.session-off { background: var(--panel-2); color: var(--muted); }
 .acc-actions { display: flex; gap: 6px; padding: 9px 14px 10px 16px; border-top: 1px solid var(--border); margin-top: auto; flex-wrap: wrap; }
 .acc-actions .spacer { flex: 1; }
+/* Session health belongs to the existing pool, not a second dashboard. */
+#pool-accounts { grid-template-columns: repeat(6,minmax(0,1fr)); }
+.pool-tab { text-align: left; cursor: pointer; line-height: 1.3; }
+.pool-tab .k { display:block; }
+.pool-tab .v { display:inline-block; }
+.pool-tab:hover { border-color: var(--border-strong); background: var(--panel-2); }
+.pool-tab[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); }
+.pool-tab small { font: 12px var(--sans); letter-spacing: normal; color: var(--muted); }
+.pool-tab[data-pool-filter=video] .v { color: var(--ok); }
+.pool-tab[data-pool-filter=busy] .v { color: var(--info); }
+.pool-tab[data-pool-filter=waiting] .v { color: var(--warn); }
+.pool-tab[data-pool-filter=overdue] .v { color: var(--accent-hover); }
+.pool-tools { display:flex; align-items:center; gap: 8px 12px; flex-wrap:wrap; margin: 0 0 12px; }
+.pool-tools .summary { margin: 0; flex:1 1 220px; }
+.pool-tools label { flex: 0 1 260px; max-width:100%; }
+#acc-search { width:100%; min-width:0; background:var(--panel); padding:6px 10px; border:1px solid var(--border-strong); border-radius:8px; font-size:13px; }
+#acc-shown { font-size:12px; color:var(--muted); }
+.acc-top .id { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.acc[data-phase=busy] { --rail:var(--info); }
+.acc[data-phase=waiting] { --rail:#d9ba30; }
+.acc[data-phase=rest] { --rail:#ed832a; }
+.acc[data-phase=login] { --rail:var(--err); }
+.acc[data-phase=ready] { --rail:var(--ok); }
+.acc[data-phase=off] { --rail:var(--border-strong); }
+.badge.b-rest { color:#97410e; background:#fff0db; }
+.badge.b-verify { color:#776000; background:#fff5c8; }
+.badge.b-prio1 { color:#7c2d12; background:#ffedd5; font-weight:700; }
+.badge.b-prio2 { color:#1d4ed8; background:#dbeafe; }
+.badge.b-prio3 { color:var(--muted); background:var(--panel-2); }
+.acc-badges { display:flex; align-items:center; gap:5px; flex-wrap:wrap; justify-content:flex-end; }
+:root[data-theme=dark] .badge.b-rest { color:#ffab65; background:#382410; }
+:root[data-theme=dark] .badge.b-verify { color:#f6d75f; background:#332d17; }
+:root[data-theme=dark] .badge.b-prio1 { color:#fdba74; background:#431407; }
+:root[data-theme=dark] .badge.b-prio2 { color:#93c5fd; background:#172554; }
+.probe-wrap { margin:0 14px 10px 16px; font-size:12px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere; }
+.probe-line { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:1px 8px; }
+.probe-line strong { color:var(--text); font-weight:600; }
+.probe-line [data-probe-time] { font-variant-numeric:tabular-nums; }
+.probe-actions { display:flex; align-items:center; flex-wrap:wrap; gap:4px; margin-top:6px; }
+.probe-actions .btn.sm { font-size:12px; padding:3px 6px; }
+.probe-actions [aria-expanded=true] { background:var(--panel-3); color:var(--text); }
+.probe-details { border-top:1px solid var(--border); margin:7px 0 0; padding-top:5px; }
+.probe-details .acc-row b { font-weight:500; }
+.probe-details ul { padding:0; list-style:none; margin:4px 0; }
+.probe-details li { display:flex; gap:8px; align-items:baseline; }
+.probe-details time { font:11px var(--mono); color:var(--text); }
+#page-accounts :is(.pool-tab,button,#acc-search):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+@media (max-width:1120px) { #pool-accounts { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+@media (max-width:640px) {
+  #pool-accounts { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .pool-tab { padding:9px 12px; }
+  .pool-tools .summary { flex-basis:100%; }
+  .pool-tools label { flex:1 1 155px; }
+  .probe-actions .btn.sm { min-height:32px; }
+}
 /* quota + expiry + bulk-import */
 .quota-bar { margin: 0 14px 10px 16px; }
 .quota-bar .qrail { height: 6px; background: var(--panel-3); border-radius: 3px; overflow: hidden; }
@@ -373,6 +431,11 @@ main { margin: 0 auto; }
 .tiles + .tiles { margin-top: 10px; }
 .tiles.pool { margin-bottom: 14px; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+#resource-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+#resource-form label { display: grid; gap: 6px; align-content: start; }
+#resource-form input { width: 100%; min-width: 0; border: 1px solid var(--border-strong); padding: 6px 9px; border-radius: 7px; background: var(--panel); }
+#resource-form small { color: var(--muted); font-size: 12px; }
+#resource-meters progress { width: 100%; height: 8px; accent-color: var(--accent); }
 .steps { margin: 6px 0 14px; padding-left: 20px; line-height: 1.9; font-size: 13px; }
 .copyrow { display: flex; gap: 8px; }
 .copyrow input { flex: 1; }
@@ -510,10 +573,35 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
 .drop-hint { display: none; position: absolute; inset: 6px; border-radius: 10px; background: color-mix(in srgb, var(--panel) 88%, transparent); border: 2px dashed var(--accent); z-index: 5; align-items: center; justify-content: center; font-weight: 650; color: var(--accent); pointer-events: none; font-size: 14px; }
 .composer.dragover .drop-hint { display: flex; }
 .attach-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.attach-item { position: relative; width: 56px; height: 56px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border-strong); background: var(--panel-2); flex: none; }
-.attach-item img, .attach-item video { width: 100%; height: 100%; object-fit: cover; display: block; }
-.attach-rm { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .72); color: #fff; font-size: 12px; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
-.attach-rm:hover { background: var(--err); }
+.chat-tabs { flex-wrap: wrap; }
+#chat-panel.media-mode .chatlog { height: clamp(140px, calc(100vh - 480px), 550px); min-height: 140px; }
+#media-options label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+#media-options select { color: var(--text); max-width: 100%; }
+.media-note { border-left: 3px solid var(--accent); padding: 8px 10px; background: var(--panel-2); color: var(--text); border-radius: 4px; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; }
+#media-state.blocked, #media-pending { border-color: var(--warn-line); }
+#media-pending .btn { margin: 4px 4px 0 0; }
+.media-cap { margin: 0 14px 10px 16px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.media-cap > div { padding-block: 3px; }
+.media-cap span { display: block; color: var(--muted); }
+#chat-attach-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); max-height: 255px; overflow-y: auto; padding: 1px; }
+.ref-row { display: grid; gap: 6px 10px; grid-template-columns: 106px minmax(0, 1fr); background: var(--panel-2); border: 1px solid var(--border); padding: 8px; border-radius: 8px; min-width: 0; }
+.ref-row img, .ref-row video { background: var(--panel-3); width: 100%; height: 84px; object-fit: contain; border-radius: 5px; }
+.ref-row img { cursor: zoom-in; }
+.ref-row audio { width: 100%; grid-column: 1 / -1; height: 36px; }
+.ref-row .ref-title { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ref-row .ref-title > * { width: 100%; font-size: 12px; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ref-row .row { grid-column: 1 / -1; gap: 4px; }
+.ref-row .row > span { flex: 1; font-size: 12px; color: var(--muted); }
+.ref-row > strong { align-self: center; font-size: 13px; }
+.ref-summary { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.media-template { font-size: 12px; line-height: 1.55; max-height: 40vh; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
+#chat-attach-count { overflow-wrap: anywhere; max-width: 100%; }
+@media (max-width: 500px) {
+  #chat-form { padding: 10px; }
+  #chat-attach-count { order: 3; width: 100%; }
+  .ref-row { grid-template-columns: 78px minmax(0, 1fr); }
+  .chat-tab { padding-inline: 10px; }
+}
 .attach-count { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 .task-prog { height: 5px; border-radius: 3px; background: var(--panel-3); overflow: hidden; margin-top: 6px; max-width: 320px; }
 .task-prog > b { display: block; height: 100%; background: var(--accent); transition: width .35s ease; }
@@ -566,7 +654,10 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       <a href="#tasks" data-page="tasks"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Lịch sử Task<span class="count" id="nav-tasks"></span></a>
       <a href="#chat" data-page="chat"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h16v11H9l-5 4z"/></svg>Test API</a>
       <a href="#overview" data-page="overview"><svg class="i"><use href="#i-overview"/></svg>Tổng quan</a>
+      <a href="#resources" data-page="resources"><svg class="i" viewBox="0 0 24 24"><path d="M3 18a10 10 0 1 1 18 0M12 14l5-5"/><circle cx="12" cy="14" r="2"/></svg>Hiệu suất</a>
+      <a href="#errors" data-page="errors"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 2 20h20zM12 10v4M12 17h.01"/></svg>Báo cáo lỗi</a>
       <a href="#requests" data-page="requests"><svg class="i"><use href="#i-requests"/></svg>Requests</a>
+      <a href="/api-docs" target="_blank" rel="noopener"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>Tài liệu API ↗</a>
       <a href="#keys" data-page="keys"><svg class="i"><use href="#i-keys"/></svg>API Keys<span class="count" id="nav-keys"></span></a>
     </nav>
     <div class="side-foot">
@@ -628,6 +719,62 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         </div>
       </div>
 
+      <section class="page" id="page-resources" lang="vi" hidden>
+        <div class="page-head">
+          <div class="grow"><h1>Hiệu suất &amp; tài nguyên</h1><div class="sub" id="resource-updated">Đang tải số liệu máy chủ…</div></div>
+          <span class="badge b-mute" role="status" id="resource-pressure">Đang kiểm tra</span>
+        </div>
+        <div class="tiles" id="resource-meters">
+          <div class="panel tile"><div class="k">CPU toàn máy</div><div class="v">—</div><progress max="100" aria-label="CPU toàn máy"></progress></div>
+          <div class="panel tile"><div class="k">RAM toàn máy</div><div class="v">—</div><progress max="100" aria-label="RAM toàn máy"></progress></div>
+          <div class="panel tile"><div class="k">Ổ dữ liệu đã dùng</div><div class="v">—</div><progress max="100" aria-label="Ổ dữ liệu đã dùng"></progress></div>
+        </div>
+        <h2>MuseRouter</h2>
+        <div class="tiles">
+          <div class="panel tile"><div class="k">RAM máy chủ API</div><div class="v" id="resource-process">—</div></div>
+          <div class="panel tile"><div class="k">RAM tiến trình con</div><div class="v" id="resource-children">—</div></div>
+          <div class="panel tile"><div class="k">Đang chạy / giới hạn</div><div class="v" id="resource-active">—</div></div>
+          <div class="panel tile"><div class="k">Đang chờ</div><div class="v" id="resource-waiting">—</div></div>
+        </div>
+        <h2>Điều phối tác vụ</h2>
+        <form id="resource-form" class="panel pad">
+          <fieldset disabled>
+            <div class="fields">
+              <label>Chế độ
+                <select name="mode">
+                  <option value="auto">Tự động theo RAM</option>
+                  <option value="ultra">Siêu tiết kiệm · 1 tác vụ, 15 giây</option>
+                  <option value="eco">Tiết kiệm · 2 tác vụ, 30 giây</option>
+                  <option value="balanced">Cân bằng · 4 tác vụ, 60 giây</option>
+                  <option value="high">Hiệu suất cao · 8 tác vụ, 180 giây</option>
+                  <option value="turbo">Tối đa (20 luồng) · 20 tác vụ, 20 giây</option>
+                  <option value="custom">Tùy chỉnh</option>
+                </select>
+                <small>Hai thông số là số tác vụ tối đa và thời gian giữ tab nhàn rỗi.</small>
+              </label>
+              <label>Ngưỡng RAM mềm (MB)
+                <input type="number" name="ram_mb" required min="0" max="1048576">
+                <small>Tính cả tiến trình con. Đặt 0 để tắt ngưỡng riêng.</small>
+              </label>
+            </div>
+            <div class="fields block" id="resource-custom" hidden>
+              <label>Số tác vụ đồng thời<input type="number" name="max_concurrent" min="1" max="32" required></label>
+              <label>Giữ tab nhàn rỗi (giây)<input type="number" name="idle_seconds" min="0" max="3600" required><small>Đặt 0 để tắt tự đóng tab.</small></label>
+            </div>
+            <p class="infobox" id="resource-current"></p>
+            <div class="row">
+              <button type="submit" class="btn primary">Lưu cài đặt</button>
+              <button type="button" id="resource-revert" class="btn">Hoàn tác</button>
+              <small>Khi máy quá tải, MuseRouter hạn chế tác vụ mới và giữ nguyên tác vụ đang chạy.</small>
+            </div>
+          </fieldset>
+        </form>
+        <h2>Dung lượng lưu trữ</h2>
+        <div class="panel pad row"><button class="btn" type="button" id="resource-cleanup">Dọn tệp hết hạn</button>
+          <span class="muted">Chỉ xóa ảnh và video đã quá thời hạn lưu trên máy chủ.</span>
+        </div>
+      </section>
+
       <!-- overview -->
       <section class="page" id="page-overview" hidden>
         <div class="page-head">
@@ -674,16 +821,17 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       <!-- accounts -->
       <section class="page" id="page-accounts" hidden>
         <div class="page-head">
-          <div class="grow"><h1>Account Pool</h1><div class="sub">Tài khoản muse.ai đang dùng. Tài khoản hết quota sẽ tự quay lại sau thời gian nghỉ.</div></div>
+          <div class="grow"><h1>Account Pool</h1><div class="sub">Tài khoản muse.ai và Gemini đang dùng. Tài khoản hết quota sẽ tự quay lại sau thời gian nghỉ.</div></div>
           <div class="tools">
             <button class="btn" id="acc-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Làm mới</button>
             <button class="btn primary" id="acc-browser-login" type="button">+ Đăng nhập Muse</button>
+            <button class="btn primary" id="gem-add" type="button" hidden>+ Đăng nhập Gemini</button>
             <a class="btn" href="#cookie" style="text-decoration:none;color:inherit">Thêm tài khoản</a>
             <button class="btn primary" id="acc-keepalive" type="button">Keep-alive tất cả</button>
           </div>
         </div>
         <div class="tiles" id="pool-requests"></div>
-        <div class="tiles pool" id="pool-accounts"></div>
+        <div class="tiles pool" id="pool-accounts" role="group" aria-label="Lọc tài khoản theo trạng thái, các nhóm có thể trùng nhau"></div>
         <div class="panel swarm-mon" id="swarm-monitor">
           <div class="swarm-head">
             <span class="swarm-title">⚡ Live Monitor (Swarm)</span>
@@ -702,7 +850,19 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
             <div class="empty">Chưa có sự kiện nào.</div>
           </div>
         </div>
-        <div class="summary" id="acc-summary"></div>
+        <div id="gem-section" hidden>
+          <h2>Tài khoản Gemini <span class="badge plain b-mute mono" id="gem-count"></span></h2>
+          <div class="cards" id="gem-accounts"></div>
+          <details id="gem-hidden" hidden style="margin-top:10px"><summary style="cursor:pointer" id="gem-hidden-title"></summary>
+            <div class="cards" id="gem-hidden-accounts" style="margin-top:10px"></div></details>
+          <h2>Tài khoản Muse</h2>
+        </div>
+        <div class="pool-tools">
+          <div class="summary" id="acc-summary"></div>
+          <label><input type="search" id="acc-search" placeholder="Tìm theo tên hoặc mã tài khoản" aria-label="Tìm tên tài khoản" maxlength="120" autocomplete="off" aria-controls="accounts"></label>
+          <span id="acc-shown" role="status"></span>
+          <button type="button" class="btn sm" id="acc-clear" hidden>Xóa bộ lọc</button>
+        </div>
         <div class="cards" id="accounts"></div>
         <h2>Yêu cầu gần đây</h2>
         <div class="panel"><div class="list" id="pool-recent"></div></div>
@@ -716,7 +876,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           <label class="f">BASE URL (địa chỉ endpoint)<span class="copyrow"><input type="text" id="cn-base" readonly><button class="btn" type="button" data-copy="cn-base">Sao chép</button></span></label>
           <label class="f block">API Key dùng cho client<span class="copyrow"><input type="password" id="cn-key" readonly placeholder="Bấm «Tạo key mới». Key chỉ hiện một lần."><button class="btn" type="button" data-show="cn-key">Hiện</button><button class="btn" type="button" data-copy="cn-key">Sao chép</button><button class="btn primary" type="button" id="cn-new">Tạo key mới</button></span></label>
           <p class="muted" style="font-size:12.5px">Server chỉ lưu mã băm của key nên không hiện lại được key cũ. Quản lý và thu hồi ở trang <a class="link" href="#keys">API Keys</a>. Key tạo ở đây <b>chỉ dùng để gọi <span class="mono">/v1/*</span></b>, không dùng được cho extension hay đăng nhập dashboard: hai chỗ đó cần <b>Admin key</b>, là nội dung file <span class="mono">data/api_key</span> cạnh phần mềm (hoặc <span class="mono">MUSE2API_ADMIN_KEY</span>).</p>
-          <p style="font-size:13px">Model: <span class="mono" id="cn-models">muse-spark (chat), muse-image (ảnh), muse-video (video)</span></p>
+          <p style="font-size:13px">Model: <span class="mono" id="cn-models">muse-spark (chat), muse-image (ảnh), muse (video). V2: xem khả năng theo phiên ở Test API.</span></p>
         </div>
       </section>
 
@@ -735,7 +895,10 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <form class="bulk-import panel pad block" id="manual-import" autocomplete="off">
           <h2><svg class="i"><use href="#i-overview"/></svg>Cách 2: Nhập riêng từng Cookie</h2>
           <p class="lead">Cookie bắt buộc: hatch_sess. hatch_vml, hatch_native_auth_device và hatch_gw là tùy chọn, thiếu vẫn dùng được.</p>
-          <label class="f">Nhãn account<input type="text" name="label" placeholder="vd: acc-manual"></label>
+          <div class="fields" style="margin-bottom:8px">
+            <label class="f">Nhãn account<input type="text" name="label" placeholder="vd: acc-manual"></label>
+            <label class="f">Mức ưu tiên<select name="priority"><option value="1">Mức 1 — Cao nhất (dùng trước)</option><option value="2">Mức 2 — Cao</option><option value="3" selected>Mức 3 — Bình thường</option><option value="4">Mức 4 — Thấp</option><option value="5">Mức 5 — Dự phòng</option></select></label>
+          </div>
           <div class="cookie-grid">
             <label class="f">hatch_sess<input type="text" name="hatch_sess" placeholder="Dán giá trị hatch_sess" spellcheck="false" required></label>
             <label class="f">hatch_gw (tùy chọn)<input type="text" name="hatch_gw" placeholder="Dán giá trị hatch_gw (có thể bỏ trống)" spellcheck="false"></label>
@@ -750,7 +913,10 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <div class="bulk-import panel pad block" id="bulk-import">
           <h2 style="margin-top:0">Cách 3: Dán nhiều tài khoản</h2>
           <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Paste cookie strings here, one account per line, as <span class="mono">name | hatch_sess=...; hatch_gw=...;</span> or a bare cookie string. Sent to <span class="mono">/admin/accounts/import</span>.</p>
-          <label class="f" style="margin-bottom:8px">Proxy cho các tài khoản này<select id="bulk-proxy" data-proxy-pick></select></label>
+          <div class="fields" style="margin-bottom:8px">
+            <label class="f">Proxy cho các tài khoản này<select id="bulk-proxy" data-proxy-pick></select></label>
+            <label class="f">Mức ưu tiên<select id="bulk-priority"><option value="1">Mức 1 — Cao nhất (dùng trước)</option><option value="2">Mức 2 — Cao</option><option value="3" selected>Mức 3 — Bình thường</option><option value="4">Mức 4 — Thấp</option><option value="5">Mức 5 — Dự phòng</option></select></label>
+          </div>
           <textarea id="bulk-cookies" placeholder="acc-01 | hatch_sess=...; hatch_gw=...; hatch_vml=...&#10;acc-02 | hatch_sess=...; hatch_gw=...;"></textarea>
           <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
             <button class="btn primary" id="bulk-import-btn" type="button">Import</button>
@@ -852,7 +1018,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       <!-- keys -->
       <section class="page" id="page-chat" hidden>
         <div class="page-head">
-          <div class="grow"><h1>Test API</h1><div class="sub">Thử API: chat, tạo ảnh (tối đa 4 ảnh tham chiếu) và tạo video. Hỗ trợ kéo-thả ảnh &amp; dán <span class="mono">Ctrl+V</span>.</div></div>
+          <div class="grow"><h1>Test API</h1><div class="sub">Chọn model và xem giới hạn trước khi tạo ảnh hoặc video. Kéo thả tệp hoặc dán ảnh bằng <span class="mono">Ctrl+V</span>.</div></div>
           <div class="tools"><button class="btn" id="chat-new" type="button">Cuộc trò chuyện mới</button></div>
         </div>
         <div class="panel" id="chat-panel">
@@ -863,29 +1029,28 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           </div>
           <div class="chatlog" id="chat-log" aria-live="polite"></div>
           <form class="composer" id="chat-form">
-            <div class="drop-hint">Thả ảnh vào đây để đính kèm</div>
+            <div class="drop-hint">Thả tệp vào đây để xem trước</div>
+            <div class="row" id="media-options" hidden>
+              <label>Model <select id="chat-model" aria-label="Model tạo nội dung"></select></label>
+              <label>Tỉ lệ <select id="chat-ratio" aria-label="Tỉ lệ khung hình"></select></label>
+              <label id="chat-time">Thời lượng <select id="chat-duration" aria-label="Thời lượng video"></select></label>
+              <button type="button" class="btn sm" id="chat-refresh">Kiểm tra khả năng</button>
+              <button type="button" class="btn sm" id="chat-example">Mẫu API</button>
+              <a class="link" href="/docs" target="_blank" rel="noopener noreferrer">Đặc tả OpenAPI</a>
+            </div>
+            <div id="media-state" class="media-note" role="status" hidden></div>
+            <div id="media-pending" class="media-note" hidden>
+              <span id="pending-note"></span>
+              <button class="btn sm" id="pending-check" type="button">Đối soát lại</button>
+              <button class="btn sm" id="pending-leave" type="button">Dừng theo dõi</button>
+            </div>
             <div class="attach-bar" id="chat-attach-bar" hidden></div>
-            <textarea id="chat-input" placeholder="Nhập nội dung… (Enter để gửi, Shift+Enter xuống dòng, Ctrl+V dán ảnh)" aria-label="Nội dung"></textarea>
+            <textarea id="chat-input" placeholder="Nhập nội dung…" aria-label="Nội dung"></textarea>
             <div class="row">
-              <select id="chat-img-size" aria-label="Tỉ lệ ảnh" hidden>
-                <option value="1:1">1:1</option>
-                <option value="9:16">9:16</option>
-                <option value="16:9">16:9</option>
-                <option value="4:3">4:3</option>
-                <option value="3:4">3:4</option>
-              </select>
-              <select id="chat-vid-size" aria-label="Tỉ lệ video" hidden>
-                <option value="9:16">9:16</option>
-                <option value="16:9">16:9</option>
-                <option value="1:1">1:1</option>
-              </select>
-              <select id="chat-vid-dur" aria-label="Thời lượng video" hidden>
-                <option value="3">3s</option>
-                <option value="5" selected>5s</option>
-                <option value="10">10s</option>
-              </select>
-              <button type="button" class="btn sm" id="chat-pick-btn">📎 Đính kèm ảnh</button>
-              <input type="file" id="chat-file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime" multiple hidden aria-label="Đính kèm ảnh hoặc video">
+              <button type="button" class="btn sm" id="chat-pick-btn">Đính kèm</button>
+              <button type="button" class="btn sm" data-pick-kind="video" hidden>Thêm video</button>
+              <button type="button" class="btn sm" data-pick-kind="audio" hidden>Thêm audio</button>
+              <input type="file" id="chat-file" multiple hidden aria-label="Đính kèm tệp">
               <span class="attach-count" id="chat-attach-count"></span>
               <span class="spacer"></span>
               <button class="btn primary" id="chat-send" type="submit">Gửi</button>
@@ -917,6 +1082,30 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       </section>
 
       <!-- requests -->
+      <section class="page" id="page-errors" lang="vi" hidden>
+        <div class="page-head">
+          <div class="grow"><h1>Báo cáo lỗi</h1><div class="sub">Lỗi của từng tài khoản, kể cả khi yêu cầu đã được tài khoản khác làm thay. Tự cập nhật.</div></div>
+          <div class="tools">
+            <select id="err-days" aria-label="Khoảng thời gian"><option value="1">24 giờ qua</option><option value="7" selected>7 ngày qua</option><option value="30">30 ngày qua</option></select>
+          </div>
+        </div>
+        <div class="tiles" id="err-tiles" style="margin-bottom:12px"></div>
+        <h2>Cần chú ý ngay</h2>
+        <div class="panel"><div class="list" id="err-now"></div></div>
+        <h2>Tổng hợp theo loại lỗi</h2>
+        <div class="panel"><div class="tablewrap"><table>
+          <thead><tr><th>Loại lỗi</th><th class="num">Số lần</th><th>Tài khoản</th><th>Lần cuối</th><th class="hide-sm">Nên làm gì</th></tr></thead>
+          <tbody id="err-kinds"></tbody></table></div></div>
+        <h2>Nhật ký</h2>
+        <div class="filters">
+          <select id="err-provider" aria-label="Nguồn"><option value="">Gemini và Muse</option><option value="gemini">Gemini</option><option value="muse">Muse</option></select>
+          <select id="err-account" aria-label="Tài khoản"></select>
+        </div>
+        <div class="panel"><div class="tablewrap"><table>
+          <thead><tr><th>Lúc</th><th>Tài khoản</th><th>Sự việc</th><th>Chi tiết</th></tr></thead>
+          <tbody id="err-body"></tbody></table></div></div>
+      </section>
+
       <section class="page" id="page-requests" hidden>
         <div class="page-head">
           <div class="grow"><h1>Requests</h1><div class="sub">A log of each request to <span class="mono">/v1/*</span>. Click a row for details.</div></div>
@@ -972,10 +1161,10 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   const STORE = "muse2api.adminKey";
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-  const PAGES = {overview: "Tổng quan", accounts: "Account Pool", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests"};
+  const PAGES = {overview: "Tổng quan", resources: "Hiệu suất", accounts: "Account Pool", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests", errors: "Báo cáo lỗi"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
-    accounts: [], videoTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {},
+    accounts: [], gemini: null, videoTests: {}, chatTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {},
     license: null, updateInfo: null, timer: null, modalOpen: false,
     swarm: { status: "idle", es: null, reconnectTimer: null, activeJobs: [], events: [] },
   };
@@ -1028,9 +1217,11 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const [cls, txt] = TASK_BADGE[r.task_status] || ["b-info", "running"];
     return ` <span class="badge plain ${cls}">${esc(txt)}</span>`;
   }
+  // state.gemini is null while Gemini is off on the server.
+  const allAccounts = () => [...state.accounts, ...(state.gemini || [])];
   function accountLabel(id) {
     if (!id) return "";
-    const a = state.accounts.find((x) => x.id === id);
+    const a = allAccounts().find((x) => x.id === id);
     return a && a.label ? a.label : id;
   }
   function keyLabel(id, fallback) {
@@ -1174,6 +1365,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       const pool = st.accounts || {}, drv = st.driver || {};
       sub = `${fmtNum(pool.available)}/${fmtNum(pool.total)} accounts ready`;
       if (drv.ok === false) { cls = "err"; text = "Driver error"; sub = `driver ${drv.driver || ""}`; }
+      else if (state.poolAvailability?.state === "unavailable") { cls = "warn"; text = "Pool chưa khả dụng"; sub = "Xem lý do trong Tài khoản"; }
+      else if (state.poolAvailability?.state === "unknown") { cls = "warn"; text = "Chưa xác minh pool"; sub = "Xem trạng thái trong Tài khoản"; }
       else if (!pool.total) { cls = "warn"; text = "No accounts"; }
       else if (!pool.available) { cls = "warn"; text = "No account is ready"; }
       else if (pool.available < pool.total) { text = "Healthy"; }
@@ -1188,18 +1381,27 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     $("#top-dot").title = `${text} · ${sub}`;
   }
 
+  let accountsRequest = 0;
   async function loadAccounts() {
+    const request = ++accountsRequest;
     let st, acc;
     try { [st, acc] = await Promise.all([api("/admin/status"), api("/admin/accounts")]); }
     catch (e) { if (!(e instanceof AuthError)) updateHealth(null, true); throw e; }
+    if (request !== accountsRequest) return st;
     state.capabilities = st.capabilities || {};
     state.accounts = acc.data || [];
+    poolView.meta = acc.probes || {};
+    poolView.tick = performance.now();
+    state.poolAvailability = acc.availability;
+    const gemini = st.features?.gemini_enabled ? (await api("/admin/gemini/accounts")).data || [] : null;
+    if (request !== accountsRequest) return st;
+    state.gemini = gemini;
     await loadProxies();
     state.pool = st.accounts || {};
     $("#version").textContent = `AI Gateway · v${st.version} · ${(st.driver && st.driver.driver) || ""}`;
     updateHealth(st);
-    const t = now();
-    const ready = state.accounts.filter((a) => accState(a, t).cls === "ok").length, total = state.accounts.length;
+    const t = poolClock();
+    const ready = allAccounts().filter((a) => accState(a, t).cls === "ok").length, total = allAccounts().length;
     const nav = $("#nav-accounts");
     nav.textContent = total ? (ready < total ? `${ready}/${total}` : total) : "";
     nav.classList.toggle("warn", ready < total);
@@ -1229,6 +1431,30 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     return option("", "Đi trực tiếp (không proxy)")
       + state.proxies.map((p) => option(p.id, p.last_test && !p.last_test.ok ? `${p.name} (test lỗi)` : p.name)).join("")
       + (missing ? option(current, `Không tìm thấy ${current}`) : "");
+  }
+  const PRIORITY_LABELS = {
+    1: "Mức 1 — Cao nhất (dùng trước)",
+    2: "Mức 2 — Cao",
+    3: "Mức 3 — Bình thường",
+    4: "Mức 4 — Thấp",
+    5: "Mức 5 — Dự phòng",
+  };
+  function priorityLevel(a) {
+    return Math.min(5, Math.max(1, Number(a?.priority) || 3));
+  }
+  function priorityOptions(current = 3) {
+    const val = Math.min(5, Math.max(1, Number(current) || 3));
+    return [1, 2, 3, 4, 5].map((lvl) =>
+      `<option value="${lvl}"${lvl === val ? " selected" : ""}>${esc(PRIORITY_LABELS[lvl])}</option>`
+    ).join("");
+  }
+  function priorityBadge(a) {
+    const lvl = priorityLevel(a);
+    const cls = lvl === 1 ? "b-prio1" : lvl === 2 ? "b-prio2" : lvl >= 4 ? "b-mute" : "b-prio3";
+    return `<span class="badge plain ${cls}" title="${esc(PRIORITY_LABELS[lvl])}">Ưu tiên ${lvl}</span>`;
+  }
+  function priorityRow(a) {
+    return `<label class="f" style="margin:10px 12px 0">Mức ưu tiên<select data-act="priority">${priorityOptions(a.priority)}</select></label>`;
   }
   function proxyRow(a) {
     return `<label class="f" style="margin:10px 12px 0">Proxy<select data-act="proxy">${proxyOptions(a.proxy_id || "")}</select></label>`;
@@ -1533,14 +1759,192 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
 
   // ---- accounts ----
   const isQuota = (a) => /quota|credit|out of (usage|messages)|limit reached|exhaust/i.test(a.last_error || "");
+  const readinessReasons = {
+    account: "Có dấu hiệu lỗi riêng của tài khoản.",
+    profile_required: "Hãy hoàn tất hồ sơ trên Muse. Không cần đổi cookie.",
+    network: "Chưa kiểm tra được qua kết nối mạng. Không kết luận tài khoản lỗi.",
+    provider: "Chưa kiểm tra được qua dịch vụ Muse. Không kết luận tài khoản lỗi.",
+    unknown: "Chưa đủ thông tin để xác định nguyên nhân.",
+  };
+  const healthTimestamp = (value) => typeof value === "number" && Number.isFinite(value) &&
+    value > 0 && value < 8.64e12 ? fullTime(value) : "—";
+
+  function accountReadiness(a) {
+    const r = a.readiness;
+    if (!r || typeof r !== "object") return "";
+    const states = {
+      eligible: "Phiên đủ điều kiện tại lần kiểm tra",
+      signed_out: "Đã đăng xuất",
+      challenge: "Cần xác minh phiên",
+      profile_required: "Cần hoàn tất hồ sơ Muse",
+      unknown: "Chưa xác minh được phiên",
+    };
+    const rejected = a.enabled !== false && a.status === "invalid" && !["challenge","profile_required"].includes(r.state);
+    const needsLogin = rejected || r.state === "signed_out";
+    const state = a.enabled === false ? "Đã tắt thủ công" : rejected ? "Muse từ chối phiên đăng nhập" :
+      Object.hasOwn(states,r.state) ? states[r.state] : states.unknown;
+    const reason = needsLogin && a.enabled !== false ?
+      (String(a.last_error || "").includes("HTTP 401") ? "HTTP 401. " : "") +
+      "Đăng nhập lại đúng tài khoản hoặc cập nhật cookie. Hạn cookie trên máy không đảm bảo phiên còn hiệu lực." :
+      Object.hasOwn(readinessReasons, r.reason) ? readinessReasons[r.reason] : "";
+    const tone = a.enabled === false ? "session-off" : needsLogin ? "session-error" :
+      r.state === "eligible" && a.status !== "cooling" ? "session-ready" : "session-wait";
+    return `<div class="reason ${tone}">
+      <strong>${esc(state)}</strong>${reason ? `<div>${esc(reason)}</div>` : ""}
+      <div>Kiểm tra gần nhất: ${esc(healthTimestamp(r.checked_at))}</div>
+      <div>Lần kiểm tra tiếp theo (ước tính): ${esc(a.enabled === false ? "—" : healthTimestamp(r.next_probe_at))}</div>
+      <div>Khôi phục gần nhất: ${esc(healthTimestamp(r.last_recovered_at))}</div>
+    </div>`;
+  }
+
+  function poolAvailability(availability, accounts = []) {
+    if (!availability || availability.state === "ready") return "";
+    const ramWait = accounts.filter(a => a.readiness?.deferred_reason === "ram" &&
+      !a.readiness.paused && !a.readiness.probing && a.status !== "disabled").length;
+    if (ramWait && availability.reason === "unknown") {
+      return `<p class="reason warn" role="status"><strong>${ramWait} tài khoản đang chờ kiểm tra do thiếu RAM.</strong> Giải phóng bộ nhớ để RAM xuống dưới 85% và kiểm tra giới hạn RAM của MuseRouter. Hệ thống sẽ tự kiểm tra lại.</p>`;
+    }
+    const state = availability.state === "unavailable" ? "Pool chưa khả dụng" : "Chưa xác minh được trạng thái pool";
+    const reason = ({
+      network: "Có dấu hiệu gián đoạn kết nối chung.",
+      provider: "Có dấu hiệu gián đoạn dịch vụ Muse.",
+      account: "Không có phiên tài khoản đủ điều kiện.",
+      profile_required: "Cần hoàn tất hồ sơ Muse.",
+    });
+    const explanation = Object.hasOwn(reason, availability.reason) ? reason[availability.reason] : "Chưa đủ thông tin để xác định nguyên nhân.";
+    const delay = availability.retry_after_seconds;
+    return `<p class="reason" role="status"><strong>${esc(state)}</strong> · ${esc(explanation)} ${typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? "Kiểm tra lại sau khoảng "+esc(countdown(delay))+"." : ""}</p>`;
+  }
+  // What a Gemini account ran out of: "all", "video" (it still chats) or "".
+  function geminiOut(a, t) {
+    const q = a.meta?.quota || {};
+    if (q.all_used && a.cooldown_until > t) return "all";
+    return q.video_locked && (a.meta.kind_blocked_until?.video || 0) > t ? "video" : "";
+  }
   function accState(a, t) {
-    if (!a.enabled) return {key: "disabled", label: "disabled", cls: "mute", badge: "b-mute"};
-    if (a.status === "invalid") return {key: "invalid", label: "session error", cls: "err", badge: "b-err"};
+    if (a.meta?.signed_in === false) return {key: "invalid", label: "Chờ đăng nhập", cls: "warn", badge: "b-warn"};
+    if (!a.enabled) return {key: "disabled", label: "Đã tắt", cls: "mute", badge: "b-mute"};
+    if (a.readiness?.state === "profile_required") return {key: "invalid", label: "Cần hoàn tất hồ sơ Muse", cls: "warn", badge: "b-warn"};
+    if (a.status === "invalid") return {key: "invalid", label: a.readiness?.state === "challenge" ? "Cần xác minh" : "Cần đăng nhập lại", cls: "err", badge: "b-err"};
+    if (geminiOut(a, t)) return {key: "quota", label: geminiOut(a, t) === "all" ? "Hết hạn mức" : "Hết lượt video", cls: "warn", badge: "b-warn"};
     if (a.status === "cooling" && a.cooldown_until > t) {
       return isQuota(a) ? {key: "quota", label: "out of quota", cls: "warn", badge: "b-warn"}
         : {key: "cooling", label: "cooling down", cls: "info", badge: "b-info"};
     }
+    if (a.readiness?.state === "signed_out" || a.readiness?.state === "challenge") {
+      return {key: "invalid", label: a.readiness.state === "signed_out" ? "Đã đăng xuất" : "Cần xác minh", cls: "err", badge: "b-err"};
+    }
+    if (a.readiness && a.readiness.state !== "eligible") return {key: "unknown", label: "Chưa xác minh", cls: "info", badge: "b-info"};
     return {key: "active", label: "active", cls: "ok", badge: "b-ok"};
+  }
+
+  // Every counter and filter is derived from the same authenticated snapshot.
+  // A session check does not grant a particular media model, file type or quota.
+  const poolFilters = {
+    all: ["Tổng tài khoản", () => true],
+    video: ["Nhận được video", a => a.readiness?.video_ready === true],
+    busy: ["Đang dùng", a => a.readiness?.busy === true],
+    waiting: ["Chờ xác minh", a => a.enabled && !!a.readiness &&
+      !!(a.readiness.manual || a.readiness.probing || a.readiness.expired || a.readiness.state === "unknown")],
+    overdue: ["Quá hạn", a => a.readiness?.overdue === true],
+    probing: ["Tab kiểm tra", a => a.readiness?.probing === true],
+  };
+  const holdReasons = {
+    ram: "Thiếu RAM", cpu: "CPU đang bận", customers: "Đang ưu tiên khách", capacity: "Chờ tài nguyên",
+    probe_busy: "Chờ tab kiểm tra", login: "Đang đổi phiên", renewal: "Đang gia hạn",
+    busy: "Tài khoản đang dùng", backlog: "Chờ lượt kiểm tra", paused: "Đã tạm dừng",
+  };
+  const probeReasons = {
+    account: "Cần kiểm tra tài khoản", network: "Mất kết nối mạng", provider: "Chưa kết nối được Muse",
+    expired: "Bằng chứng đã hết hạn", unknown: "Chưa đủ thông tin", profile_required: "Cần hoàn tất hồ sơ",
+    challenge: "Cần xác minh", signed_out: "Đã đăng xuất",
+  };
+  const probeEvents = {
+    scheduled: "Đã xếp lịch", checking: "Bắt đầu kiểm tra", deferred: "Hoãn",
+    eligible: "Phiên hợp lệ", unknown: "Chưa xác minh", signed_out: "Đã đăng xuất",
+    challenge: "Cần xác minh", profile_required: "Thiếu hồ sơ", generation: "Tạo thành công",
+    paused: "Tạm dừng", resumed: "Tiếp tục",
+  };
+  const enumText = (map, key, fallback = "") => typeof key === "string" && Object.hasOwn(map, key) ? map[key] : fallback;
+  const countValue = n => Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  const foldName = text => String(text || "").toLocaleLowerCase("vi").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/đ/g,"d").trim();
+  function probePhase(a, t) {
+    const r = a.readiness;
+    const status = (phase,label,badge) => ({phase,label,badge});
+    if (!a.enabled) return status("off","Đã tắt","b-mute");
+    if (r.state === "profile_required") return status("waiting","Cần bổ sung hồ sơ","b-verify");
+    if (r.state === "challenge") return status("waiting","Cần xác minh","b-verify");
+    if (r.state === "signed_out" || a.status === "invalid") return status("login","Cần đăng nhập","b-err");
+    if (r.busy) return status("busy","Đang dùng","b-info");
+    if (r.probing) return status("waiting","Đang kiểm tra","b-verify");
+    if (r.video_blocked || (a.status === "cooling" && a.cooldown_until > t)) return status("rest","Tạm nghỉ","b-rest");
+    if (r.state !== "eligible" || r.fresh === false) return status("waiting","Đang xác minh lại","b-verify");
+    return status("ready","Sẵn sàng","b-ok");
+  }
+  function probeLabel(a, phase) {
+    const r = a.readiness;
+    if (phase === "off") return "Đã tắt thủ công";
+    if (phase === "login") return "Đăng nhập lại đúng tài khoản trên Muse.";
+    if (r.state === "profile_required") return "Mở Muse để hoàn tất hồ sơ. Không cần đổi cookie.";
+    if (r.state === "challenge") return r.evidence?.challenge_ui ?
+      "Hoàn tất bước xác minh hoặc CAPTCHA trên Muse." : "Xác minh phiên trên Muse, sau đó kiểm tra lại.";
+    if (r.state === "eligible" && r.fresh !== false) {
+      if (r.video_blocked) return "Phiên hợp lệ · Video tạm khóa";
+      return "Phiên hợp lệ · " + (r.video_ready ? "Nhận được video" : r.busy ? "Đang bận" : "Chưa nhận video");
+    }
+    const reason = enumText(probeReasons, r.reason, r.checked_at ? "Chưa đủ thông tin" : "Chờ lần kiểm tra đầu");
+    return reason + (countValue(r.failures) ? " · " + r.failures + " lần" : "");
+  }
+  function probeClock(a, t) {
+    const r = a.readiness;
+    if (!a.enabled) return "Không xếp lịch";
+    if (r.paused) return "Đã tạm dừng kiểm tra";
+    if (r.probing) return "Tab kiểm tra đang mở";
+    const hold = enumText(holdReasons, r.deferred_reason);
+    const hasDue = Number.isFinite(r.next_probe_at);
+    if (r.manual || r.overdue || (hasDue && r.next_probe_at <= t)) {
+      return hold || (r.busy ? "Đang ưu tiên khách" : r.manual ? "Đã xếp lịch" : "Đã đến hạn · chờ tài nguyên");
+    }
+    if (!hasDue) return hold || "Chưa có lịch";
+    const left = Math.ceil(r.next_probe_at - t);
+    return (r.failures ? "Thử lại sau " : "Kiểm tra sau ") + (left < 60 ? left + " giây" : countdown(left));
+  }
+  function probeHistory(r) {
+    return (Array.isArray(r.history) ? r.history : []).slice(-8).reverse().map(item => {
+      const event = enumText(probeEvents,item?.event);
+      const reason = enumText(holdReasons,item?.reason) || enumText(probeReasons,item?.reason);
+      if (!event) return "";
+      const time = healthTimestamp(item.at);
+      return `<li><time title="${esc(time)}">${esc(time === "—" ? time : new Date(item.at * 1000).toLocaleTimeString("vi-VN",{hour12:false}))}</time><span>${esc(event)}${reason ? " · "+esc(reason) : ""}</span></li>`;
+    }).join("") || "<li>Chưa có sự kiện</li>";
+  }
+  function probePanel(a, t, open, pending) {
+    const r = a.readiness, phase = probePhase(a,t).phase;
+    const row = (label, value) => `<div class="acc-row"><span>${label}</span><b>${esc(value)}</b></div>`;
+    const pausedHint = "Tạm dừng kiểm tra không tắt tài khoản và không kéo dài hiệu lực của bằng chứng.";
+    const disabled = !a.enabled || pending;
+    const blocked = disabled || r.paused || r.busy || ["login","renewal"].includes(r.deferred_reason);
+    const detail = `<div class="probe-details" ${open ? "" : "hidden"}>
+      ${row("Thành công gần nhất",healthTimestamp(r.last_success_at))}
+      ${row("Kiểm tra gần nhất",healthTimestamp(r.checked_at))}
+      ${row("Thời điểm đến hạn",!a.enabled || r.paused ? "—" : healthTimestamp(r.next_probe_at))}
+      ${row("Lỗi liên tiếp",countValue(r.failures))}
+      ${row("Lý do hoãn",r.paused ? "Đã tạm dừng" : enumText(holdReasons,r.deferred_reason,"—"))}
+      ${row("Khôi phục gần nhất",healthTimestamp(r.last_recovered_at))}
+      ${row("Luồng đang dùng",countValue(r.inflight))}
+      ${row("Nhận video",r.video_ready ? "Có" : "Không")}
+      <div>${pausedHint} Khả năng nhận video không xác nhận model V2.</div>
+      <strong>Nhật ký phiên</strong><ul>${probeHistory(r)}</ul>
+    </div>`;
+    return `<div class="probe-wrap">
+      <div class="probe-line"><strong>${esc(probeLabel(a,phase))}</strong><span data-probe-time>${esc(probeClock(a,t))}</span></div>
+      ${r.paused && a.enabled ? "<div>Bằng chứng vẫn hết hạn theo lịch.</div>" : ""}
+      <div class="probe-actions">
+        <button type="button" class="btn sm" data-act="probe" title="Chỉ xếp lịch đọc trạng thái, không gia hạn hoặc tạo nội dung" ${blocked ? "disabled" : ""}>Kiểm tra phiên ngay</button>
+        <button type="button" class="btn sm ghost" data-act="probe-details" aria-expanded="${open}">Chi tiết</button>
+        <button type="button" class="btn sm ghost" data-act="probe-${r.paused ? "resume" : "pause"}" title="${pausedHint}" ${disabled ? "disabled" : ""}>${r.paused ? "Tiếp tục kiểm tra" : "Tạm dừng kiểm tra"}</button>
+      </div>${detail}
+    </div>`;
   }
 
   // ---- quota & expiry helpers ----
@@ -1613,10 +2017,11 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const t = state.videoTests[a.id];
     if (!t) return "";
     const line = (cls, label, rest = "") => `<div class="cookie-exp video-test"><span class="badge plain ${cls}">${label}</span>${rest}</div>`;
-    if (t.status === "running") return line("b-warn", "Đang tạo video 3s…", "<span>có thể mất vài phút</span>");
+    if (t.status === "running") return line("b-warn", t.queued ? "Đang xếp hàng" : "Chờ video 3s…",
+      `<span data-video-elapsed>${esc(t.elapsed || "Đang kết nối…")}</span>`);
     if (t.status === "succeeded") return line("b-ok", "Tạo video OK", `<a class="link" href="${esc(t.url)}" target="_blank" rel="noopener">Xem video</a>`);
     if (t.status === "cancelled") return line("b-warn", "Đã hủy test video");
-    return line("b-err", "Test video lỗi", `<span>${esc(t.error)}</span>`);
+    return line("b-err", "Test video lỗi", t.error && t.error !== a.last_error ? `<span>${esc(t.error)}</span>` : "");
   }
 
   async function watchVideoTest(accountId, taskId) {
@@ -1625,7 +2030,16 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         await new Promise((done) => setTimeout(done, 3000));
         const task = (await api("/admin/tasks?limit=500")).data.find((x) => x.id === taskId);
         if (!task) break;
-        if (task.status === "queued" || task.status === "running") continue;
+        if (task.status === "queued" || task.status === "running") {
+          const elapsed = fmtElapsedSec(task.created_at);
+          state.videoTests[accountId] = {status: "running", queued: task.status === "queued", elapsed};
+          const line = document.querySelector(`[data-id="${CSS.escape(accountId)}"] [data-video-elapsed]`);
+          if (line) {
+            line.textContent = elapsed;
+            line.previousElementSibling.textContent = task.status === "queued" ? "Đang xếp hàng" : "Chờ video 3s…";
+          }
+          continue;
+        }
         state.videoTests[accountId] = {status: task.status, url: task.result?.url, error: task.error?.message || ""};
         await loadAccountsPage();
         return;
@@ -1657,7 +2071,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     }
   }
 
-  async function renameAccount(id, current) {
+  async function renameAccount(id, current, path = `/admin/accounts/${encodeURIComponent(id)}`) {
     const label = await modal({
       title: "Đổi tên tài khoản",
       body: `<label class="f">Nhãn mới<input type="text" id="acc-label" maxlength="100" value="${esc(current)}" autocomplete="off"></label>`,
@@ -1666,7 +2080,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
          check: (v) => v ? "" : "Hãy nhập tên."}],
     });
     if (!label) return false;
-    await api(`/admin/accounts/${encodeURIComponent(id)}`, {method: "PATCH", body: {label}});
+    await api(path, {method: "PATCH", body: {label}});
     toast("Đã đổi tên");
     return true;
   }
@@ -1691,18 +2105,134 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     return true;
   }
 
+  const poolViewKey = "muse2api.poolView";
+  const poolView = {filter:"all", search:"", open:new Set(), pending:new Set(), scroll:null, tick:0, meta:{}};
+  function rememberPool(scroll) {
+    try {
+      sessionStorage.setItem(poolViewKey,JSON.stringify({
+        filter:poolView.filter, search:poolView.search, open:[...poolView.open], scroll,
+      }));
+    } catch {}
+  }
+  function restorePool() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(poolViewKey));
+      if (typeof saved?.search === "string") poolView.search = saved.search.slice(0,120);
+      if (typeof saved?.filter === "string" && Object.hasOwn(poolFilters,saved.filter)) poolView.filter = saved.filter;
+      if (Array.isArray(saved?.open)) poolView.open = new Set(saved.open.filter(id => typeof id === "string"));
+      if (Number.isFinite(saved?.scroll) && saved.scroll >= 0) poolView.scroll = saved.scroll;
+    } catch {}
+    $("#acc-search").value = poolView.search;
+  }
+  restorePool();
+  window.addEventListener("pagehide", () => {
+    if (state.page === "accounts" && getKey()) rememberPool(window.scrollY);
+  });
+  function clearPoolView() {
+    try { sessionStorage.removeItem(poolViewKey); } catch {}
+    poolView.open.clear(); poolView.filter = "all"; poolView.scroll = null;
+    $("#acc-search").value = poolView.search = "";
+  }
+  function poolClock() {
+    const p = poolView.meta;
+    return Number.isFinite(p.server_time)
+      ? p.server_time + (performance.now() - poolView.tick) / 1000 : now();
+  }
+  function refreshProbeTimers() {
+    const t = poolClock();
+    const byId = new Map(state.accounts.map(a => [a.id,a]));
+    for (const el of $$("#accounts [data-probe-time]")) {
+      const a = byId.get(el.closest("[data-id]").dataset.id);
+      if (a?.readiness) {
+        const label = probeClock(a,t);
+        if (el.textContent !== label) el.textContent = label;
+      }
+    }
+  }
+  function renderPoolFilters() {
+    const p = poolView.meta;
+    const streams = state.accounts.reduce((n,a) => n + countValue(a.readiness?.inflight), 0);
+    for (const btn of $$("#pool-accounts [data-pool-filter]")) {
+      const key = btn.dataset.poolFilter;
+      const count = key === "all" ? allAccounts().length : state.accounts.filter(poolFilters[key][1]).length;
+      const value = key === "probing" && Number.isSafeInteger(p.active) && Number.isSafeInteger(p.limit)
+        ? fmtNum(p.active) + "/" + fmtNum(p.limit) : fmtNum(count);
+      $(".v",btn).textContent = value;
+      if (key === "busy") $("small",btn).textContent = " · " + fmtNum(streams) + " luồng";
+      btn.setAttribute("aria-pressed",String(poolView.filter === key));
+    }
+  }
+  function showPoolList(list) {
+    const focused = document.activeElement?.closest("#accounts [data-act]");
+    const id = focused?.closest("[data-id]")?.dataset.id;
+    const scroll = poolView.scroll ?? window.scrollY;
+    $("#accounts").innerHTML = list.map(accountCard).join("") || (state.accounts.length
+      ? `<div class="panel empty">Không tìm thấy tài khoản phù hợp.</div>`
+      : `<div class="panel empty">No accounts yet. Add one with <span class="mono">POST /admin/accounts</span> or a cookie import.</div>`);
+    if (id) {
+      const card = $$("#accounts [data-id]").find(el => el.dataset.id === id);
+      const action = focused.dataset.act;
+      if (card) $$("[data-act]",card).find(el => el.dataset.act === action ||
+        (["probe-pause","probe-resume"].includes(action) && ["probe-pause","probe-resume"].includes(el.dataset.act)))?.focus({preventScroll:true});
+    }
+    if (state.page === "accounts" && scroll !== window.scrollY) window.scrollTo(0, scroll);
+    $("#acc-shown").textContent = `${list.length}/${state.accounts.length} tài khoản`;
+    $("#acc-clear").hidden = !poolView.search && poolView.filter === "all";
+  }
+  function setPoolFilter(filter,search) {
+    poolView.filter = filter; poolView.search = search; poolView.scroll = null;
+    rememberPool();
+    renderAccounts();
+  }
+  $("#acc-search").addEventListener("input", e => setPoolFilter(poolView.filter,e.target.value));
+  $("#acc-clear").addEventListener("click", () => {
+    $("#acc-search").value = "";
+    setPoolFilter("all","");
+    $("#acc-search").focus();
+  });
+  $("#pool-accounts").innerHTML = Object.entries(poolFilters).map(([key,[label]]) => `<button
+    class="panel tile pool-tab" type="button" data-pool-filter="${key}" aria-pressed="false"
+    aria-controls="accounts"><span class="k">${label}</span><span class="v">–</span>${key==="busy" ? "<small></small>" : ""}</button>`).join("");
+  $("#pool-accounts").addEventListener("click", e => {
+    const key = e.target.closest("[data-pool-filter]")?.dataset.poolFilter;
+    if (key && Object.hasOwn(poolFilters,key)) setPoolFilter(poolView.filter === key ? "all" : key,poolView.search);
+  });
+  async function changeProbe(a, act, btn) {
+    if (!a || poolView.pending.has(a.id)) return;
+    const path = {"probe":"probe","probe-pause":"probe/pause","probe-resume":"probe/resume"};
+    if (!Object.hasOwn(path,act)) return;
+    poolView.pending.add(a.id); btn.disabled = true;
+    try {
+      const res = await api(`/admin/accounts/${encodeURIComponent(a.id)}/${path[act]}`,{method:"POST"});
+      if (res.ok !== true) throw new Error("Chưa xác nhận được thay đổi lịch kiểm tra.");
+      toast(!res.changed ? "Lịch kiểm tra không đổi." : act === "probe" ? "Đã xếp lịch kiểm tra phiên." :
+        act === "probe-pause" ? "Đã tạm dừng kiểm tra. Bằng chứng vẫn hết hạn theo lịch." : "Đã tiếp tục kiểm tra.");
+      // Refresh only the server snapshot. Never fan out renew/quota or generation calls here.
+      await loadAccounts();
+    } finally {
+      poolView.pending.delete(a.id);
+      btn.disabled = false;
+      renderAccounts();
+    }
+  }
+
   function accountCard(a) {
-    const t = now(), s = accState(a, t);
+    const t = poolClock(), s = accState(a, t);
+    const phase = a.readiness && Object.hasOwn(a.readiness,"video_ready") ? probePhase(a,t) : null;
     const cooling = s.key === "quota" || s.key === "cooling";
     const name = a.label || a.id;
-    return `<article class="panel acc s-${s.key}" data-id="${esc(a.id)}">
+    return `<article class="panel acc s-${s.key}" data-id="${esc(a.id)}" data-phase="${phase?.phase || ""}">
       <div class="acc-top">
         <div class="grow">
           <div class="name" title="${esc(name)}">${esc(name)}</div>
           <div class="id">${esc(a.id)}</div>
         </div>
-        <span class="badge ${s.badge}">${esc(s.label)}</span>
+        <div class="acc-badges">
+          ${priorityBadge(a)}
+          <span class="badge ${phase?.badge || s.badge}">${esc(phase?.label || s.label)}</span>
+        </div>
       </div>
+      ${phase ? probePanel(a,t,poolView.open.has(a.id),poolView.pending.has(a.id)) : ""}
       <dl class="metrics">
         <div><dt>Succeeded</dt><dd>${fmtNum(a.success_count)}</dd></div>
         <div><dt>Failed</dt><dd>${a.fail_count ? `<span class="f">${fmtNum(a.fail_count)}</span>` : "0"}</dd></div>
@@ -1710,7 +2240,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       </dl>
       ${cooling ? `<div class="cooldown">
           <span class="t" data-until="${esc(a.cooldown_until)}">${esc(countdown(a.cooldown_until - t))}</span>
-          <span class="w"><b>${s.key === "quota" ? "Out of quota" : "Cooling down"}</b>Available again at ${esc(new Date(a.cooldown_until * 1000).toLocaleTimeString([], {hour12: false}))}</span>
+          <span class="w"><b>${s.key === "quota" ? "Out of quota" : "Cooling down"}</b>Hết thời gian nghỉ lúc ${esc(new Date(a.cooldown_until * 1000).toLocaleTimeString([], {hour12: false}))}</span>
         </div>` : ""}
       ${historySection(a)}
       ${infoSection(a)}
@@ -1718,13 +2248,15 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <span class="badge plain ${a.meta.vm_wake_ok ? "b-ok" : "b-err"}">${a.meta.vm_wake_ok ? "VM running" : "VM chưa sẵn sàng"}</span>
         ${a.meta.vm_state_after ? `<span>${esc(a.meta.vm_state_after)}</span>` : ""}
       </div>` : ""}
-      ${sessionLine(a)}
+      ${a.readiness ? "" : sessionLine(a)}
+      ${priorityRow(a)}
       ${proxyRow(a)}
       ${videoTestLine(a)}
-      ${a.last_error ? `<div class="reason" title="last_error">${esc(a.last_error)}</div>` : ""}
-      ${s.key !== "disabled" && (a.last_error || s.key !== "active") ? `<div class="acc-reset"><button class="btn sm ghost" type="button" data-act="reset" title="Xóa lỗi và thời gian nghỉ, đánh dấu tài khoản hoạt động">Bỏ trạng thái lỗi</button></div>` : ""}
+      ${phase ? "" : accountReadiness(a)}
+      ${accountMedia(a)}
+      ${s.key !== "disabled" && (a.last_error || ["invalid","quota","cooling"].includes(s.key)) ? `<div class="acc-reset"><button class="btn sm ghost" type="button" data-act="reset" title="Xóa trạng thái lỗi và thời gian nghỉ; không xác minh được phiên bằng thao tác này">Bỏ trạng thái lỗi</button></div>` : ""}
       <div class="acc-actions">
-        ${accButton("check", "↻", "Kiểm tra")}
+        ${accButton("check", "↻", "Gia hạn phiên và cập nhật quota")}
         ${accButton("relogin", "🔑", "Đăng nhập lại bằng trình duyệt", "hot")}
         ${accButton("testvideo", "▶", "Test tạo video (3s)", "hot", state.videoTests[a.id]?.status === "running")}
         ${accButton("renew", "⟳", "Keep-alive", "hot", !state.capabilities.renew_session)}
@@ -1738,41 +2270,241 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     </article>`;
   }
 
+  function chatTestLine(a) {
+    const t = state.chatTests[a.id];
+    if (!t) return "";
+    const [cls, label, text] = t.running ? ["b-warn", "Chờ trả lời…", ""]
+      : t.error ? ["b-err", "Test chat lỗi", t.error === a.last_error ? "" : t.error]
+      : ["b-ok", `Chat OK · ${t.seconds}s`, t.reply.length > 160 ? t.reply.slice(0, 160) + "…" : t.reply];
+    return `<div class="cookie-exp video-test"><span class="badge plain ${cls}">${esc(label)}</span><span>${esc(text)}</span></div>`;
+  }
+
+  // ---- Gemini accounts: their own small pool, so no quota, proxy or cookies here ----
+  function geminiCard(a) {
+    const t = poolClock(), s = accState(a, t), name = a.label || a.id;
+    const waiting = a.meta?.signed_in === false, out = geminiOut(a, t), q = a.meta?.quota || {};
+    const cooling = !out && (s.key === "quota" || s.key === "cooling");
+    const checking = poolView.pending.has(a.id);
+    const testing = state.chatTests[a.id]?.running || state.videoTests[a.id]?.status === "running";
+    return `<article class="panel acc s-${s.key}" data-id="${esc(a.id)}">
+      <div class="acc-top">
+        <div class="grow">
+          <div class="name" title="${esc(name)}">${esc(name)}</div>
+          <div class="id">${esc(a.id)}</div>
+        </div>
+        <div class="acc-badges"><span class="badge plain b-mute">Gemini</span>
+          <span class="badge ${s.badge}">${esc(checking ? "Đang kiểm tra…" : s.label)}</span></div>
+      </div>
+      <dl class="metrics">
+        <div><dt>Succeeded</dt><dd>${fmtNum(a.success_count)}</dd></div>
+        <div><dt>Failed</dt><dd>${a.fail_count ? `<span class="f">${fmtNum(a.fail_count)}</span>` : "0"}</dd></div>
+        <div><dt>Last used</dt><dd title="${esc(fullTime(a.last_used_at))}" data-ago="${esc(a.last_used_at || 0)}">${esc(ago(a.last_used_at))}</dd></div>
+      </dl>
+      ${cooling ? `<div class="cooldown"><span class="t" data-until="${esc(a.cooldown_until)}">${esc(countdown(a.cooldown_until - t))}</span>
+        <span class="w"><b>${s.key === "quota" ? "Hết hạn mức" : "Tạm nghỉ"}</b>Tự dùng lại khi hết giờ</span></div>` : ""}
+      ${out ? `<div class="cooldown"><span class="t" data-until="${esc(q.hidden_until || a.cooldown_until)}">${esc(countdown((q.hidden_until || a.cooldown_until) - t))}</span>
+        <span class="w"><b>${out === "all" ? "Hết hạn mức" : "Hết lượt video, chat vẫn dùng"}</b>${q.hidden_until ? `Tự mở lại khoảng ${esc(whenVi(q.hidden_until))}` : "Đang đọc giờ mở lại…"}</span></div>` : ""}
+      ${q.used == null ? "" : `<div class="acc-info">
+        <div class="acc-row"><span>Hạn mức hiện tại${q.resets_at ? ` · đặt lại ${esc(whenVi(q.resets_at))}` : ""}</span><b>${esc(q.used)}%</b></div>${usageBar(q.used)}
+        ${q.week_used == null ? "" : `<div class="acc-row"><span>Hạn mức tuần${q.week_resets_at ? ` · đặt lại ${esc(whenVi(q.week_resets_at))}` : ""}</span><b>${esc(q.week_used)}%</b></div>${usageBar(q.week_used)}`}
+        <div class="acc-note">Đọc ${esc(ago(q.checked_at))}</div></div>`}
+      ${waiting ? `<div class="reason session-wait">Đăng nhập Google trong cửa sổ Brave, rồi bấm Kiểm tra.</div>`
+        : a.last_error ? `<div class="reason">${esc(a.last_error)}</div>` : ""}
+      ${chatTestLine(a)}
+      ${videoTestLine(a)}
+      ${waiting ? "" : `<div class="acc-actions">
+        <button class="btn sm" type="button" data-act="testchat" title="Gửi một tin nhắn ngắn thật bằng tài khoản này" ${testing ? "disabled" : ""}>Test chat</button>
+        <button class="btn sm" type="button" data-act="testvideo" title="Tạo một video 3 giây thật bằng tài khoản này" ${testing ? "disabled" : ""}>Test video 3s</button>
+      </div>`}
+      <div class="acc-actions">
+        <button class="btn sm" type="button" data-act="check" title="Kiểm tra đăng nhập, không gửi tin nhắn" ${checking ? "disabled" : ""}>Kiểm tra</button>
+        <button class="btn sm" type="button" data-act="open" title="Mở cửa sổ Brave của tài khoản này">Mở cửa sổ</button>
+        ${accButton("rename", "✎", "Đổi tên")}
+        ${accButton("delete", "🗑", "Xóa", "del")}
+        <span class="spacer"></span>
+        ${waiting ? "" : `<label class="acc-on"><span class="switch" title="${a.enabled ? "Tắt tài khoản" : "Bật tài khoản"}"><input type="checkbox" data-act="toggle" ${a.enabled ? "checked" : ""} aria-label="Bật tài khoản ${esc(name)}"><span></span></span>Bật</label>`}
+      </div>
+    </article>`;
+  }
+  function renderGemini() {
+    const all = state.gemini;
+    $("#gem-section").hidden = $("#gem-add").hidden = !all;
+    if (!all) return;
+    const t = poolClock(), search = foldName(poolView.search);
+    $("#gem-count").textContent = `${all.filter(a => accState(a, t).cls === "ok").length}/${all.length} sẵn sàng`;
+    const focused = document.activeElement?.closest("#gem-section [data-act]");
+    const id = focused?.closest("[data-id]").dataset.id;
+    const found = all.filter(a => !search || foldName(a.label).includes(search) || foldName(a.id).includes(search));
+    const hidden = found.filter(a => a.enabled && geminiOut(a, t));
+    const back = Math.min(...hidden.map(a => a.meta.quota.hidden_until || Infinity));
+    $("#gem-hidden").hidden = !hidden.length;
+    $("#gem-hidden-title").textContent = `Đang ẩn vì hết hạn mức: ${hidden.length} tài khoản${isFinite(back) ? ` · mở lại sớm nhất ${whenVi(back)}` : ""}`;
+    $("#gem-hidden-accounts").innerHTML = hidden.map(geminiCard).join("");
+    $("#gem-accounts").innerHTML = found.filter(a => !hidden.includes(a))
+      .map(geminiCard).join("") || `<div class="panel empty">${hidden.length ? "Các tài khoản đang ẩn vì hết hạn mức, xem bên dưới." : all.length ? "Không tìm thấy tài khoản phù hợp." : "Chưa có tài khoản Gemini. Bấm “+ Đăng nhập Gemini” để thêm."}</div>`;
+    if (id) $(`#gem-section [data-id="${CSS.escape(id)}"] [data-act="${focused.dataset.act}"]`)?.focus({preventScroll: true});
+  }
+  const geminiPath = (id) => `/admin/gemini/accounts/${encodeURIComponent(id)}`;
+  async function checkGemini(id) {
+    if (poolView.pending.has(id)) return false;
+    poolView.pending.add(id);
+    renderGemini();
+    try {
+      const res = await api(`${geminiPath(id)}/check`, {method: "POST"});
+      toast(res.signed_in ? `${res.account.label} đã đăng nhập, sẵn sàng dùng` : "Chưa đăng nhập Gemini trong cửa sổ Brave");
+      return res.signed_in;
+    } finally {
+      poolView.pending.delete(id);
+      await loadAccountsPage();
+    }
+  }
+  async function signInGemini(a) {
+    const done = await modal({
+      title: `Đăng nhập Gemini · ${a.label || a.id}`,
+      body: `<p>Một cửa sổ Brave vừa mở trên máy chạy MuseRouter. Hãy đăng nhập Google trong đó cho tới khi thấy ô chat Gemini, rồi quay lại đây.</p>
+        <p style="font-size:13px;color:var(--muted)">Có thể để sau: thẻ tài khoản vẫn giữ nút Kiểm tra. Bước kiểm tra không gửi tin nhắn nào.</p>`,
+      actions: [{label: "Để sau", value: null}, {label: "Đã đăng nhập, kiểm tra", value: true, primary: true, cls: "primary"}],
+    });
+    if (done) await checkGemini(a.id);
+  }
+  $("#gem-add").addEventListener("click", () => guarded(async () => {
+    const label = await modal({
+      title: "Thêm tài khoản Gemini",
+      body: `<label class="f">Tên tài khoản<input type="text" id="gem-label" maxlength="100" value="${esc(`Gemini ${(state.gemini || []).length + 1}`)}" autocomplete="off"></label>
+        <p style="font-size:13px;color:var(--muted)">Mỗi tài khoản có một cửa sổ Brave riêng. Key quản trị và các API key đã bật quyền Gemini dùng được tài khoản này.</p>`,
+      actions: [{label: "Hủy", value: null},
+        {label: "Mở cửa sổ đăng nhập", primary: true, cls: "primary", collect: () => $("#gem-label").value.trim(),
+         check: (v) => v ? "" : "Hãy nhập tên."}],
+    });
+    if (!label) return;
+    const btn = $("#gem-add");
+    btn.disabled = true;
+    let account;
+    try {
+      toast("Đang mở cửa sổ Brave…");
+      account = (await api("/admin/gemini/accounts", {method: "POST", body: {label}})).account;
+    } finally { btn.disabled = false; await loadAccountsPage(); }
+    await signInGemini(account);
+  }));
+  $("#gem-section").addEventListener("change", (e) => {
+    const input = e.target.closest("input[data-act=toggle]");
+    if (!input) return;
+    guarded(async () => {
+      try {
+        await api(geminiPath(input.closest("[data-id]").dataset.id), {method: "PATCH", body: {enabled: input.checked}});
+        toast(input.checked ? "Đã bật tài khoản" : "Đã tắt tài khoản");
+      } finally { await loadAccountsPage(); }
+    });
+  });
+  $("#gem-section").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-act]");
+    if (!btn) return;
+    const id = btn.closest("[data-id]").dataset.id, act = btn.dataset.act;
+    const a = state.gemini.find((x) => x.id === id);
+    guarded(async () => {
+      if (act === "check") return checkGemini(id);
+      if (act === "testchat") {
+        state.chatTests[id] = {running: true};
+        renderGemini();
+        try { state.chatTests[id] = await api(`${geminiPath(id)}/test-chat`, {method: "POST"}); }
+        catch (err) {
+          if (err instanceof AuthError) { delete state.chatTests[id]; throw err; }
+          state.chatTests[id] = {error: err.message};
+        }
+        return loadAccountsPage();
+      }
+      if (act === "testvideo") {
+        if (!await confirmBox("Test tạo video 3s?", `<p>Tạo một video thật bằng tài khoản <b>${esc(a.label || a.id)}</b>, mất khoảng một phút. Hạn mức Gemini vẫn tính như video 10 giây.</p>`, "Tạo video")) return;
+        const res = await api(`${geminiPath(id)}/test-video`, {method: "POST"});
+        state.videoTests[id] = {status: "running"};
+        watchVideoTest(id, res.task_id);
+        return loadAccountsPage();
+      }
+      if (act === "open") {
+        btn.disabled = true;
+        try { await api(`${geminiPath(id)}/open`, {method: "POST"}); } finally { btn.disabled = false; }
+        if (accState(a, poolClock()).key === "invalid") return signInGemini(a);
+        toast("Cửa sổ Brave đang mở");
+        return;
+      }
+      if (act === "rename") {
+        if (await renameAccount(id, a.label || "", geminiPath(id))) await loadAccountsPage();
+        return;
+      }
+      if (!await confirmBox("Xóa tài khoản Gemini?", `<p>Đóng cửa sổ Brave và bỏ <b>${esc(a.label || a.id)}</b> khỏi pool. Thư mục profile, gồm phiên đăng nhập, vẫn còn trên máy.</p>`, "Xóa tài khoản")) return;
+      await api(geminiPath(id), {method: "DELETE"});
+      toast("Đã xóa tài khoản");
+      await loadAccountsPage();
+    });
+  });
+
   function renderAccounts() {
+    renderGemini();
     // A refresh must not close a proxy list that is being picked from.
     if (document.activeElement && document.activeElement.matches("#accounts select")) return;
-    const t = now(), counts = {active: 0, quota: 0, cooling: 0, invalid: 0, disabled: 0};
+    renderPoolFilters();
+    const t = poolClock(), counts = {active: 0, quota: 0, cooling: 0, invalid: 0, disabled: 0, unknown: 0};
     for (const a of state.accounts) counts[accState(a, t).key] += 1;
     const chip = (k, label, badge) => counts[k] ? `<span class="badge ${badge}">${label} <b>${counts[k]}</b></span>` : "";
-    $("#acc-summary").innerHTML = state.accounts.length ? [
-      chip("active", "Active", "b-ok"), chip("quota", "Out of quota", "b-warn"), chip("cooling", "Cooling down", "b-info"),
-      chip("invalid", "Session error", "b-err"), chip("disabled", "Disabled", "b-mute"),
-    ].join("") : "";
-    // Problems first, then by label.
-    const order = {quota: 0, invalid: 1, cooling: 2, active: 3, disabled: 4};
+    $("#acc-summary").innerHTML = poolAvailability(state.poolAvailability, state.accounts) + (state.accounts.length ? [
+      chip("active", "Phiên hoạt động", "b-ok"), chip("quota", "Hết quota", "b-rest"), chip("cooling", "Tạm nghỉ", "b-rest"),
+      chip("invalid", "Cần xử lý", "b-verify"), chip("unknown", "Chưa xác minh", "b-verify"), chip("disabled", "Đã tắt", "b-mute"),
+    ].join("") : "");
+    // Problems first, then by priority (1 -> 5), then by label.
+    const order = {quota: 0, invalid: 1, cooling: 2, unknown: 3, active: 4, disabled: 5};
     const list = [...state.accounts].sort((a, b) => (order[accState(a, t).key] - order[accState(b, t).key])
+      || (priorityLevel(a) - priorityLevel(b))
       || (a.label || a.id).localeCompare(b.label || b.id));
-    $("#accounts").innerHTML = list.map(accountCard).join("")
-      || `<div class="panel empty">No accounts yet. Add one with <span class="mono">POST /admin/accounts</span> or a cookie import.</div>`;
+    const search = foldName(poolView.search);
+    showPoolList(list.filter(a => poolFilters[poolView.filter][1](a) &&
+      (!search || foldName(a.label).includes(search) || foldName(a.id).includes(search))));
   }
-  const quotaTried = new Set();
+  const quotaTried = new Set(), historyFresh = new Map();
   async function loadAccountsPage() {
     await loadAccounts();
-    await Promise.all(state.accounts.map(async (a) => {
-      const res = await api(`/admin/requests?account_id=${encodeURIComponent(a.id)}&limit=20&hide_polls=true`).catch(() => null);
-      if (res) state.history[a.id] = res.data || [];
-    }));
+    // Refresh session status before fetching history. Do not ask for 100 identical
+    // histories every 10 s when no account has served a new request.
     renderAccounts();
-    await loadPoolSummary();
-    // Read a missing quota once per page load; the Quota button reads it again.
+    const summary = loadPoolSummary();
+    const histories = Promise.all(state.accounts.map(async (a) => {
+      const stamp = [a.last_used_at,a.fail_count,a.success_count].join("/");
+      const last = historyFresh.get(a.id);
+      if (last?.stamp === stamp && performance.now() - last.at < 60000) return;
+      const res = await api(`/admin/requests?account_id=${encodeURIComponent(a.id)}&limit=20&hide_polls=true`).catch(() => null);
+      if (res && state.accounts.includes(a)) {
+        state.history[a.id] = res.data || [];
+        historyFresh.set(a.id,{stamp,at:performance.now()});
+        return true;
+      }
+    }));
+    const [,changed] = await Promise.all([summary,histories]);
+    if (changed.some(Boolean)) renderAccounts();
+    if (state.page === "accounts" && poolView.scroll != null) {
+      window.scrollTo(0, poolView.scroll); poolView.scroll = null;
+    }
+    // Only legacy servers without readiness use the old auto-fetch. On a managed
+    // pool a cache miss could open a provider tab for every account on page load.
     for (const a of state.accounts) {
-      if (!a.enabled || a.status !== "active" || (a.meta && a.meta.quota) || quotaTried.has(a.id)) continue;
+      if (a.readiness || !a.enabled || a.status !== "active" || (a.meta && a.meta.quota) || quotaTried.has(a.id)) continue;
       quotaTried.add(a.id);
       api(`/admin/accounts/${encodeURIComponent(a.id)}/quota`).then(() => loadAccountsPage()).catch(() => {});
     }
   }
 
   $("#accounts").addEventListener("change", (e) => {
+    const prio = e.target.closest("select[data-act=priority]");
+    if (prio) {
+      const id = prio.closest("[data-id]").dataset.id;
+      const value = Number(prio.value);
+      prio.blur();
+      guarded(async () => {
+        try {
+          await api(`/admin/accounts/${encodeURIComponent(id)}`, {method: "PATCH", body: {priority: value}});
+          toast(`Đã đặt mức ưu tiên ${value}`);
+        } finally { await loadAccountsPage(); }
+      });
+      return;
+    }
     const pick = e.target.closest("select[data-act=proxy]");
     if (pick) {
       const id = pick.closest("[data-id]").dataset.id;
@@ -1806,6 +2538,18 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const id = btn.closest("[data-id]").dataset.id;
     const a = state.accounts.find((x) => x.id === id);
     const act = btn.dataset.act;
+    if (act === "probe-details") {
+      const open = !poolView.open.has(id);
+      if (open) poolView.open.add(id); else poolView.open.delete(id);
+      btn.setAttribute("aria-expanded",String(open));
+      $(".probe-details",btn.closest("[data-id]")).hidden = !open;
+      rememberPool();
+      return;
+    }
+    if (["probe","probe-pause","probe-resume"].includes(act)) {
+      guarded(() => changeProbe(a,act,btn));
+      return;
+    }
     if (act === "requests") return go("requests", {account: id});
     if (act === "testvideo") {
       guarded(async () => {
@@ -1876,7 +2620,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       await loadAccountsPage();
     });
   });
-  $("#acc-refresh").addEventListener("click", () => guarded(loadAccountsPage));
+  $("#acc-refresh").addEventListener("click", () => { historyFresh.clear(); guarded(loadAccountsPage); });
 
   async function waitBrowserLogin(jobId, displayName) {
     let stopped = false;
@@ -2013,8 +2757,9 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const accounts = lines.map((line) => {
       const m = line.match(/^([^|]+)\|(.+)$/);
       const proxy_id = $("#bulk-proxy").value;
-      if (m) return {label: m[1].trim(), cookies: m[2].trim(), proxy_id};
-      return {cookies: line, proxy_id};
+      const priority = Number($("#bulk-priority").value) || 3;
+      if (m) return {label: m[1].trim(), cookies: m[2].trim(), proxy_id, priority};
+      return {cookies: line, proxy_id, priority};
     });
     const btn = $("#bulk-import-btn");
     btn.disabled = true;
@@ -2050,7 +2795,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     show("Đang import…", "var(--muted)");
     guarded(async () => {
       try {
-        await api("/admin/accounts", {method: "POST", body: {label: form.elements.label.value.trim(), cookies}});
+        const priority = Number(form.elements.priority.value) || 3;
+        await api("/admin/accounts", {method: "POST", body: {label: form.elements.label.value.trim(), cookies, priority}});
         form.reset();
         show("✓ Đã thêm account", "var(--ok)");
         await loadAccountsPage();
@@ -2075,10 +2821,6 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       + tile("Thất bại", fmtNum(stats.errors), "", stats.errors ? "bad" : "") + tile("Task đang chạy", fmtNum(running))
       + tile("Tỷ lệ thành công", stats.total ? fmtPct(ok / stats.total) : "—")
       + tile("Token tiêu tốn", fmtNum(totalTok), `Prompt ${fmtNum(promptTok)} / Output ${fmtNum(compTok)}`);
-    const t = now(), kinds = state.accounts.map((a) => accState(a, t).key);
-    const count = (...keys) => fmtNum(kinds.filter((k) => keys.includes(k)).length);
-    $("#pool-accounts").innerHTML = tile("Tổng account", fmtNum(kinds.length)) + tile("Khả dụng", count("active"))
-      + tile("Lỗi / đang nghỉ", count("invalid", "quota", "cooling")) + tile("Đã tắt", count("disabled"));
     $("#pool-recent").innerHTML = recent.data.map((r) => `<div class="li">${statusBadge(r.status_code)}${taskBadge(r)}<span class="lbl mono">${esc(r.method || "")} ${esc(r.path)} ${esc(r.model || "")}</span><span class="muted">${esc(accountLabel(r.account_id))}</span><span class="n">${esc(fmtMs(r.latency_ms))}</span><span class="muted">${esc(clock(r.ts))}</span></div>`).join("")
       || `<div class="empty">Chưa có yêu cầu nào.</div>`;
   }
@@ -2097,6 +2839,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const st = String(ev.status || ev.type || "").toLowerCase();
     if (st === "succeeded" || st === "ok") return `<span class="badge plain b-ok">xong</span>`;
     if (st === "failed" || st === "error") return `<span class="badge plain b-err">lỗi</span>`;
+    if (st === "queued" || ev.stage === "queued") return `<span class="badge plain b-info">đang xếp hàng</span>`;
     if (st === "started" || st === "running" || st === "update") return `<span class="badge plain b-info">đang chạy</span>`;
     return st ? `<span class="badge plain b-mute">${esc(st)}</span>` : "";
   }
@@ -2185,7 +2928,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           const accName = j.account_label || accountLabel(j.account_id) || j.account_id || "Đang phân bổ…";
           const hasPct = j.progress != null && !Number.isNaN(Number(j.progress));
           const pct = hasPct ? Math.max(0, Math.min(100, Math.round(Number(j.progress)))) : null;
-          const stage = j.stage || (j.model ? `Đang chạy ${j.model}` : "Đang xử lý…");
+          const stage = j.stage === "generating" && ["image","video"].includes(j.kind) ? "Chờ kết quả · ước tính" : j.stage || (j.model ? `Đang chạy ${j.model}` : "Đang xử lý…");
           const snippet = j.preview || j.prompt || "";
           return `<div class="swarm-card job" data-swarm-job="${esc(j.job_id || "")}">
             <div class="swarm-job-top">
@@ -2220,7 +2963,10 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         const keyN = ev.key_name || "client";
         const isImg = ev.media_url && (ev.kind === "image" || String(ev.media_mime || "").startsWith("image/"));
         const isVid = ev.media_url && !isImg && (ev.kind === "video" || String(ev.media_mime || "").startsWith("video/"));
-        const mediaHtml = isImg
+        const protectedV2 = /\/v1\/jobs\/task_[\w-]+\/result(?:$|\?)/.test(ev.media_url || "");
+        const mediaHtml = protectedV2
+          ? '<span class="muted">V2 · tải bằng API key đã gửi</span>'
+          : isImg
           ? `<img class="swarm-thumb" src="${esc(ev.media_url)}" alt="preview" data-preview-img="${esc(ev.media_url)}" title="Bấm để xem ảnh đầy đủ">`
           : isVid
             ? `<button type="button" class="btn sm primary" data-preview-vid="${esc(ev.media_url)}">▶ Xem nhanh</button>`
@@ -2235,7 +2981,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
               ${swarmKindBadge(ev.kind)}
               ${swarmStatusBadge(ev)}
               <span class="mono">${esc(keyN)} → ${esc(acc)}</span>
-              ${ev.stage ? `<span class="muted">· ${esc(ev.stage)}</span>` : ""}
+              ${ev.stage && ev.stage !== "queued" ? `<span class="muted">· ${esc(ev.stage)}</span>` : ""}
             </div>
             ${ev.error ? `<div class="ev-err" title="${esc(ev.error)}">${esc(ev.error)}</div>`
               : ev.prompt ? `<div class="ev-prompt" title="${esc(ev.prompt)}">${esc(ev.prompt)}</div>` : ""}
@@ -2369,7 +3115,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     toast("Đã tạo key mới. Hãy sao chép ngay.");
   }));
   $("#cn-curl").addEventListener("click", () => copyText(
-    `curl ${location.origin}/v1/chat/completions -H "Authorization: Bearer ${$("#cn-key").value || "API_KEY"}" -H "Content-Type: application/json" -d '{"model":"muse-spark","messages":[{"role":"user","content":"Xin chao"}]}'`));
+    `curl ${location.origin}/v1/chat/completions -H "Authorization: Bearer <API_KEY>" -H "Content-Type: application/json" -d '{"model":"muse-spark","messages":[{"role":"user","content":"Xin chao"}]}'`));
 
   // ---- task history ----
   const TASK_LABEL = {queued: ["b-info", "đang chờ"], running: ["b-info", "đang chạy"], succeeded: ["b-ok", "xong"],
@@ -2386,7 +3132,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       const urls = [...new Set(JSON.stringify(t.result || {}).match(/(?:https?:[^"\\\s]+)?\/v1\/media\/[^"\\\s]+/g) || [])];
       const outcome = errMsg ? esc(errMsg)
         : urls.map((u, i) => `<a class="link" href="${esc(u)}" target="_blank" rel="noopener noreferrer">file ${i + 1}</a>`).join(" ")
-          || (live(t) ? `${esc(t.progress)}%` : "—");
+          || (live(t) ? (t.status === "queued" ? "Chờ lượt" : t.progress ? `Ước tính ${esc(t.progress)}%` : "Chờ phản hồi") : "—");
       return `<tr data-id="${esc(t.id)}"><td class="mono">${esc(t.id)}</td><td>${esc(t.kind)}</td>
         <td class="trunc" title="${esc(prompt)}">${esc(prompt)}</td>
         <td><span class="badge plain ${cls}">${esc(label)}</span></td>
@@ -2462,7 +3208,218 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   });
 
   // ---- chat test ----
-  const MAX_FILE = {image: 20 * 1024 * 1024, video: 50 * 1024 * 1024};
+  // ---- Test API: pure media contract. Unverified V2 is draft-only. ----
+  const MIB = 1024 * 1024;
+  const MEDIA_PATH = {image: "/v1/images/generations", video: "/v1/videos"};
+  const V2_MODELS = {image: "muse-image-2.0", video: "muse-video-2.0"};
+  const MEDIA_TYPES = {
+    image: ["image/png", "image/jpeg", "image/webp"],
+    video: ["video/mp4", "video/quicktime", "video/webm"],
+    audio: ["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg"],
+  };
+  const MEDIA_LABEL = {image: "ảnh", video: "video", audio: "âm thanh"};
+  const MEDIA_ROLES = {
+    reference: "Tham chiếu", character: "Nhân vật", wardrobe: "Trang phục",
+    environment: "Bối cảnh", prop: "Đạo cụ", style: "Phong cách", first_frame: "Khung đầu",
+    last_frame: "Khung cuối", previous_video: "Clip trước", motion: "Chuyển động",
+    performance: "Diễn xuất", voice: "Giọng mẫu", dialogue: "Thoại", music: "Nhạc", sfx: "Hiệu ứng",
+  };
+  const RATIOS = ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"];
+  const EVIDENCE = {
+    untested: "Chưa thử", ui_seen: "Đã thấy trên giao diện", verified: "Đã chạy thật",
+    unsupported: "Không hỗ trợ", temporary_error: "Tạm lỗi", auto_only: "Chỉ thấy Auto, chưa rõ model",
+  };
+  const defaultMediaModel = mode => mode === "video" ? "muse" : "muse-" + mode;
+  const isV2 = (draft) => !!V2_MODELS[draft.mode] && draft.model === V2_MODELS[draft.mode];
+  const GEMINI_VIDEO = "gemini-video";
+  const isGemini = (draft) => draft.mode === "video" && draft.model === GEMINI_VIDEO;
+  const videoModels = () => state.gemini ? ["muse", GEMINI_VIDEO] : ["muse"];
+  function rolesFor(mode, kind) {
+    if (kind === "image") return ["reference", "character", "wardrobe", "environment", "prop", "style",
+      ...(mode === "video" ? ["first_frame", "last_frame"] : [])];
+    if (mode !== "video") return [];
+    return kind === "video" ? ["reference", "motion", "performance", "style", "previous_video"] :
+      kind === "audio" ? ["reference", "voice", "dialogue", "music", "sfx"] : [];
+  }
+  function limitsFor(d) {
+    if (d.mode === "chat") return {image: 8, video: 8, audio: 0};
+    if (isGemini(d)) return {image: 10, video: 0, audio: 0};
+    return {image:10, video:d.mode === "video" ? 5 : 0, audio:d.mode === "video" ? 5 : 0};
+  }
+  function mimeTypes(d) {
+    const limits = limitsFor(d);
+    return Object.keys(limits).flatMap(k => limits[k] ? MEDIA_TYPES[k] : []).concat(isV2(d) ? [] : ["image/gif"]);
+  }
+  function counts(files) {
+    return Object.fromEntries(Object.keys(MEDIA_TYPES).map(k => [k, files.filter(f => f.kind === k).length]));
+  }
+  function validateFiles(d, files) {
+    const limits = limitsFor(d), count = counts(files);
+    if (d.mode === "chat" && files.length > 8) return "Chat chỉ nhận tối đa 8 tệp.";
+    if (d.mode !== "chat" && files.reduce((sum,f) => sum + f.file.size, 0) > 100 * MIB) return "Tổng tệp vượt 100 MiB.";
+    for (const k of Object.keys(limits)) {
+      if (count[k] > limits[k]) return limits[k] ? `Tối đa ${limits[k]} ${MEDIA_LABEL[k]} trong chế độ này.` :
+        `Chế độ này không nhận ${MEDIA_LABEL[k]}.`;
+    }
+    if (d.mode !== "chat") {
+      for (const role of ["first_frame", "last_frame", "previous_video"]) {
+        if (files.filter(f => f.role === role).length > 1) return `Chỉ nhận một tệp “${MEDIA_ROLES[role]}”.`;
+      }
+      if (files.findIndex(f => f.role === "first_frame") > 0) return "Đưa khung đầu lên vị trí số 1.";
+    }
+    for (const [i,f] of files.entries()) {
+      const max = f.kind === "video" ? 50 : 20;
+      if (!mimeTypes(d).includes(f.file.type) || !f.file.type.startsWith(f.kind + "/")) return `Tệp ${i+1}: định dạng không phù hợp.`;
+      if (!(f.file.size > 0 && f.file.size <= max * MIB)) return `Tệp ${i+1} trống hoặc vượt ${max} MiB.`;
+      if (d.mode !== "chat" && !rolesFor(d.mode, f.kind).includes(f.role)) return `Tệp ${i+1}: hãy chọn lại vai trò.`;
+      if (d.mode !== "chat" && (!f.name.trim() || f.name.length > 80 || /[\u0000-\u001f\u007f/\\]/.test(f.name))) return `Tệp ${i+1}: cần tên hợp lệ, tối đa 80 ký tự.`;
+    }
+    return "";
+  }
+  // Never union the separate maxima of two accounts or infer a combination
+  // from a model name, generic composer readiness, or an Auto selection.
+  function matchesProof(c, d, files) {
+    const n = counts(files);
+    // In Theo prompt mode the browser has not parsed anything. Match file shape
+    // here; server preflight must still authorize the resolved duration, including null (auto).
+    const durationKnown = d.mode !== "video" || d.duration !== null;
+    if (!c || c.ratio !== d.ratio || (durationKnown && c.duration !== d.duration) || c.images !== n.image ||
+        c.videos !== n.video || c.audios !== n.audio) return false;
+    if (!["roles", "kinds", "mimes", "max_bytes", "max_duration_seconds"].every(key =>
+      Array.isArray(c[key]) && c[key].length === files.length)) return false;
+    return files.every((f,i) => c.kinds[i] === f.kind && c.roles[i] === f.role &&
+      c.mimes[i] === (f.file.type === "audio/x-wav" ? "audio/wav" : f.file.type) && Number.isSafeInteger(c.max_bytes[i]) && f.file.size <= c.max_bytes[i] &&
+      (f.kind === "image" || (Number.isFinite(f.duration) && f.duration > 0 &&
+        Number.isFinite(c.max_duration_seconds[i]) && f.duration <= c.max_duration_seconds[i])));
+  }
+  function hasMediaGrant(a, cap) {
+    // Status can stay "cooling" until the next success. Never infer permission
+    // from a timer: Router must also grant this exact model on this session.
+    const expired = a.status === "cooling" && Number.isFinite(a.cooldown_until) &&
+      a.cooldown_until > 0 && a.cooldown_until <= Date.now() / 1000;
+    return a.enabled === true && (a.status === "active" || expired) && a.readiness?.state === "eligible" &&
+      cap?.state === "verified" && cap.dispatchable === true && cap.source === "generation" &&
+      Number.isFinite(cap.checked_at) && cap.checked_at > 0 && Array.isArray(cap.combinations) && cap.combinations.length > 0;
+  }
+  function v2Status(d, files, snapshot) {
+    const rows = Array.isArray(snapshot?.models) ? snapshot.models.filter(m => m?.id === d.model) : [];
+    const entry = rows.length === 1 && rows[0].kind === d.mode ? rows[0] : null;
+    const mock = entry?.verification === "mock" && snapshot?.driver === "mock";
+    if (snapshot?.driver === "browser" && snapshot.capabilities?.[d.mode + "_v2"] === false) {
+      return {error:"Bản Router này chưa có bộ kết nối Muse web V2 cho loại này. Phiên sẵn sàng chỉ xác nhận đường cũ. Chưa gửi tác vụ."};
+    }
+    if (!entry || entry.available !== true || (!mock && (entry.verification !== "verified" || snapshot.driver !== "browser"))) {
+      return {error:snapshot?.driver === "browser" && snapshot.capabilities?.[d.mode + "_v2"] === true && entry?.verification === "unverified"
+        ? "Đã có kết nối V2, nhưng chưa có bằng chứng từ một phiên đủ điều kiện. Chưa gửi tác vụ."
+        : "Chưa có kênh xác minh model này. Có thể soạn mẫu tại đây, chưa thể gửi."};
+    }
+    if (mock) return {mock:true, error:files.length > 10 ? "Mô phỏng chỉ nhận tối đa 10 tệp tổng cộng." : ""};
+    const eligible = (snapshot.accounts || []).filter(a => {
+      const proof = a.readiness?.media_capabilities?.[d.model];
+      return hasMediaGrant(a, proof) && proof.combinations.some(c => matchesProof(c, d, files));
+    });
+    return {eligible: eligible.length, error: eligible.length ? "" :
+      "Chưa có một tài khoản sẵn sàng đã xác minh đúng thời lượng, tỉ lệ, thứ tự, loại và vai trò tệp này."};
+  }
+  function allowedSeconds(d, value) {
+    if (isGemini(d)) return Number.isInteger(value) && value >= 1 && value <= 10;
+    return Number.isInteger(value) && value >= (isV2(d) ? 4 : 3) && value <= 30;
+  }
+  function readSeconds(value) {
+    return value === "" ? null : Number(value);
+  }
+  const timeSourceValid = (seconds, source) => source === "auto" ? seconds === null :
+    ["prompt", "api", "both"].includes(source) && Number.isInteger(seconds) && seconds >= 4 && seconds <= 30;
+  function resolvedVideoTime(d, check) {
+    const seconds = check.duration;
+    const source = check.duration_source;
+    const manualChat = !isV2(d) && Number.isInteger(seconds) && seconds >= 1 && seconds <= 60 &&
+      ["prompt", "api", "both"].includes(source);
+    if ((!manualChat && !timeSourceValid(seconds, source)) ||
+        (Object.hasOwn(check, "requested_duration") && check.requested_duration !== seconds) ||
+        (d.duration === null ? !["prompt", "auto"].includes(source) :
+          !["api", "both"].includes(source) || seconds !== d.duration)) {
+      throw new Error("Chưa xác nhận được thời lượng Router đã hiểu. Không gửi yêu cầu tạo.");
+    }
+    return {duration:seconds, durationSource:source};
+  }
+  function timeDescription(seconds, source) {
+    if (source === "auto" && seconds === null) return "Muse tự chọn thời lượng";
+    if (source === "prompt" && Number.isInteger(seconds)) return "Đã nhận " + seconds + " giây từ prompt";
+    if (source === "both" && Number.isInteger(seconds)) return seconds + " giây · prompt và giá trị chọn khớp";
+    if (source === "api" && Number.isInteger(seconds)) return seconds + " giây từ lựa chọn nâng cao";
+    return Number.isInteger(seconds) ? seconds + " giây" : "Không yêu cầu số giây";
+  }
+  function draftProblem(d, files, snapshot) {
+    if (d.mode !== "chat") {
+      if (!isV2(d) && !isGemini(d) && d.model !== defaultMediaModel(d.mode) && d.model !== "muse-" + d.mode) return "Chưa chọn model hợp lệ.";
+      if (!RATIOS.includes(d.ratio)) return "Tỉ lệ không hợp lệ.";
+      if (d.mode === "video" && d.duration !== null && !allowedSeconds(d, d.duration)) return "Thời lượng không hợp lệ.";
+    }
+    const error = validateFiles(d, files);
+    if (error || d.mode === "chat") return error;
+    for (const kind of ["video","audio"]) {
+      const items = files.filter(f => f.kind === kind);
+      if (items.some(f => f.duration === null)) return "Đang đọc thời lượng tệp…";
+      if (items.some(f => !Number.isFinite(f.duration) || f.duration <= 0 || f.duration > 60)) return "Không đọc được thời lượng hoặc tệp dài hơn 60 giây.";
+      if (items.reduce((s,f) => s + f.duration, 0) > 120) return `Tổng thời lượng ${MEDIA_LABEL[kind]} vượt 120 giây.`;
+    }
+    return isV2(d) ? v2Status(d, files, snapshot).error : "";
+  }
+  function accountMedia(a) {
+    const rows = Object.entries(V2_MODELS).map(([kind, id]) => {
+      const cap = a.readiness?.media_capabilities?.[id];
+      const proof = cap?.source === "generation" && Number.isFinite(cap.checked_at) && cap.checked_at > 0;
+      const status = Object.hasOwn(EVIDENCE, cap?.state) && (cap.state !== "verified" || proof) ?
+        EVIDENCE[cap.state] : EVIDENCE.untested;
+      const source = cap?.source === "composer" ? "Giao diện Muse" : cap?.source === "generation" ? "Kết quả Muse" : "";
+      const details = [];
+      if (Array.isArray(cap?.durations)) {
+        const times = cap.durations.filter(n => Number.isInteger(n) && n >= 4 && n <= 30);
+        if (times.length && kind === "video") details.push(times.join("/") + " giây");
+      }
+      if (Array.isArray(cap?.ratios)) details.push(RATIOS.filter(r => cap.ratios.includes(r)).join(" · "));
+      if (Array.isArray(cap?.file_inputs)) details.push(Object.keys(MEDIA_LABEL).filter(k => cap.file_inputs.includes(k)).map(k => MEDIA_LABEL[k]).join(", "));
+      const usable = hasMediaGrant(a, cap);
+      if (usable) details.push(`${cap.combinations.length} tổ hợp đã xác minh`);
+      if (usable && cap.combinations.some(c => c.sample_only === true)) details.push("Có tổ hợp chỉ mở với mẫu đã xác minh");
+      else if (cap?.state === "verified" || cap?.state === "ui_seen") details.push("Chưa thể phân phối");
+      return `<div><strong>${kind === "image" ? "Ảnh" : "Video"} V2</strong> · ${esc(status)}
+        <span>${esc([source,healthTimestamp(cap?.checked_at),...details].filter(Boolean).join(" · "))}</span></div>`;
+    });
+    return `<div class="media-cap" aria-label="Năng lực V2 theo phiên">${rows.join("")}</div>`;
+  }
+  function mediaBody(d, files, prompt, source, sample = false) {
+    const body = {model:d.model, prompt, size:d.ratio};
+    if (d.mode === "video") {
+      if (d.duration !== null) body.duration = d.duration;
+    } else body.async = true;
+    if (isV2(d) || (files.length && !(d.mode === "video" && files.length === 1 &&
+        files[0].kind === "image" && files[0].role === "first_frame"))) {
+      files.forEach((f,order) => {
+        const ref = {source:source(f,order), name:sample ? `ref-${order+1}` : f.name.trim(), role:f.role, order};
+        if (f.role === "previous_video") body.previous_video = ref;
+        else (body[`reference_${f.kind}s`] ??= []).push(ref);
+      });
+    } else if (files.length) body.image = d.mode === "video" ? source(files[0],0) : files.map(source);
+    return body;
+  }
+  function samplePrompt(d) {
+    if (isGemini(d)) return "Quay cận một chiếc đèn.";
+    return d.mode === "video" && d.duration === null ? "Tạo video dài 30 giây, quay cận một chiếc đèn." : "Mô tả mẫu";
+  }
+  function sampleRequest(d, files) {
+    const body = mediaBody(d, files, samplePrompt(d), (f,i) => `<DATA_URL_${i+1}>`, true);
+    return `POST ${MEDIA_PATH[d.mode]}\nAuthorization: Bearer <API_KEY>\nIdempotency-Key: <UNIQUE_JOB_ID>\nContent-Type: application/json\n\n${JSON.stringify(body,null,2)}`;
+  }
+  function sampleCurl(d, files) {
+    const body = mediaBody(d, files, samplePrompt(d), (f,i) => "<DATA_URL_" + (i+1) + ">", true);
+    const template = JSON.stringify(body);
+    return "curl -q -X POST '<ROUTER_BASE_URL>" + MEDIA_PATH[d.mode].slice(3) + "' \\\n" +
+      "  -H 'Authorization: Bearer <API_KEY>' \\\n  -H 'Idempotency-Key: <UNIQUE_JOB_ID>' \\\n" +
+      "  -H 'Content-Type: application/json' --data-binary '" + template + "'";
+  }
+  // ---- Test API: browser integration ----
   const newChatId = () => `dash-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   let chat = {id: newChatId(), mode: "chat", messages: [], attachments: [], busy: false};
   let attachSeq = 0;
@@ -2517,76 +3474,195 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   const readDataUrl = (file) => new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(r.result);
-    r.onerror = () => reject(new Error(`Không đọc được ${file.name}`));
+    r.onerror = () => reject(new Error("Không đọc được tệp tham chiếu."));
     r.readAsDataURL(file);
   });
-  function chatMaxAttach(mode) {
-    if (mode === "image") return 4;
-    if (mode === "video") return 1;
-    return 8;
+  let evidenceSnapshot = null, evidenceSeq = 0;
+  const selections = new Map(), mediaSettings = new Map();
+  function mediaDraft() {
+    return {mode:chat.mode, model:$("#chat-model").value, ratio:$("#chat-ratio").value,
+      duration:chat.mode === "video" ? readSeconds($("#chat-duration").value) : null};
   }
-  function renderAttachments() {
-    const bar = $("#chat-attach-bar");
-    const cnt = $("#chat-attach-count");
-    const list = chat.attachments;
-    if (chat.mode === "image") cnt.textContent = `${list.length}/4 ảnh`;
-    else if (chat.mode === "video") cnt.textContent = `${list.length}/1 ảnh`;
-    else cnt.textContent = list.length ? `${list.length} tệp` : "";
-    bar.hidden = !list.length;
-    bar.innerHTML = list.map((a) => `<div class="attach-item" data-aid="${esc(a.id)}" title="${esc(a.name)}">
-      ${a.kind === "video" ? `<video src="${esc(a.url)}" muted></video>` : `<img src="${esc(a.url)}" alt="">`}
-      <button type="button" class="attach-rm" data-rm-attach="${esc(a.id)}" aria-label="Gỡ tệp">&times;</button>
-    </div>`).join("");
-  }
-  async function addAttachments(fileList) {
-    const files = Array.from(fileList || []);
-    if (!files.length) return;
-    const max = chatMaxAttach(chat.mode);
-    for (const file of files) {
-      const kind = file.type.startsWith("video/") ? "video" : file.type.startsWith("image/") ? "image" : "";
-      if (!kind) { toast(`${file.name || "Tệp"}: chỉ hỗ trợ ảnh${chat.mode === "chat" ? " hoặc video" : ""}`); continue; }
-      if (chat.mode !== "chat" && kind !== "image") { toast("Chế độ này chỉ nhận ảnh tham chiếu"); continue; }
-      if (file.size > MAX_FILE[kind]) { toast(`${file.name || "Tệp"}: vượt quá ${MAX_FILE[kind] / 1048576} MB`); continue; }
-      if (chat.attachments.length >= max) {
-        if (chat.mode === "video") {
-          chat.attachments = [];
-        } else {
-          toast(`Tối đa ${max} ${chat.mode === "chat" ? "tệp" : "ảnh tham chiếu"}`);
-          break;
-        }
-      }
-      const url = await readDataUrl(file);
-      chat.attachments.push({ id: String(++attachSeq), kind, name: file.name || `image-${attachSeq}.png`, url });
+  function rememberModelSettings() {
+    if (chat.mode !== "chat") {
+      const draft = mediaDraft();
+      mediaSettings.set(draft.model, draft);
     }
+    updateComposer();
+  }
+  async function loadTestApi() {
+    const seq = ++evidenceSeq;
+    try {
+      const [st, models] = await Promise.all([loadAccounts(), api("/v1/models")]);
+      if (seq !== evidenceSeq) return;
+      evidenceSnapshot = {driver:st.driver?.driver, capabilities:st.capabilities, accounts:state.accounts,
+        models:Array.isArray(models.data) ? models.data : []};
+      const picker = $("#chat-model");
+      if (chat.mode === "video" && !chat.busy && picker.options.length !== videoModels().length) fillVideoModels(picker.value);
+    } catch (err) {
+      if (seq === evidenceSeq) evidenceSnapshot = null;
+      if (err instanceof AuthError) throw err;
+    } finally { if (seq === evidenceSeq) updateComposer(); }
+  }
+  function selectOptions(sel, options, selected, label = x => x) {
+    sel.replaceChildren(...options.map(x => new Option(label(x), x, false, x === selected)));
+  }
+  const fillVideoModels = (selected) => selectOptions($("#chat-model"), videoModels(),
+    videoModels().includes(selected) ? selected : "muse", x => x === GEMINI_VIDEO ? "Gemini Video" : x);
+  function setMediaModel() {
+    const d = mediaDraft();
+    const v2 = isV2(d), chatMode = d.mode === "chat";
+    const gemini = isGemini(d);
+    $("#chat-time").hidden = d.mode !== "video";
+    const ratios = gemini ? RATIOS.slice(0,2) : v2 ? RATIOS : d.mode === "image" ? RATIOS.slice(0,5) : RATIOS.slice(0,3);
+    const saved = mediaSettings.get(d.model);
+    selectOptions($("#chat-ratio"), ratios, ratios.includes(saved?.ratio) ? saved.ratio : d.mode === "video" ? "9:16" : "1:1");
+    const seconds = gemini ? Array.from({length:10}, (_,i) => i+1) : v2 ? Array.from({length:27}, (_,i) => i+4) : Array.from({length:28}, (_,i) => i+3);
+    const advanced = document.createElement("optgroup");
+    advanced.label = "Nâng cao · chọn số giây";
+    for (const n of seconds) advanced.append(new Option(n + " giây", n));
+    const time = $("#chat-duration");
+    time.replaceChildren(new Option("Theo prompt", ""), advanced);
+    time.value = seconds.includes(saved?.duration) ? String(saved.duration) : "";
+    $("#chat-file").accept = mimeTypes(d).join(",");
+    $("#chat-file").multiple = true;
+    $("#chat-pick-btn").textContent = chatMode ? "Đính kèm" : "Thêm ảnh";
+    for (const button of $$("[data-pick-kind]")) button.hidden = d.mode !== "video" || gemini;
+    $("#chat-send").textContent = chatMode ? "Gửi" : d.mode === "video" ? "Tạo video" : "Tạo ảnh";
+    $("#chat-input").placeholder = chatMode ? "Nhập nội dung… (Enter để gửi, Shift+Enter xuống dòng)" :
+      d.mode === "image" ? "Mô tả ảnh muốn tạo…" : "Mô tả video muốn tạo…";
     renderAttachments();
   }
   function setChatMode(mode) {
+    if (chat.busy) return;
+    if (chat.mode !== "chat") {
+      const previous = mediaDraft();
+      selections.set(chat.mode,previous.model);
+      mediaSettings.set(previous.model,previous);
+    }
     chat.mode = mode;
-    for (const tab of $$("#chat-tabs .chat-tab")) {
-      tab.setAttribute("aria-selected", String(tab.dataset.mode === mode));
-    }
-    $("#chat-img-size").hidden = mode !== "image";
-    $("#chat-vid-size").hidden = mode !== "video";
-    $("#chat-vid-dur").hidden = mode !== "video";
-    $("#chat-file").accept = mode === "chat"
-      ? "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
-      : "image/png,image/jpeg,image/webp,image/gif";
-    $("#chat-file").multiple = mode !== "video";
-    $("#chat-pick-btn").textContent = mode === "chat" ? "📎 Đính kèm" : mode === "image" ? "📎 Ảnh tham chiếu" : "📎 Ảnh đầu khung";
-    $("#chat-send").textContent = mode === "chat" ? "Gửi" : mode === "image" ? "Tạo ảnh" : "Tạo video";
-    $("#chat-input").placeholder = mode === "chat"
-      ? "Nhập nội dung… (Enter để gửi, Shift+Enter xuống dòng, kéo-thả hoặc Ctrl+V dán ảnh)"
-      : mode === "image"
-        ? "Mô tả ảnh cần tạo… (kéo-thả hoặc Ctrl+V tối đa 4 ảnh tham chiếu)"
-        : "Mô tả video cần tạo… (kéo-thả hoặc Ctrl+V tối đa 1 ảnh khung đầu)";
-    if (mode !== "chat") {
-      const before = chat.attachments.length;
-      chat.attachments = chat.attachments.filter((a) => a.kind === "image").slice(0, chatMaxAttach(mode));
-      if (chat.attachments.length < before) {
-        toast(mode === "video" ? "Chế độ Tạo Video giữ tối đa 1 ảnh tham chiếu" : "Đã bỏ tệp không phải ảnh");
+    for (const tab of $$("#chat-tabs .chat-tab")) tab.setAttribute("aria-selected", String(tab.dataset.mode === mode));
+    $("#media-options").hidden = mode === "chat";
+    $("#chat-panel").classList.toggle("media-mode", mode !== "chat");
+    const model = selections.get(mode);
+    if (mode === "video") fillVideoModels(model);
+    else selectOptions($("#chat-model"), mode === "chat" ? [] : [defaultMediaModel(mode)], model || defaultMediaModel(mode));
+    setMediaModel();
+  }
+  function updateComposer() {
+    const d = mediaDraft(), files = chat.attachments, n = counts(files), caps = limitsFor(d);
+    const status = isV2(d) ? v2Status(d, files, evidenceSnapshot) : null;
+    const problem = draftProblem(d, files, evidenceSnapshot);
+    const parts = [];
+    if (isV2(d)) {
+      parts.push(status.mock ? "Mô phỏng cục bộ, không phải kết quả Muse." :
+        status.eligible ? `${status.eligible} tài khoản khớp với tổ hợp tham chiếu này.` : "V2 · Chỉ soạn mẫu, không tự chuyển model.");
+      if (d.mode === "video" && d.duration === null) {
+        parts.push("Theo prompt · Router sẽ xác định thời lượng trước khi gửi yêu cầu tạo.");
       }
+      parts.push("Số liệu bên dưới là trần kiểm tra của Router, không phải hạn mức của Muse." + (status.mock ? " Tối đa 10 tệp khi mô phỏng." : ""));
     }
+    if (d.mode !== "chat" && !isV2(d) && files.length) parts.push("Giới hạn hiển thị là của Router. Vai trò tệp được mô tả trong prompt.");
+    if (isGemini(d)) parts.push("Gemini luôn tạo 10 giây. Chọn ngắn hơn thì Router cắt lấy số giây đầu; hạn mức Gemini vẫn tính như nhau.");
+    else if (d.mode === "video" && !isV2(d) && d.duration === null) {
+      parts.push("Ghi thời lượng trong prompt, ví dụ “Tạo video dài 30 giây”. Muse tự chọn model.");
+    }
+    if (problem) parts.push(problem);
+    $("#media-state").hidden = !parts.length;
+    $("#media-state").textContent = parts.join("\n");
+    $("#media-state").classList.toggle("blocked", !!problem);
+    const remaining = Object.keys(caps).filter(k => caps[k] || n[k]).map(k =>
+      `${MEDIA_LABEL[k]}: ${n[k]}/${caps[k]} (còn ${Math.max(0,caps[k]-n[k])})`);
+    if (d.mode !== "chat") remaining.push(`${(files.reduce((s,f) => s+f.file.size,0) / MIB).toFixed(1)}/100 MiB`);
+    $("#chat-attach-count").textContent = d.mode === "chat" ? `${files.length}/8 tệp` : remaining.join(" · ");
+    $("#chat-send").disabled = chat.busy || !!problem || (d.mode !== "chat" && !!pendingMedia);
+    $("#chat-example").disabled = !!validateFiles(d, files);
+    $("#media-pending").hidden = !pendingMedia;
+    $("#pending-note").textContent = pendingMedia ? `${pendingMedia.model} · ${pendingMedia.id || "Đã ghi mã đối soát"} · Chưa xác nhận kết quả. Không tự gửi lại. ` : "";
+    for (const el of $$("#media-options select,#chat-new,#chat-refresh,#pending-check,#pending-leave,#chat-pick-btn,[data-pick-kind],#chat-tabs button,#chat-attach-bar button,#chat-attach-bar input,#chat-attach-bar select")) {
+      el.disabled = chat.busy || el.dataset.boundary === "true";
+    }
+  }
+  function renderAttachments() {
+    const bar = $("#chat-attach-bar"), d = mediaDraft(), list = chat.attachments;
+    bar.hidden = !list.length;
+    bar.innerHTML = list.map((a,i) => {
+      const name = `Tệp ${i+1}`;
+      const roles = rolesFor(d.mode, a.kind).filter(role => isV2(d) || role !== "previous_video");
+      const title = `${name} · ${MEDIA_LABEL[a.kind]} · ${(a.file.size / MIB).toFixed(2)} MiB`;
+      const preview = a.kind === "image" ?
+        `<img src="${esc(a.url)}" alt="${name}" role="button" tabindex="0" data-preview title="Xem ảnh">` :
+        a.kind === "video" ? `<video src="${esc(a.url)}" aria-label="${name}" preload="metadata" playsinline controls></video>` :
+        `<strong>Âm thanh</strong>`;
+      return `<div class="ref-row" data-aid="${a.id}">
+        ${preview}
+        <div class="ref-title">
+          <span title="${esc(a.file.name)}">${esc(a.file.name || name)}</span>
+          ${d.mode !== "chat" ? `<input type="text" data-ref-name aria-label="Tên ${name}" maxlength="80" value="${esc(a.name)}">
+          <select data-ref-role aria-label="Vai trò ${name}">${roles.includes(a.role) ? "" : '<option value="">Chọn vai trò</option>'}
+            ${roles.map(role => `<option value="${role}" ${role === a.role ? "selected" : ""}>${MEDIA_ROLES[role]}</option>`).join("")}
+          </select>` : `<span>${d.mode === "video" ? "Khung đầu" : "Đính kèm"}</span>`}
+        </div>
+        ${a.kind === "audio" ? `<audio aria-label="${name}" preload="metadata" controls src="${esc(a.url)}"></audio>` : ""}
+        <div class="row"><span>${esc(title)}</span>
+          <button type="button" class="btn sm" data-move="-1" data-boundary="${i === 0}" aria-label="Đưa ${name} lên">↑</button>
+          <button type="button" class="btn sm" data-move="1" data-boundary="${i+1 === list.length}" aria-label="Đưa ${name} xuống">↓</button>
+          <button type="button" class="btn sm" data-remove aria-label="Gỡ ${name}">Gỡ</button>
+        </div></div>`;
+    }).join("");
+    for (const el of $$("video,audio",bar)) {
+      const a = list.find(x => x.id === el.closest("[data-aid]").dataset.aid);
+      const ready = () => { if (bar.contains(el)) { a.duration = el.duration; updateComposer(); } };
+      el.addEventListener("loadedmetadata", ready);
+      el.addEventListener("error", ready);
+      if (el.readyState || el.error) ready();
+    }
+    updateComposer();
+  }
+  function addAttachments(fileList) {
+    if (chat.busy) return;
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const entries = files.map(file => ({id:String(++attachSeq), kind:file.type.split("/")[0],
+      role:"reference", name:`ref-${attachSeq}`, file, duration:null}));
+    const all = [...chat.attachments, ...entries];
+    const problem = validateFiles(mediaDraft(), all);
+    if (problem) return toast(problem + " Chưa thêm tệp nào.");
+    for (const entry of entries) entry.url = URL.createObjectURL(entry.file);
+    chat.attachments = all;
     renderAttachments();
+  }
+  function clearAttachments() {
+    for (const f of chat.attachments) URL.revokeObjectURL(f.url);
+    chat.attachments = [];
+  }
+  function editAttachment(e) {
+    if (chat.busy) return;
+    const row = e.target.closest("[data-aid]");
+    const list = chat.attachments, i = list.findIndex(f => f.id === row?.dataset.aid);
+    if (i < 0) return;
+    if (e.target.matches("[data-ref-name]")) list[i].name = e.target.value;
+    if (e.target.matches("[data-ref-role]")) list[i].role = e.target.value;
+    updateComposer();
+  }
+  function attachmentAction(e) {
+    const row = e.target.closest("[data-aid]");
+    const list = chat.attachments, i = list.findIndex(f => f.id === row?.dataset.aid);
+    if (i < 0) return;
+    if (e.target.matches("[data-preview]")) return openMediaPreview(list[i].url, false, "Xem ảnh tham chiếu");
+    if (chat.busy) return;
+    if (e.target.matches("[data-remove]")) {
+      URL.revokeObjectURL(list[i].url);
+      list.splice(i, 1);
+    } else if (e.target.dataset.move) {
+      const j = i + Number(e.target.dataset.move);
+      if (!list[j]) return;
+      [list[i],list[j]] = [list[j],list[i]];
+    } else return;
+    renderAttachments();
+    const moved = $('[data-aid="' + row.dataset.aid + '"]',$("#chat-attach-bar"));
+    if (moved) $("[data-remove]",moved).focus({preventScroll:true});
+    moved?.scrollIntoView({block:"nearest"});
   }
 
   // Reads the SSE stream of /v1/chat/completions into ``out``.
@@ -2619,91 +3695,395 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     return reply;
   }
 
-  // Image and video generation run as background tasks; poll until one finishes.
-  async function runTask(path, body, out) {
-    let task = await api(path, {method: "POST", body});
-    const started = Date.now();
-    const progWrap = document.createElement("div");
-    progWrap.className = "task-prog";
-    const progBar = document.createElement("b");
-    progBar.style.width = "8%";
-    progWrap.appendChild(progBar);
-    out.box.appendChild(progWrap);
+  // One durable, non-secret receipt per tab. Never persist the prompt, API
+  // key, reference data, filenames, signed URLs, or raw provider errors.
+  const PENDING_SLOT = "muse2api.test-api.pending.v1";
+  const validTaskId = id => typeof id === "string" && /^task_[a-zA-Z0-9_-]{1,80}$/.test(id);
+  function readPending() {
     try {
-      while (task.status !== "succeeded") {
-        if (["failed", "cancelled", "interrupted"].includes(task.status)) {
-          const err = task.error;
-          throw new Error((err && (err.message || err)) || `Tác vụ ${task.status}`);
-        }
-        const elapsed = Math.round((Date.now() - started) / 1000);
-        const pct = task.progress != null && !Number.isNaN(Number(task.progress)) ? Math.max(0, Math.min(100, Math.round(Number(task.progress)))) : null;
-        if (pct != null) progBar.style.width = `${Math.max(5, pct)}%`;
-        const stageText = task.stage ? ` · ${task.stage}` : "";
-        out.body.textContent = `Đang tạo…${pct != null ? ` ${pct}%` : ""}${stageText} (${elapsed}s)`;
-        await new Promise((r) => setTimeout(r, 2000));
-        task = await api(`${path}/${encodeURIComponent(task.id)}`);
-      }
-      progBar.style.width = "100%";
-      return task.result;
-    } finally {
-      progWrap.remove();
-    }
+      const r = JSON.parse(sessionStorage.getItem(PENDING_SLOT));
+      if (r && Object.hasOwn(MEDIA_PATH, r.mode) && (isV2(r) || r.model === defaultMediaModel(r.mode) || r.model === "muse-" + r.mode) &&
+          /^dash-[a-f0-9]{32}$/.test(r.key) && (!r.id || validTaskId(r.id)) &&
+          (r.durationSource === undefined ||
+            (r.mode === "video" && isV2(r) && timeSourceValid(r.duration, r.durationSource)))) return r;
+    } catch {}
+    return null;
   }
+  let pendingMedia = readPending();
+  function rememberMedia(r) {
+    try {
+      if (r) sessionStorage.setItem(PENDING_SLOT,JSON.stringify(r));
+      else sessionStorage.removeItem(PENDING_SLOT);
+    } catch { throw new Error("Không lưu được mã đối soát trong tab này. Hãy kiểm tra quyền lưu trữ của trình duyệt."); }
+    pendingMedia = r;
+    updateComposer();
+  }
+  function receiptKey() {
+    return "dash-" + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,"0")).join("");
+  }
+  // Encode in 3 MiB multiples (no internal base64 padding). Blob parts avoid
+  // stringifying all the media data twice, or retaining it in the chat log.
+  async function encodeMediaBody(body) {
+    const parts = [];
+    async function append(x) {
+      if (x instanceof File) {
+        parts.push(`"data:${x.type};base64,`);
+        for (let i = 0; i < x.size; i += 3 * MIB) {
+          const data = await readDataUrl(x.slice(i,i + 3 * MIB));
+          parts.push(new Blob([data.slice(data.indexOf(",")+1)]));
+        }
+        parts.push('"');
+      } else if (x !== null && typeof x === "object") {
+        const array = Array.isArray(x);
+        parts.push(array ? "[" : "{");
+        let first = true;
+        for (const [key,value] of Object.entries(x)) {
+          if (!first) parts.push(",");
+          if (!array) parts.push(JSON.stringify(key),":");
+          await append(value);
+          first = false;
+        }
+        parts.push(array ? "]" : "}");
+      } else parts.push(JSON.stringify(x));
+    }
+    await append(body);
+    return new Blob(parts,{type:"application/json"});
+  }
+  const MEDIA_ERRORS = {
+    duration_conflict: "Số giây trong prompt và số giây chọn không khớp. Sửa một trong hai.",
+    duration_ambiguous: "Prompt có nhiều lựa chọn thời lượng. Hãy ghi rõ một thời lượng tổng.",
+    duration_out_of_range: "Video V2 yêu cầu số giây nguyên từ 4 đến 30.",
+    output_duration_mismatch: "Thời lượng không khớp yêu cầu. Không tự tạo lại.",
+    output_model_mismatch: "Model thực tế không khớp yêu cầu.",
+    output_invalid: "Không xác minh được dữ liệu tệp trả về.",
+    output_ratio_mismatch: "Tỉ lệ tệp trả về không đúng yêu cầu.",
+    profile_required: "Cần hoàn tất hồ sơ Muse.",
+    model_unverified: "Chưa xác minh model này.",
+    attachment_unverified: "Muse chưa nhận đủ tệp. Chưa gửi lệnh tạo. Kiểm tra từng tệp và số lượng.",
+    media_model_unverified: "Chưa xác minh model này.",
+    combination_unsupported: "Tổ hợp này chưa có bằng chứng hỗ trợ.",
+    media_combination_unsupported: "Tổ hợp này chưa có bằng chứng hỗ trợ.",
+    media_pool_unavailable: "Tạm thời không có tài khoản phù hợp.",
+    reference_metadata_unverified: "Chưa xác minh byte của tệp tham chiếu.",
+    duplicate_reference_name: "Nhãn tệp tham chiếu bị trùng.",
+    unknown_reference_name: "Một nhãn @ trong prompt không có trong danh sách tham chiếu.",
+    account: "Chưa có phiên đủ điều kiện.",
+    provider: "Dịch vụ Muse đang gián đoạn.",
+    network: "Chưa kết nối được để xác minh.",
+    license_required: "Cần kiểm tra bản quyền Router.",
+    upstream_quota_exhausted: "Tài khoản đã hết hạn mức.",
+    upstream_auth_failed: "Muse từ chối phiên đăng nhập.",
+    reference_unverified: "Chưa xác minh tổ hợp tham chiếu.",
+    selection_unverified: "Chưa xác nhận tùy chọn trên Muse.",
+    reference_limit: "Tệp tham chiếu vượt giới hạn cho phép.",
+    media_body_too_large: "Dung lượng yêu cầu quá lớn.",
+    invalid_reference_name: "Tên tệp tham chiếu không hợp lệ.",
+    reference_receipt_mismatch: "Biên nhận không khớp tệp tham chiếu.",
+    invalid_reference: "Tệp tham chiếu không hợp lệ.",
+    invalid_request: "Kiểm tra trường yêu cầu và các tệp tham chiếu.",
+    media_submission_unknown: "Chưa rõ Muse đã nhận lệnh. Cần đối soát.",
+    interrupted: "Tác vụ bị gián đoạn. Cần đối soát.",
+    model_unavailable: "Chưa có kênh đủ khả năng chạy model này.",
+    confirmed_not_accepted: "Đã xác nhận Muse chưa nhận lệnh.",
+    provider_terminal_failure: "Muse xác nhận tác vụ thất bại.",
+    video_outcome_unknown: "Muse AI báo lỗi tạo video (outcome_unknown / không xác nhận được kết quả). Kiểm tra lịch sử trên Muse trước khi gửi lại.",
+    video_not_generated: "Muse AI báo tạo video thất bại hoặc không trả về tệp video.",
+    image_not_generated: "Muse AI chỉ trả lời bằng chữ, chưa trả về tệp ảnh.",
+    content_refused: "Muse AI từ chối nội dung theo chính sách an toàn.",
+    missing_reference: "Thiếu ảnh tham chiếu theo yêu cầu.",
+  };
+  const mediaError = code => Object.hasOwn(MEDIA_ERRORS,code) ? MEDIA_ERRORS[code] : "Xem chi tiết trong Lịch sử Task.";
+  async function mediaFetch(r, credential, suffix, body = null) {
+    if (!credential || getKey() !== credential) throw new Error("Phiên Dashboard đã thay đổi. Dừng theo dõi tự động.");
+    const headers = {Authorization: "Bearer " + credential, "Idempotency-Key":r.key};
+    if (body) headers["Content-Type"] = "application/json";
+    const reply = await fetch(MEDIA_PATH[r.mode] + suffix,
+      {method:body ? "POST" : "GET", headers, body, redirect:"error", cache:"no-store",
+        signal:AbortSignal.timeout(body ? 120000 : 30000)});
+    if (reply.status === 401) throw new AuthError("unauthorized");
+    const data = await reply.json().catch(() => null);
+    if (body && !reply.ok && (data?.error?.acceptance === "not_created" ||
+      ([400,403,413,422].includes(reply.status) && data?.error?.code && data.error.acceptance == null))) {
+      rememberMedia(null);
+      throw new Error(`HTTP ${reply.status}. ${mediaError(data.error.category || data.error.code)}`);
+    }
+    if (!reply.ok || !validTaskId(data?.id) || data.model !== r.model || (r.id && data.id !== r.id)) {
+      throw new Error("Không xác nhận được mã tác vụ. Không gửi lại.");
+    }
+    return data;
+  }
+  function outputDetails(r, task) {
+    const check = task.result || task.output_check || {};
+    const fields = [task.id, `Yêu cầu: ${r.model}`];
+    if (task.verification === "mock") fields.push("Mô phỏng, không phải kết quả Muse");
+    else fields.push(`Thực tế: ${Object.values(V2_MODELS).includes(task.actual_model) ? task.actual_model : "chưa xác minh"}`);
+    if (r.mode === "video") {
+      const actual = task.actual_duration ?? check.duration;
+      fields.push(`Thời lượng yêu cầu: ${timeDescription(r.duration,r.durationSource)} · thực tế: ${Number.isFinite(actual) ? actual + "s" : "chưa rõ"}`);
+      if (Number.isFinite(check.width) && Number.isFinite(check.height)) fields.push(`${check.width}×${check.height}`);
+      if (Number.isFinite(check.fps)) fields.push(`${check.fps} fps`);
+      if (typeof check.audio === "boolean") fields.push(check.audio ? "Có âm thanh" : "Không có âm thanh");
+    }
+    if (Number.isFinite(task.elapsed_ms)) fields.push(fmtMs(task.elapsed_ms));
+    if (Array.isArray(task.reference_receipts)) fields.push(`Biên nhận tham chiếu: ${task.reference_receipts.length}/${r.count}`);
+    return fields.join(" · ");
+  }
+  function localOutputUrl(url) {
+    try {
+      const path = new URL(url,location.origin).pathname;
+      if (/^\/v1\/media\/[\w-]+\.[a-zA-Z0-9]+$/.test(path)) return path;
+    } catch {}
+    return null;
+  }
+  async function runMedia(r, out, body, credential) {
+    const start = Date.now();
+    let task;
+    if (body) {
+      rememberMedia(r);
+      try { task = await mediaFetch(r,credential,"",body); }
+      catch (err) {
+        if (err instanceof AuthError || !pendingMedia) throw err;
+        // POST may have succeeded. Only the scoped GET may resolve it.
+      }
+      body = null;
+    }
+    task ??= await mediaFetch(r,credential,"/by-key/current");
+    r = {...r,id:task.id};
+    rememberMedia(r);
+    while (["queued","running"].includes(task.status)) {
+      const elapsed = Math.round((Date.now() - start) / 1000);
+      if (elapsed > 900) throw new Error("Hết thời gian theo dõi. Có thể đối soát lại mà không gửi lại.");
+      const pct = Number.isFinite(task.progress) ? ` · ${Math.min(99,Math.max(0,Math.round(task.progress)))}%` : "";
+      out.body.textContent = `${task.id} · ${task.status === "queued" ? "Đang xếp hàng" : "Đang chờ kết quả"}${pct} (${elapsed}s)`;
+      await new Promise(resolve => setTimeout(resolve,2000));
+      task = await mediaFetch(r,credential,"/"+encodeURIComponent(r.id));
+    }
+    const info = outputDetails(r,task);
+    if (task.status !== "succeeded") {
+      if (task.status === "failed" && task.execution?.state !== "paused_unknown" &&
+          task.error?.acceptance !== "unknown" && !["interrupted","media_submission_unknown"].includes(task.error?.code)) {
+        rememberMedia(null);
+      }
+      const errCode = Object.hasOwn(MEDIA_ERRORS, task.error?.providerCode) ? task.error.providerCode : task.error?.code;
+      throw new Error(info + "\n" + mediaError(errCode));
+    }
+    if (isV2(r)) {
+      const expected = r.mock === true ? "mock" : "verified";
+      if (task.verification !== expected || task.requested_model !== r.model || task.actual_model !== r.model) {
+        throw new Error(info + "\nChưa có bằng chứng xác nhận model V2.");
+      }
+      if (!Array.isArray(task.reference_receipts) || task.reference_receipts.length !== r.count) {
+        throw new Error(info + "\nKhông đủ biên nhận tệp tham chiếu.");
+      }
+      if (r.mode === "video") {
+        const actual = task.result?.duration;
+        if (r.durationSource && (task.requested_duration !== r.duration || task.duration_source !== r.durationSource)) {
+          throw new Error(info + "\nBiên nhận thời lượng không khớp. Hãy giữ mã tác vụ để đối soát.");
+        }
+        if (!Number.isFinite(actual) || actual <= 0 ||
+            (Number.isFinite(task.actual_duration) && task.actual_duration !== actual) ||
+            (r.duration !== null && Math.abs(actual - r.duration) > 0.25)) {
+          throw new Error(info + "\nThời lượng thực tế không khớp.");
+        }
+      }
+    }
+    const urls = (r.mode === "image" ? task.result?.data?.map(i => i.url) : [task.result?.url]) || [];
+    const paths = isV2(r) ? [await fetchV2Artifact(r,task,credential)] : urls.map(localOutputUrl);
+    if (!paths.length || paths.some(path => !path)) throw new Error(info + "\nChưa xác nhận được tệp trên Router.");
+    rememberMedia(null);
+    out.body.textContent = info;
+    if (!isV2(r) && r.mode === "video" && Number.isFinite(task.result?.requested_duration)) {
+      const {requested_duration, actual_duration, duration_match} = task.result;
+      out.body.textContent += `\nPrompt yêu cầu ${requested_duration}s · ` +
+        (Number.isFinite(actual_duration) ? `Video thực tế ${actual_duration}s` : "Chưa đo được thời lượng");
+      if (duration_match === false) {
+        out.box.classList.add("err");
+        out.body.textContent += "\nVideo sai thời lượng. Đã giữ tệp và không gửi lại.";
+      }
+    }
+    for (const path of paths) addMedia(out.box,path,r.mode === "video");
+  }
+  async function fetchV2Artifact(r, task, credential) {
+    if (!credential || getKey() !== credential || !validTaskId(task.id)) throw new Error("Phiên Dashboard đã thay đổi.");
+    const {sha256, size} = task.output_check || {};
+    if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) ||
+        !Number.isSafeInteger(size) || size <= 0 || size > 256*MIB) {
+      throw new Error("Thiếu biên nhận SHA-256 của tệp V2.");
+    }
+    // Never send credentials to a task-supplied URL or a redirect.
+    const response = await fetch("/v1/jobs/"+encodeURIComponent(task.id)+"/result", {
+      headers:{Authorization:"Bearer "+credential}, redirect:"error", credentials:"omit",
+      signal:AbortSignal.timeout(90000), cache:"no-store",
+    });
+    if (response.status === 401) throw new AuthError("unauthorized");
+    const type = response.headers.get("content-type")?.split(";")[0];
+    if (response.headers.get("X-Muse-SHA256") !== sha256 || response.headers.get("Content-Length") !== String(size) ||
+        response.headers.get("X-Muse-Artifact-State") !== "verified") {
+      await response.body?.cancel();
+      throw new Error("Biên nhận tải tệp V2 không khớp.");
+    }
+    if (!response.ok || !mimeTypes(r).includes(type) || !type.startsWith(r.mode+"/") || !response.body) {
+      throw new Error("Không tải được đúng tệp V2 đã xác thực.");
+    }
+    const bytes = new Uint8Array(size), reader = response.body.getReader();
+    let offset = 0;
+    try {
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        if (offset + value.length > size) {
+          await reader.cancel();
+          throw new Error("Dung lượng tệp V2 không khớp biên nhận.");
+        }
+        bytes.set(value,offset);
+        offset += value.length;
+      }
+    } finally { reader.releaseLock(); }
+    if (offset !== size || !crypto.subtle) throw new Error("Không xác minh được tệp V2. Dùng Dashboard qua HTTPS hoặc localhost.");
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)), b => b.toString(16).padStart(2,"0")).join("");
+    if (hash !== sha256 || getKey() !== credential) throw new Error("SHA-256 hoặc phiên xác thực không khớp.");
+    const url = URL.createObjectURL(new Blob([bytes],{type}));
+    outputUrls.add(url);
+    return url;
+  }
+  const outputUrls = new Set();
+  function clearOutputUrls() {
+    for (const url of outputUrls) URL.revokeObjectURL(url);
+    outputUrls.clear();
+  }
+  window.addEventListener("pagehide", e => { if (!e.persisted) clearOutputUrls(); });
 
+  async function preflightMedia(d, body, credential) {
+    if (!credential || getKey() !== credential) throw new AuthError("unauthorized");
+    const response = await fetch("/v1/media/preflight", {
+      method:"POST", headers:{Authorization:"Bearer "+credential,"Content-Type":"application/json"},
+      body, redirect:"error", credentials:"omit", cache:"no-store", signal:AbortSignal.timeout(120000),
+    });
+    if (response.status === 401) throw new AuthError("unauthorized");
+    if (getKey() !== credential) throw new AuthError("unauthorized");
+    const data = await response.json().catch(() => null);
+    if (!response.ok || data?.model !== d.model || data.object !== "media.preflight") {
+      throw new Error("Không kiểm tra được tổ hợp qua Router. " + mediaError(data?.error?.code));
+    }
+    return data;
+  }
+  async function checkCapabilities() {
+    const d = mediaDraft(), files = [...chat.attachments];
+    if (d.mode === "chat") return loadTestApi();
+    if (chat.busy) return;
+    const error = validateFiles(d,files);
+    if (error) return toast(error);
+    const text = $("#chat-input").value;
+    if (!text.trim()) {
+      await loadTestApi();
+      return toast("Nhập prompt để kiểm tra đúng yêu cầu sẽ gửi.");
+    }
+    const credential = getKey();
+    chat.busy = true;
+    updateComposer();
+    try {
+      await loadTestApi();
+      const body = await encodeMediaBody(mediaBody(d,files,text,f=>f.file));
+      const result = await preflightMedia(d,body,credential);
+      const status = result.available === true && result.verification === "mock" ? "Đạt trong mô phỏng." :
+        result.available === true && !isV2(d) ? `Đã kiểm tra ${result.references.length} tệp. Phiên chat sẵn sàng. Muse kiểm tra lại tệp khi tải lên.` :
+        result.available === true && result.verification === "verified" ? "Router xác nhận khả năng tại thời điểm kiểm tra." :
+        "Chưa thể gửi. " + mediaError(result.reason);
+      const checked = Number.isFinite(result.checked_at) ? " · " + healthTimestamp(result.checked_at) : "";
+      const duration = d.mode === "video" ? resolvedVideoTime(d,result) : null;
+      const note = duration ? timeDescription(duration.duration,duration.durationSource) + "\n" : "";
+      addMsg("bot",note + "Kiểm tra không tạo tác vụ: " + status + checked);
+    } catch (e) {
+      if (e instanceof AuthError) throw e;
+      addMsg("bot", e instanceof TypeError || e instanceof DOMException ? "Không kết nối được endpoint kiểm tra tổ hợp." : e.message);
+    } finally { chat.busy = false; updateComposer(); }
+  }
+  function reportMediaError(out,e) {
+    out.box.classList.add("err");
+    out.body.textContent = e instanceof AuthError ? "Phiên Dashboard không còn hợp lệ." :
+      (e instanceof TypeError || e instanceof DOMException ? "Không đọc được tệp hoặc mất kết nối với Router." : e.message);
+    if (pendingMedia) out.body.textContent += "\nChưa rõ kết quả. Đối soát bằng mã gốc, không gửi lần hai.";
+    if (e instanceof AuthError) throw e;
+  }
+  async function checkPending() {
+    if (!pendingMedia || chat.busy) return;
+    const session = chat, out = addMsg("bot","Đang đối soát…");
+    session.busy = true;
+    updateComposer();
+    try { await runMedia(pendingMedia,out,null,getKey()); }
+    catch (e) { reportMediaError(out,e); }
+    finally { session.busy = false; updateComposer(); }
+  }
   async function sendChat() {
     if (chat.busy) return;
-    const mode = chat.mode, session = chat;
-    let text = $("#chat-input").value.trim();
-    const files = [...chat.attachments];
-    if (!text && !files.length) return;
-    if (mode !== "chat" && !text) throw new Error("Hãy nhập mô tả cần tạo");
-    if (mode !== "chat" && files.some((f) => f.kind === "video")) throw new Error("Muốn muse xem video, hãy chọn chế độ Chat");
-    if (mode === "video" && files.length > 1) throw new Error("Tạo video chỉ nhận 1 ảnh làm khung hình đầu");
-    if (mode === "image" && files.length > 4) throw new Error("Tạo ảnh nhận tối đa 4 ảnh tham chiếu");
-    text = text || "Hãy mô tả nội dung tệp đính kèm.";
-
+    const session = chat, d = mediaDraft(), files = [...chat.attachments], credential = getKey();
+    const raw = $("#chat-input").value;
+    const text = raw.trim() ? (d.mode === "video" ? raw : raw.trim()) :
+      (d.mode === "chat" && files.length ? "Hãy mô tả nội dung tệp đính kèm." : "");
+    if (!text) return toast("Hãy nhập nội dung.");
+    const problem = draftProblem(d,files,evidenceSnapshot);
+    if (problem) return toast(problem);
+    if (d.mode !== "chat" && pendingMedia) return toast("Còn tác vụ chưa xác nhận. Hãy đối soát bằng mã gốc.");
     session.busy = true;
-    $("#chat-send").disabled = true;
-    const mine = addMsg("user", text);
-    for (const f of files) addMedia(mine.box, f.url, f.kind === "video");
-    $("#chat-input").value = "";
-    $("#chat-file").value = "";
-    chat.attachments = [];
-    renderAttachments();
-    const out = addMsg("bot", "Đang xử lý…");
+    updateComposer();
+    let out;
     try {
-      if (mode === "chat") {
-        const content = files.length ? [{type: "text", text}, ...files.map((f) =>
-          ({type: `${f.kind}_url`, [`${f.kind}_url`]: {url: f.url}}))] : text;
-        const messages = [...session.messages, {role: "user", content}];
-        const reply = await streamChat(messages, out);
+      if (d.mode === "chat") {
+        const attachments = [];
+        for (const f of files) attachments.push({type: f.kind+"_url",[f.kind+"_url"]:{url:await readDataUrl(f.file)}});
+        if (session !== chat || credential !== getKey()) return;
+        const mine = addMsg("user",text);
+        for (const part of attachments) addMedia(mine.box,part[part.type].url,part.type === "video_url");
+        const content = files.length ? [{type:"text",text},...attachments] : text;
+        const messages = [...session.messages,{role:"user",content}];
+        clearAttachments();
+        if ($("#chat-input").value === raw) $("#chat-input").value = "";
+        renderAttachments();
+        out = addMsg("bot","Đang xử lý…");
+        const reply = await streamChat(messages,out);
         out.body.textContent = reply || "(không có nội dung)";
-        session.messages = [...messages, {role: "assistant", content: reply}];
-      } else if (mode === "image") {
-        const size = $("#chat-img-size").value;
-        const result = await runTask("/v1/images/generations", {
-          prompt: text, size, async: true,
-          ...(files.length ? {image: files.map((f) => f.url)} : {}),
-        }, out);
-        out.body.textContent = "Đã tạo ảnh xong";
-        for (const item of (result.data || [])) addMedia(out.box, item.url, false, "⬇ Tải ảnh");
+        session.messages = [...messages,{role:"assistant",content:reply}];
       } else {
-        const size = $("#chat-vid-size").value;
-        const duration = Number($("#chat-vid-dur").value) || 5;
-        const result = await runTask("/v1/videos", {
-          prompt: text, size, duration,
-          ...(files.length ? {image: files[0].url} : {}),
-        }, out);
-        out.body.textContent = "Đã tạo video xong";
-        if (result && result.url) addMedia(out.box, result.url, true, "⬇ Tải MP4");
+        const payload = mediaBody(d,files,text,f => f.file);
+        const encoded = await encodeMediaBody(payload);
+        let resolved = {duration:d.duration};
+        if (isV2(d)) {
+          await loadTestApi();
+          const fresh = draftProblem(d,files,evidenceSnapshot);
+          if (fresh) throw new Error(fresh);
+          const preflight = await preflightMedia(d,encoded,credential);
+          if (d.mode === "video") resolved = resolvedVideoTime(d,preflight);
+          const timeNote = d.mode === "video" ? timeDescription(resolved.duration,resolved.durationSource) : "";
+          const previewOnly = v2Status(d,files,evidenceSnapshot).mock === true;
+          if (preflight.available !== true || preflight.verification !== (previewOnly ? "mock" : "verified")) {
+            throw new Error([timeNote, "Router chưa cho gửi tổ hợp này. " + mediaError(preflight.reason)].filter(Boolean).join("\n"));
+          }
+          const label = previewOnly ? "Chạy mô phỏng" : "Gửi 1 tác vụ";
+          const message = previewOnly ? "Đây là kiểm thử mô phỏng." : "Gửi 1 tác vụ thật có thể tốn hạn mức Muse.";
+          if (!await confirmBox(label + "?",`<p>${message}</p><p>${esc(d.model)} · ${esc(d.ratio)} · ${files.length} tệp</p>${timeNote ? "<p>"+esc(timeNote)+"</p>" : ""}`,label,false)) return;
+        }
+        if (session !== chat || credential !== getKey()) return;
+        const r = {model:d.model,mode:d.mode,...resolved,key:receiptKey(),count:files.length,
+          mock:isV2(d) && v2Status(d,files,evidenceSnapshot).mock === true};
+        addMsg("user",text + (files.length ? `\n${files.length} tệp · ${files.map(f => isV2(d) ? MEDIA_ROLES[f.role] : MEDIA_LABEL[f.kind]).join(" → ")}` : ""));
+        out = addMsg("bot","Đang xử lý…");
+        await runMedia(r,out,encoded,credential);
+        if (session !== chat) return;
+        clearAttachments();
+        if ($("#chat-input").value === raw) $("#chat-input").value = "";
+        renderAttachments();
       }
     } catch (e) {
-      out.box.classList.add("err");
-      out.body.textContent = e instanceof AuthError ? "Admin key không còn hợp lệ" : e.message;
-      if (e instanceof AuthError) throw e;
+      out ??= addMsg("bot","");
+      if (d.mode !== "chat") reportMediaError(out,e);
+      else {
+        out.box.classList.add("err");
+        out.body.textContent = e instanceof AuthError ? "Admin key không còn hợp lệ" : e.message;
+        if (e instanceof AuthError) throw e;
+      }
     } finally {
       session.busy = false;
-      if (session === chat) $("#chat-send").disabled = false;
+      updateComposer();
     }
   }
 
@@ -2711,19 +4091,50 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const tab = e.target.closest(".chat-tab[data-mode]");
     if (tab) setChatMode(tab.dataset.mode);
   });
-  $("#chat-pick-btn").addEventListener("click", () => $("#chat-file").click());
+  function pickFiles(kind) {
+    const input = $("#chat-file");
+    input.accept = mimeTypes(mediaDraft()).filter(type => !kind || type.startsWith(kind + "/")).join(",");
+    input.click();
+  }
+  $("#chat-pick-btn").addEventListener("click", () => pickFiles(chat.mode === "chat" ? null : "image"));
+  for (const button of $$("[data-pick-kind]")) button.addEventListener("click", () => pickFiles(button.dataset.pickKind));
   $("#chat-file").addEventListener("change", (e) => {
-    const files = e.target.files;
-    if (files && files.length) guarded(() => addAttachments(files));
+    const files = Array.from(e.target.files || []);
+    if (files.length) guarded(() => addAttachments(files));
     e.target.value = "";
   });
-  $("#chat-attach-bar").addEventListener("click", (e) => {
-    const rm = e.target.closest("button[data-rm-attach]");
-    if (!rm) return;
-    chat.attachments = chat.attachments.filter((a) => a.id !== rm.dataset.rmAttach);
-    renderAttachments();
+  $("#chat-attach-bar").addEventListener("click", attachmentAction);
+  $("#chat-attach-bar").addEventListener("input", editAttachment);
+  $("#chat-attach-bar").addEventListener("change", editAttachment);
+  $("#chat-attach-bar").addEventListener("keydown", e => {
+    if (e.key === "Enter" && e.target.matches("[data-ref-name],[data-preview]")) {
+      e.preventDefault();
+      if (e.target.matches("[data-preview]")) attachmentAction(e);
+    }
   });
-  // Drag & Drop images onto the #page-chat composer area.
+  $("#chat-model").addEventListener("change", setMediaModel);
+  $("#chat-ratio").addEventListener("change", rememberModelSettings);
+  $("#chat-duration").addEventListener("change", rememberModelSettings);
+  $("#chat-refresh").addEventListener("click", () => guarded(checkCapabilities));
+  $("#chat-example").addEventListener("click", () => guarded(async () => {
+    const d = mediaDraft(), files = chat.attachments;
+    if (d.mode === "chat" || validateFiles(d,files)) return;
+    const sample = sampleRequest(d,files), curl = sampleCurl(d,files);
+    const action = await modal({title:"Mẫu API",wide:true,body:
+      `<p>Đây là mẫu cấu trúc, không chứa khóa thật, nội dung, tên hay dữ liệu tệp. Thay các ô &lt;…&gt; trước khi dùng. Mỗi tác vụ mới cần một mã riêng.</p>
+       <pre class="media-template">${esc(sample)}</pre>`,
+      actions:[{label:"Đóng",value:null},{label:"Sao chép JSON/HTTP",value:"http"},
+        {label:"Sao chép cURL",value:"curl",primary:true,cls:"primary"}]});
+    if (action) await copyText(action === "curl" ? curl : sample);
+  }));
+  $("#pending-check").addEventListener("click", () => guarded(checkPending));
+  $("#pending-leave").addEventListener("click", () => guarded(async () => {
+    const previous = pendingMedia;
+    if (!previous || chat.busy) return;
+    if (await confirmBox("Dừng theo dõi tác vụ?", "<p>Việc này không hủy lệnh ở Muse. Tạo lại có thể trùng và tốn hạn mức. Hãy xem Lịch sử Task trước khi tạo lệnh mới.</p>", "Dừng theo dõi")
+        && pendingMedia === previous && !chat.busy) rememberMedia(null);
+  }));
+  // Drag & Drop files onto the #page-chat composer area.
   let dragDepth = 0;
   const chatForm = $("#chat-form");
   const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
@@ -2778,14 +4189,112 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     // isComposing: Enter that only confirms an input-method candidate must not send.
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#chat-form").requestSubmit(); }
   });
-  $("#chat-new").addEventListener("click", () => {
-    chat = {id: newChatId(), mode: chat.mode, messages: [], attachments: [], busy: false};
+  function resetTestApi() {
+    clearAttachments();
+    clearOutputUrls();
+    chat = {id:newChatId(), mode:chat.mode, messages:[], attachments:[], busy:false};
     $("#chat-log").textContent = "";
-    $("#chat-send").disabled = false;
+    $("#chat-input").value = "";
+    $("#chat-file").value = "";
     renderAttachments();
+  }
+  $("#chat-new").addEventListener("click", () => { if (!chat.busy) resetTestApi(); });
+  $("#signout").addEventListener("click", () => {
+    ++evidenceSeq;
+    evidenceSnapshot = null;
+    resetTestApi();
   });
-  $("#signout").addEventListener("click", () => $("#chat-new").click());
   setChatMode("chat");
+
+  // ---- resources ----
+  const resourceForm = $("#resource-form");
+  const resourceFields = resourceForm.elements;
+  const resourceGroup = $("fieldset", resourceForm);
+  let resourceSettings = null, resourceDirty = false, resourceLoading = false, resourceSaving = false;
+  function showResourceCustom() {
+    const custom = resourceFields.mode.value === "custom";
+    $("#resource-custom").hidden = !custom;
+    resourceFields.max_concurrent.disabled = resourceFields.idle_seconds.disabled = !custom;
+  }
+  function resetResourceForm() {
+    for (const key of ["mode", "ram_mb", "max_concurrent", "idle_seconds"]) {
+      resourceFields[key].value = resourceSettings[key];
+    }
+    showResourceCustom();
+    resourceDirty = false;
+  }
+  resourceForm.addEventListener("input", () => { resourceDirty = true; });
+  resourceFields.mode.addEventListener("change", showResourceCustom);
+  $("#resource-revert").addEventListener("click", resetResourceForm);
+  function renderResources(data) {
+    const metrics = [data.cpu_percent, data.ram_percent, data.disk_percent];
+    $$("#resource-meters .tile").forEach((el, i) => {
+      const value = metrics[i];
+      $(".v", el).textContent = Number.isFinite(value) ? value.toFixed(1) + "%" : "—";
+      const meter = $("progress", el);
+      if (Number.isFinite(value)) meter.value = value;
+      else meter.removeAttribute("value");
+    });
+    const mb = value => Number.isFinite(value) ? Math.round(value).toLocaleString("vi-VN") + " MB" : "—";
+    $("#resource-process").textContent = mb(data.process_mb);
+    $("#resource-children").textContent = mb(data.children_mb);
+    $("#resource-active").textContent = data.active + " / " + data.limit;
+    $("#resource-waiting").textContent = data.waiting;
+    const pressure = $("#resource-pressure");
+    const [color, label] = ({
+      normal: ["ok", "Bình thường"], reduced: ["warn", "Đang giảm tải"], paused: ["err", "Tạm dừng tác vụ mới"],
+    })[data.pressure] || ["mute", "Chưa có số liệu"];
+    pressure.className = "badge b-" + color;
+    if (pressure.textContent !== label) pressure.textContent = label;
+    $("#resource-updated").textContent = "Cập nhật lúc " + new Date().toLocaleTimeString("vi-VN");
+    const settings = data.settings;
+    const idle = settings.idle_seconds ? "đóng tab sau " + settings.idle_seconds + " giây nhàn rỗi" : "không tự đóng tab";
+    $("#resource-current").textContent = "Đang áp dụng tối đa " + settings.max_concurrent + " tác vụ, " + idle + ".";
+    const changed = !resourceSettings || Object.keys(settings).some(k => settings[k] !== resourceSettings[k]);
+    resourceSettings = settings;
+    if (changed && !resourceDirty) resetResourceForm();
+    resourceGroup.disabled = false;
+  }
+  async function loadResources() {
+    if (resourceLoading || resourceSaving || document.hidden) return;
+    resourceLoading = true;
+    const previous = resourceSettings;
+    try {
+      const data = await api("/admin/resources");
+      if (!resourceSaving && previous === resourceSettings) renderResources(data);
+    } catch (e) {
+      $("#resource-updated").textContent = "Không thể cập nhật. Số liệu hiện tại có thể đã cũ.";
+      if (e instanceof AuthError || !resourceSettings) throw e;
+    } finally { resourceLoading = false; }
+  }
+  resourceForm.addEventListener("submit", e => {
+    e.preventDefault();
+    if (resourceSaving || !resourceSettings) return;
+    guarded(async () => {
+      const body = {mode: resourceFields.mode.value, ram_mb: resourceFields.ram_mb.valueAsNumber};
+      if (body.mode === "custom") {
+        body.max_concurrent = resourceFields.max_concurrent.valueAsNumber;
+        body.idle_seconds = resourceFields.idle_seconds.valueAsNumber;
+      }
+      resourceSaving = resourceGroup.disabled = true;
+      try {
+        const data = await api("/admin/resources", {method: "PUT", body});
+        renderResources(data);
+        resetResourceForm();
+        toast("Đã lưu cài đặt hiệu suất.");
+      } finally { resourceSaving = resourceGroup.disabled = false; }
+    });
+  });
+  $("#resource-cleanup").addEventListener("click", () => guarded(async () => {
+    if (!await confirmBox("Dọn tệp hết hạn?", "<p>Ảnh và video hết hạn sẽ bị xóa vĩnh viễn. Các liên kết đến tệp đã xóa sẽ ngừng hoạt động.</p>", "Xóa tệp hết hạn")) return;
+    const button = $("#resource-cleanup");
+    button.disabled = true;
+    try {
+      const result = await api("/admin/resources/cleanup", {method: "POST"});
+      toast("Đã xóa " + result.removed + " tệp hết hạn.");
+      await loadResources();
+    } finally { button.disabled = false; }
+  }));
 
   // ---- overview ----
   function tile(k, v, s = "", cls = "") {
@@ -2862,8 +4371,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
 
   function accountsSummary() {
     const t = now();
-    const order = {quota: 0, invalid: 1, cooling: 2, active: 3, disabled: 4};
-    const list = [...state.accounts].sort((a, b) => order[accState(a, t).key] - order[accState(b, t).key]);
+    const order = {quota: 0, invalid: 1, cooling: 2, unknown: 3, active: 4, disabled: 5};
+    const list = allAccounts().sort((a, b) => order[accState(a, t).key] - order[accState(b, t).key]);
     return list.slice(0, 7).map((a) => {
       const s = accState(a, t);
       const cool = s.key === "quota" || s.key === "cooling";
@@ -2938,6 +4447,66 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   });
   $("#ov-refresh").addEventListener("click", () => guarded(loadOverview));
 
+  // ---- error report ----
+  const ERROR_KINDS = {
+    quota: ["Hết hạn mức", "Tự ẩn và tự mở lại. Hay gặp thì thêm tài khoản."],
+    auth: ["Mất đăng nhập", "Mở cửa sổ tài khoản, đăng nhập lại rồi bấm Kiểm tra."],
+    captcha: ["Cần xác minh", "Mở cửa sổ tài khoản và tự giải xác minh của Google."],
+    proxy: ["Lỗi proxy", "Kiểm tra proxy của tài khoản ở Quản lý Proxy."],
+    refused: ["Bị từ chối nội dung", "Sửa mô tả rồi gửi lại. Tài khoản không hỏng."],
+    timeout: ["Quá giờ hoặc chưa rõ kết quả", "Xem lịch sử của tài khoản trước khi gửi lại."],
+    download: ["Không tải được video", "Video có thể vẫn nằm trong lịch sử của tài khoản."],
+    other: ["Lỗi khác", "Đọc chi tiết trong nhật ký. Lặp lại nhiều thì bấm Kiểm tra tài khoản."],
+  };
+  function whenVi(ts) {
+    const d = new Date(ts * 1000), time = d.toLocaleTimeString("vi-VN", {hour: "2-digit", minute: "2-digit"});
+    return d.toDateString() === new Date().toDateString() ? time : `${time} ngày ${d.getDate()}/${d.getMonth() + 1}`;
+  }
+  async function loadErrors() {
+    const [res] = await Promise.all([api(`/admin/errors?days=${$("#err-days").value}`), loadAccounts()]);
+    if (state.page !== "errors") return;
+    const t = now(), rows = res.data || [], errors = rows.filter(r => r.event === "error");
+    const attention = allAccounts().filter(a => a.enabled || a.meta?.signed_in === false)
+      .map(a => ({a, s: accState(a, t)})).filter(x => ["quota", "cooling", "invalid"].includes(x.s.key));
+    const isOut = x => x.s.key === "quota", login = attention.filter(x => x.s.key === "invalid");
+    const backs = attention.filter(isOut).map(x => x.a.meta?.quota?.hidden_until || x.a.cooldown_until).filter(Boolean);
+    const last24 = errors.filter(r => r.ts > t - 86400).length;
+    $("#err-tiles").innerHTML = [
+      tile("Lỗi 24 giờ qua", fmtNum(last24), `${fmtNum(errors.length)} trong khoảng đã chọn`, last24 ? "bad" : ""),
+      tile("Hết hạn mức", fmtNum(attention.filter(isOut).length), backs.length ? `mở lại sớm nhất ${whenVi(Math.min(...backs))}` : "không có tài khoản nào"),
+      tile("Cần đăng nhập", fmtNum(login.length), login.length ? "phải tự đăng nhập" : "không có tài khoản nào", login.length ? "bad" : ""),
+    ].join("");
+    $("#err-now").innerHTML = attention.map(({a, s}) => {
+      const back = isOut({s}) || s.key === "cooling" ? a.meta?.quota?.hidden_until || a.cooldown_until : 0;
+      const text = geminiOut(a, t) === "video" ? "Chat vẫn dùng được." : s.key === "invalid" ? "Mở cửa sổ, đăng nhập rồi bấm Kiểm tra." : a.last_error || "";
+      return `<div style="padding:10px 14px;border-bottom:1px solid var(--panel-3)"><b>${esc(a.label || a.id)}</b> <span class="badge ${s.badge}">${esc(s.label)}</span>
+        ${back > t ? `<span class="muted">mở lại khoảng ${esc(whenVi(back))}</span>` : ""}<div class="muted" style="font-size:13px;overflow-wrap:anywhere">${esc(text)}</div></div>`;
+    }).join("") || `<div class="empty">Không có tài khoản nào gặp vấn đề.</div>`;
+    const groups = {};
+    for (const r of errors) (groups[r.category] ||= []).push(r);
+    $("#err-kinds").innerHTML = Object.entries(groups).sort((a, b) => b[1].length - a[1].length).map(([key, list]) => {
+      const [name, advice] = ERROR_KINDS[key] || ERROR_KINDS.other;
+      return `<tr><td><b>${esc(name)}</b></td><td class="num">${fmtNum(list.length)}</td><td>${esc([...new Set(list.map(r => r.account))].join(", "))}</td>
+        <td title="${esc(fullTime(list[0].ts))}">${esc(whenVi(list[0].ts))}</td><td class="hide-sm" style="white-space:normal">${esc(advice)}</td></tr>`;
+    }).join("") || `<tr><td colspan="5" class="empty">Chưa ghi nhận lỗi nào trong khoảng này.</td></tr>`;
+    const pick = $("#err-account"), chosen = pick.value;
+    const names = new Map(rows.map(r => [r.account_id, r.account]));
+    if (document.activeElement !== pick) {
+      pick.innerHTML = `<option value="">Mọi tài khoản</option>` + [...names].map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join("");
+      pick.value = names.has(chosen) ? chosen : "";
+    }
+    const provider = $("#err-provider").value;
+    $("#err-body").innerHTML = rows.filter(r => (!provider || r.provider === provider) && (!pick.value || r.account_id === pick.value)).slice(0, 200).map(r => {
+      const video = r.code === "video";
+      const [cls, what, detail] = r.event === "hidden" ? ["b-warn", video ? "Ẩn khỏi tạo video" : "Ẩn tài khoản", `Hết hạn mức${r.until ? `, mở lại khoảng ${whenVi(r.until)}` : ""}`]
+        : r.event === "reopened" ? ["b-ok", video ? "Mở lại tạo video" : "Mở lại tài khoản", "Hạn mức đã quay lại"]
+        : ["b-err", (ERROR_KINDS[r.category] || ERROR_KINDS.other)[0], r.message];
+      return `<tr><td title="${esc(fullTime(r.ts))}">${esc(whenVi(r.ts))}</td><td>${esc(r.account)} <span class="badge plain b-mute">${r.provider === "gemini" ? "Gemini" : "Muse"}</span></td>
+        <td><span class="badge ${cls}">${esc(what)}</span></td><td style="white-space:normal;overflow-wrap:anywhere;min-width:220px">${esc(detail)}</td></tr>`;
+    }).join("") || `<tr><td colspan="4" class="empty">Chưa có gì để hiện.</td></tr>`;
+  }
+  for (const id of ["#err-days", "#err-provider", "#err-account"]) $(id).addEventListener("change", (e) => { e.target.blur(); guarded(loadErrors); });
+
   // ---- keys ----
   const BUILTIN_NOTE = {legacy: "MUSE2API_API_KEY (legacy single key)", admin: "MUSE2API_ADMIN_KEY"};
   async function fetchKeys() {
@@ -2972,13 +4541,13 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     ].join("");
     const statusBadgeK = (k) => k.revoked ? `<span class="badge b-err">revoked</span>` : `<span class="badge b-ok">active</span>`;
     const rows = state.keys.map((k) => `<tr class="click" data-id="${esc(k.id)}" tabindex="0" title="View requests for ${esc(k.name)}">
-        <td class="cell-name"><div><b>${esc(k.name)}</b>${k.note ? `<div class="sub" title="${esc(k.note)}">${esc(k.note)}</div>` : ""}</div><span class="m-status">${statusBadgeK(k)}</span></td>
+        <td class="cell-name"><div><b>${esc(k.name)}</b>${k.gemini ? ` <span class="badge plain b-mute">Gemini</span>` : ""}${k.note ? `<div class="sub" title="${esc(k.note)}">${esc(k.note)}</div>` : ""}</div><span class="m-status">${statusBadgeK(k)}</span></td>
         <td class="mono hide-sm" data-label="Key">${esc(k.prefix)}…</td>
         <td class="cell-status" data-label="Status">${statusBadgeK(k)}</td>
         ${usageCells(k.usage)}
         <td class="hide-sm" data-label="Created" title="${esc(fullTime(k.created_at))}">${esc(ago(k.created_at))}</td>
         <td class="actions"><div class="row">
-          <button class="btn sm" type="button" data-act="edit">Rename</button>
+          <button class="btn sm" type="button" data-act="edit">Edit</button>
           <button class="btn sm" type="button" data-act="${k.revoked ? "unrevoke" : "revoke"}">${k.revoked ? "Restore" : "Revoke"}</button>
           <button class="btn sm danger" type="button" data-act="delete">Delete</button>
         </div></td>
@@ -2998,10 +4567,12 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     return modal({
       title,
       body: `<label class="f">Name<input type="text" id="kf-name" maxlength="100" value="${esc(k.name || "")}" placeholder="e.g. alice-laptop, n8n-prod" autocomplete="off"></label>
-        <label class="f">Note <span class="hint">optional — who uses it, and for what</span><input type="text" id="kf-note" maxlength="500" value="${esc(k.note || "")}" autocomplete="off"></label>`,
+        <label class="f">Note <span class="hint">optional — who uses it, and for what</span><input type="text" id="kf-note" maxlength="500" value="${esc(k.note || "")}" autocomplete="off"></label>
+        <label class="acc-on" style="margin-top:12px"><input type="checkbox" id="kf-gemini" ${k.gemini ? "checked" : ""}> Cho phép dùng Gemini (chat và video)</label>
+        <p style="font-size:13px;color:var(--muted);margin:6px 0 0">Key này sẽ dùng chung hạn mức các tài khoản Gemini của bạn.</p>`,
       actions: [{label: "Cancel", value: null},
         {label: submit, primary: true, cls: "primary",
-         collect: () => ({name: $("#kf-name").value.trim(), note: $("#kf-note").value.trim()}),
+         collect: () => ({name: $("#kf-name").value.trim(), note: $("#kf-note").value.trim(), gemini: $("#kf-gemini").checked}),
          check: (v) => v.name ? "" : "A name is required."}],
     });
   }
@@ -3062,7 +4633,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       body: `<div class="warnbox"><b>Copy this key now.</b> This is the only time it is shown — the server stores only a hash and cannot show it again.</div>
         <div class="secret"><input type="text" id="new-key" readonly value="${esc(res.api_key)}" aria-label="New API key" spellcheck="false">
         <button class="btn primary" type="button" id="copy-key">${icon("copy")}Copy</button></div>
-        <div class="usage-hint">Authorization: Bearer ${esc(res.api_key.slice(0, 12))}…</div>`,
+        <div class="usage-hint">Authorization: Bearer &lt;API_KEY&gt;</div>`,
       actions: [{label: "I have saved the key", value: null, primary: true, cls: ""}],
     });
   }));
@@ -3095,7 +4666,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       const ident = `<b>${esc(k.name)}</b> (<span class="mono">${esc(k.prefix)}…</span>)`;
       switch (btn.dataset.act) {
         case "edit": {
-          const form = await keyForm("Rename key", k);
+          const form = await keyForm("Edit key", k);
           if (!form) return;
           await api(path, {method: "PATCH", body: form});
           toast("Key updated");
@@ -3127,7 +4698,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     keySel.innerHTML = `<option value="">Any key</option><option value="legacy">legacy</option><option value="admin">admin</option>`
       + state.keys.map((k) => `<option value="${esc(k.id)}">${esc(k.name)}${k.revoked ? " (revoked)" : ""}</option>`).join("");
     accSel.innerHTML = `<option value="">Any account</option>`
-      + state.accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.label || a.id)}</option>`).join("");
+      + allAccounts().map((a) => `<option value="${esc(a.id)}">${esc(a.label || a.id)}</option>`).join("");
     for (const [sel, val] of [[keySel, keyVal], [accSel, accVal]]) {
       sel.value = val;
       if (val && sel.value !== val) {
@@ -3229,7 +4800,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   $("#req-next").addEventListener("click", () => { state.offset += state.limit; guarded(loadRequests); });
 
   // ---- routing: #page or #requests?key=..&account=.. ----
-  const loaders = {overview: loadOverview, accounts: loadAccountsPage, proxies: loadProxiesPage, connect: loadConnect, cookie: loadAccounts, tasks: loadTasks, chat: loadAccounts, keys: loadKeys, requests: loadRequests};
+  const loaders = {overview: loadOverview, resources: loadResources, accounts: loadAccountsPage, proxies: loadProxiesPage, connect: loadConnect, cookie: loadAccounts, tasks: loadTasks, chat: loadTestApi, keys: loadKeys, requests: loadRequests, errors: loadErrors};
   function parseHash() {
     const [page, query] = location.hash.replace(/^#/, "").split("?");
     return {page: loaders[page] ? page : "", params: new URLSearchParams(query || "")};
@@ -3283,13 +4854,14 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !state.modalOpen && $("#app").classList.contains("drawer")) { setDrawer(false); $("#burger").focus(); }
   });
-  $("#signout").addEventListener("click", () => { setKey(""); stop(); showLogin(); });
+  $("#signout").addEventListener("click", () => { clearPoolView(); setKey(""); stop(); showLogin(); });
 
   // ---- live countdowns, every second ----
   let refetchAt = 0;
   setInterval(() => {
     if (document.hidden || $("#app").hidden) return;
-    const t = now();
+    if (state.page === "accounts") refreshProbeTimers();
+    const t = state.page === "accounts" ? poolClock() : now();
     let expired = false;
     for (const el of $$("[data-until]")) {
       const left = Number(el.dataset.until) - t;
@@ -3675,9 +5247,12 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   function tick(n) {
     if (document.hidden || state.modalOpen) return;
     const p = state.page;
-    if (p === "requests" && $("#f-live").checked) guarded(loadRequests);
+    if (p === "resources") guarded(loadResources);
+    else if (p === "requests" && $("#f-live").checked) guarded(loadRequests);
     else if (p === "accounts" && n % 2 === 0) guarded(loadAccountsPage);
     else if (p === "tasks" && n % 2 === 0) guarded(loadTasks);
+    else if (p === "errors" && n % 2 === 0) guarded(loadErrors);
+    else if (p === "chat" && !chat.busy && n % 6 === 0) guarded(loadTestApi);
     else if ((p === "overview" || p === "keys") && n % 6 === 0) guarded(loaders[p]);
     // Keep the sidebar health indicator fresh on pages that do not fetch status.
     if ((p === "requests" || p === "keys") && n % 3 === 0) guarded(loadAccounts);

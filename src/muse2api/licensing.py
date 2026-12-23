@@ -11,7 +11,7 @@ import os
 import platform
 import time
 import uuid
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -102,11 +102,11 @@ def _parse_expiry_date(expire_at: str) -> datetime | None:
     try:
         if len(text) == 10 and text[4] == "-" and text[7] == "-":
             d = date.fromisoformat(text)
-            return datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=timezone.utc)
+            return datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=UTC)
         normalized = text.replace("Z", "+00:00") if text.endswith("Z") else text
         dt = datetime.fromisoformat(normalized)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt
     except ValueError:
         return None
@@ -116,7 +116,7 @@ def _is_expired(expire_at: str, now: float | None = None) -> bool:
     exp = _parse_expiry_date(expire_at)
     if exp is None:
         return False
-    current = datetime.fromtimestamp(now if now is not None else time.time(), tz=timezone.utc)
+    current = datetime.fromtimestamp(now if now is not None else time.time(), tz=UTC)
     return current > exp
 
 
@@ -126,7 +126,7 @@ def _compute_days_left(expire_at: str, server_days_left: Any, now: float | None 
     exp = _parse_expiry_date(expire_at)
     if exp is None:
         return None
-    current_date = datetime.fromtimestamp(now if now is not None else time.time(), tz=timezone.utc).date()
+    current_date = datetime.fromtimestamp(now if now is not None else time.time(), tz=UTC).date()
     return (exp.date() - current_date).days
 
 

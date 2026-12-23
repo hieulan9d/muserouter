@@ -1,8 +1,9 @@
+import { isMuseV2, museV2Ratio, museV2Seconds, museV2WaitMs, type MuseBinding } from "@infinite-canvas/shared/muse-v2";
 import { nanoid } from "nanoid";
 import { modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
 
-import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@workbench/lib/media-size";
+import { computeVideoSize, inferVideoRatio } from "@workbench/lib/media-size";
 import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
 import { boolConfig, channelWrites, encodeGroupModel, findGroupModel, resolveModelRequestConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
@@ -11,7 +12,7 @@ import type { ModelRequestOptions, VideoGenerationResult, VideoGenerationTask, V
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
 
-type VideoMediaOptions = ModelRequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[] };
+type VideoMediaOptions = ModelRequestOptions & { museReferences?: MuseBinding[]; videos?: ReferenceVideo[]; audios?: ReferenceAudio[] };
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions): Promise<VideoGenerationResult> {
     return waitForVideoGenerationTask(config, await createVideoGenerationTask(config, prompt, references, options), options);
@@ -25,7 +26,9 @@ export function videoChannelFingerprint(config: AiConfig, model: string, token: 
 }
 
 export async function waitForVideoGenerationTask(config: AiConfig | (() => Promise<AiConfig>), task: VideoGenerationTask, options?: ModelRequestOptions): Promise<VideoGenerationResult> {
-    for (let attempt = 0; attempt < 120; attempt += 1) {
+    // A browser receipt can be reopened without the original controls: allow the 30s upper bound.
+    const limit = isMuseV2(task.model) ? Math.ceil(museV2WaitMs(30) / 2500) : 120;
+    for (let attempt = 0; attempt < limit; attempt += 1) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const current = typeof config === "function" ? await config() : config;
         options?.signal?.throwIfAborted();
@@ -36,9 +39,10 @@ export async function waitForVideoGenerationTask(config: AiConfig | (() => Promi
             error.name = "VideoTaskFailed";
             throw error;
         }
-        if (attempt === 119) break;
+        if (attempt + 1 === limit) break;
         await delay(2500, options?.signal);
     }
+    if (isMuseV2(task.model)) throw new ModelExecutionError("MODEL_TASK_PAUSED");
     throw new Error("Tạo video quá thời gian chờ, vui lòng thử lại sau");
 }
 
@@ -54,13 +58,25 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     await Promise.all([callScriptsReady, channelWrites.flush()]);
     const model = config.model || config.videoModel;
     const requestConfig = resolveModelRequestConfig(config, model);
-    const ratio = inferVideoRatio(config.size);
+    const v2 = isMuseV2(requestConfig.model);
+    const ratio = v2 ? museV2Ratio(config.size) : inferVideoRatio(config.size);
+    if (!v2 && (!Number.isInteger(Number(config.videoSeconds)) || Number(config.videoSeconds) < 1 || Number(config.videoSeconds) > 10)) {
+        throw new ModelExecutionError("MODEL_FAILED", "Muse Video yêu cầu 1–10 giây. Không cắt ngắn yêu cầu; hãy chọn lại thời lượng.");
+    }
+    const seconds = v2 ? String(museV2Seconds({ seconds: config.videoSeconds })) : config.videoSeconds;
     const result = await models.createVideoTask({
         call: requestConfig, prompt,
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
         videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
         audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
-        options: { seconds: clampVideoSeconds(config.videoSeconds), size: normalizeVideoSize(config.size, config.vquality), resolution: normalizeVideoResolution(config.vquality), ratio: ratio === "auto" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: resolveVideoMode(config.videoMode, references.length) },
+        options: {
+            seconds, size: v2 ? ratio : normalizeVideoSize(config.size, config.vquality),
+            ratio: ratio === "auto" ? "16:9" : ratio,
+            ...(!v2 ? { resolution: normalizeVideoResolution(config.vquality),
+                generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false) } : {}),
+            mode: v2 && config.videoMode === "frames" ? "frames" : resolveVideoMode(config.videoMode, references.length),
+            ...(v2 && options?.museReferences ? { museReferences: options.museReferences } : {}),
+        },
     }, options);
     const identity = { model: encodeGroupModel(requestConfig.groupId, requestConfig.model), scriptId: requestConfig.scriptId, script: requestConfig.script };
     return "id" in result ? { ...identity, id: result.id } : { ...identity, id: nanoid(), result: result.result };

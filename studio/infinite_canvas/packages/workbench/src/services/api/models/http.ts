@@ -1,3 +1,4 @@
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
 import { createParser } from "eventsource-parser";
 import { assertModelTaskTarget, modelAssetUrl, modelErrorMessages, ModelExecutionError, type LocalModelRequest, type ModelAsset, type ModelErrorCode, type ModelMediaInput, type ModelSource, type ModelStreamEvent, type ModelTask } from "@infinite-canvas/shared/model-http";
 import type { ModelCall, ModelTextEvent } from "@infinite-canvas/shared/model-execution";
@@ -76,6 +77,10 @@ async function waitForChange(task: ModelTask, signal?: AbortSignal) {
     try { return await promise; } finally { signal?.removeEventListener("abort", abort); }
 }
 
+export function hasUnsettledSubmission(task: Pick<ModelTask,"recovery">) {
+    return task.recovery?.acceptance==="unknown" || task.recovery?.phase==="paused_unknown" || task.recovery?.phase==="reconciling";
+}
+
 const tasks: NonNullable<ModelAdapter["tasks"]> = {
     read(taskId, signal) {
         return readTaskResponse(`/api/models/task/${encodeURIComponent(taskId)}`, { signal });
@@ -98,6 +103,7 @@ const tasks: NonNullable<ModelAdapter["tasks"]> = {
             }
             if (snapshot.status === "completed") return snapshot;
             if (snapshot.status !== "running") {
+                if (hasUnsettledSubmission(snapshot)) throw new ModelExecutionError("MODEL_TASK_PAUSED","Chưa xác minh kết quả gửi. Giữ mã tác vụ cũ để đối soát; chưa tạo lại.");
                 if (snapshot.status === "failed" || snapshot.status === "interrupted" || snapshot.status === "cancelled") onTerminalFailure?.(snapshot);
                 throw new ModelExecutionError(snapshot.code!, snapshot.message);
             }
@@ -146,7 +152,7 @@ export function createHttpModels(): ModelAdapter {
         try {
             await Promise.all([channelWrites.flush(), callScriptsSaved, workspaceConfigWrites.flush()]);
             options?.signal?.throwIfAborted();
-            if (options?.taskId || action === "video") {
+            if (options?.taskId || action === "video" || (action === "image" && isMuseV2(model))) {
                 const taskId = options?.taskId ?? crypto.randomUUID();
                 await options?.beforeSubmit?.();
                 options?.signal?.throwIfAborted();
@@ -163,7 +169,9 @@ export function createHttpModels(): ModelAdapter {
                     // 等本地服务完成提交，调用记录才能带上实际请求；提交失败时与网页模式一样直接报错。
                     while (submitted.status === "running" && !submitted.upstream) submitted = await waitForChange(submitted, options?.signal);
                     reportUpstream(submitted);
-                    if (submitted.status === "failed") throw new ModelExecutionError(submitted.code!, submitted.message);
+                    if (submitted.status === "failed" && !hasUnsettledSubmission(submitted)) {
+                        throw new ModelExecutionError(submitted.code!, submitted.message);
+                    }
                     return { id: taskId } as T;
                 }
                 const snapshot = await tasks.wait(taskId, {
@@ -210,6 +218,7 @@ export function createHttpModels(): ModelAdapter {
     return observeModels({
         tasks,
         async generateImages(request, options) {
+            if (options?.museLookupOnly) throw new ModelExecutionError("MODEL_IMAGE_TASK_PAUSED");
             const images = await Promise.all(request.images.map((image) => source(image, "images", options?.signal)));
             return (await execute<ModelAsset[]>("image", request.call, { prompt: request.prompt, images, options: request.options }, options)).map(modelAssetUrl);
         },

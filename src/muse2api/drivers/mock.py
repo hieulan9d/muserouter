@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import struct
+import tempfile
+import time
 import zlib
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from ..accounts.model import Account
+from ..core.models import IMAGE_V2, VIDEO_V2
 from .base import (
     ChatRequest,
     DriverCapabilities,
@@ -40,12 +44,46 @@ def _solid_png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
     )
 
 
+def _mock_dispatch(req: ImageRequest | VideoRequest) -> None:
+    # Deliberately labelled simulation. Never manufacture evidence for a browser account.
+    from ..services.tasks import note_media_phase
+
+    receipts = [{"id": f"mock_{i}", "kind": ref.kind, "role": ref.role, "order": i, "sha256": ref.sha256}
+                for i, ref in enumerate(req.references)]
+    note_media_phase(referenceReceipts=receipts, actualModel=req.model,
+                     phase="dispatching", dispatchAt=time.time_ns() // 1_000_000,
+                     **({"requestedSeconds": req.duration, "durationSource": req.duration_source}
+                        if isinstance(req, VideoRequest) else {}))
+
+
+def _dimensions(size: str | None) -> tuple[int, int]:
+    x, y = map(int, (size or "1:1").split(":"))
+    scale = max(4, 64 // max(x, y)) * 2
+    return x * scale, y * scale
+
+
+def _mock_video(size: str | None, duration: int) -> bytes:
+    """Exercise the real output inspector with a small, playable synthetic fixture."""
+    from ..core.media_refs import _run
+
+    width, height = _dimensions(size)
+    with tempfile.TemporaryDirectory(prefix="muse-mock-") as folder:
+        path = Path(folder) / "fixture.mp4"
+        _run("ffmpeg", [
+            "-nostdin", "-f", "lavfi", "-i", f"testsrc2=size={width}x{height}:rate=12",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000", "-t", str(duration),
+            "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", str(path),
+        ])
+        return path.read_bytes()
+
+
 class MockDriver(MuseDriver):
     name = "mock"
     requires_account = False
     capabilities = DriverCapabilities(
         chat=True, chat_images=True, image=True, image_edit=True, video=True, renew_session=True,
-        quota=True,
+        quota=True, image_v2=True, video_v2=True,
     )
 
     def __init__(self, delay: float = 0.01) -> None:
@@ -65,6 +103,10 @@ class MockDriver(MuseDriver):
             yield reply[i : i + 8]
 
     async def generate_image(self, account: Account, req: ImageRequest) -> list[MediaResult]:  # noqa: ARG002
+        v2 = req.model == IMAGE_V2
+        if v2:
+            _mock_dispatch(req)
+        width, height = _dimensions(req.size) if v2 else (64, 64)
         results: list[MediaResult] = []
         for i in range(max(1, req.n)):
             if req.on_progress:
@@ -73,17 +115,25 @@ class MockDriver(MuseDriver):
             color = (40 + 50 * i % 200, 120, 200)
             results.append(
                 MediaResult(
-                    data=_solid_png(64, 64, color),
+                    data=_solid_png(width, height, color),
                     mime="image/png",
                     kind="image",
-                    width=64,
-                    height=64,
+                    width=width,
+                    height=height,
+                    actual_model=req.model if v2 else None,
                     revised_prompt=req.prompt,
                 ),
             )
         return results
 
     async def generate_video(self, account: Account, req: VideoRequest) -> MediaResult:  # noqa: ARG002
+        if req.model == VIDEO_V2:
+            _mock_dispatch(req)
+            # A deterministic choice for the synthetic bytes only, not a
+            # Router request default and never an upstream duration hint.
+            seconds = 7 if req.duration is None else req.duration
+            data = await asyncio.to_thread(_mock_video, req.size, seconds)
+            return MediaResult(data=data, mime="video/mp4", kind="video", actual_model=req.model)
         for p in (10, 40, 70, 100):
             await asyncio.sleep(self.delay)
             if req.on_progress:

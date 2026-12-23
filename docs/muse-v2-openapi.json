@@ -1,0 +1,2797 @@
+{
+  "components": {
+    "schemas": {
+      "ChatCompletionRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "max_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/ChatMessage"
+            },
+            "minItems": 1,
+            "title": "Messages",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "stream": {
+            "default": false,
+            "title": "Stream",
+            "type": "boolean"
+          },
+          "stream_options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream Options"
+          },
+          "temperature": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature"
+          },
+          "tool_choice": {
+            "title": "Tool Choice"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tools"
+          },
+          "top_p": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Top P"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User"
+          }
+        },
+        "required": [
+          "messages"
+        ],
+        "title": "ChatCompletionRequest",
+        "type": "object"
+      },
+      "ChatMessage": {
+        "additionalProperties": true,
+        "properties": {
+          "content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "tool_call_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Call Id"
+          },
+          "tool_calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Calls"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "ChatMessage",
+        "type": "object"
+      },
+      "CheckedReference": {
+        "properties": {
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "video",
+              "audio"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mime"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "order": {
+            "title": "Order",
+            "type": "integer"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "verification": {
+            "enum": [
+              "verified",
+              "unverified"
+            ],
+            "title": "Verification",
+            "type": "string"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          }
+        },
+        "required": [
+          "kind",
+          "role",
+          "order",
+          "verification"
+        ],
+        "title": "CheckedReference",
+        "type": "object"
+      },
+      "FileDeleted": {
+        "properties": {
+          "deleted": {
+            "const": true,
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "object": {
+            "const": "file",
+            "default": "file",
+            "title": "Object",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "deleted"
+        ],
+        "title": "FileDeleted",
+        "type": "object"
+      },
+      "FileMetadata": {
+        "properties": {
+          "audio": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "video",
+              "audio"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "mime": {
+            "title": "Mime",
+            "type": "string"
+          },
+          "object": {
+            "const": "file",
+            "default": "file",
+            "title": "Object",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "status": {
+            "default": "ready",
+            "enum": [
+              "ready",
+              "processing",
+              "failed",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "default": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "mime",
+          "size",
+          "sha256",
+          "width",
+          "height",
+          "duration",
+          "audio",
+          "created_at",
+          "expires_at"
+        ],
+        "title": "FileMetadata",
+        "type": "object"
+      },
+      "FileRevoked": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "object": {
+            "const": "file",
+            "default": "file",
+            "title": "Object",
+            "type": "string"
+          },
+          "revoked": {
+            "const": true,
+            "default": true,
+            "title": "Revoked",
+            "type": "boolean"
+          },
+          "status": {
+            "const": "revoked",
+            "default": "revoked",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "FileRevoked",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "ImageGenerationRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "V2 ratio alias for size: 9:16, 16:9, 1:1, 4:3, 3:4 or 21:9.",
+            "title": "Aspect Ratio"
+          },
+          "async": {
+            "default": false,
+            "title": "Async",
+            "type": "boolean"
+          },
+          "background": {
+            "anyOf": [
+              {
+                "enum": [
+                  "auto",
+                  "opaque",
+                  "transparent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Background"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "References, max 4 legacy or 10 V2. Do not mix with reference_images.",
+            "title": "Image"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "muse-image (legacy) or muse-image-2.0 (n=1, no fallback).",
+            "title": "Model"
+          },
+          "n": {
+            "default": 1,
+            "maximum": 4.0,
+            "minimum": 1.0,
+            "title": "N",
+            "type": "integer"
+          },
+          "prompt": {
+            "minLength": 1,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "reference_images": {
+            "description": "Up to ten images including reserved frames. Default chat uses prompt-based roles.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/MediaReferenceInput"
+                }
+              ]
+            },
+            "maxItems": 10,
+            "title": "Reference Images",
+            "type": "array"
+          },
+          "response_format": {
+            "default": "url",
+            "enum": [
+              "url",
+              "b64_json"
+            ],
+            "title": "Response Format",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "title": "ImageGenerationRequest",
+        "type": "object"
+      },
+      "ImagePreflightRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "V2 ratio alias for size: 9:16, 16:9, 1:1, 4:3, 3:4 or 21:9.",
+            "title": "Aspect Ratio"
+          },
+          "async": {
+            "default": false,
+            "title": "Async",
+            "type": "boolean"
+          },
+          "background": {
+            "anyOf": [
+              {
+                "enum": [
+                  "auto",
+                  "opaque",
+                  "transparent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Background"
+          },
+          "describe_only": {
+            "default": false,
+            "description": "Do not decode inline media. Verify uploaded metadata only.",
+            "title": "Describe Only",
+            "type": "boolean"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "References, max 4 legacy or 10 V2. Do not mix with reference_images.",
+            "title": "Image"
+          },
+          "model": {
+            "enum": [
+              "muse-image-2.0",
+              "muse-image"
+            ],
+            "title": "Model",
+            "type": "string"
+          },
+          "n": {
+            "default": 1,
+            "maximum": 4.0,
+            "minimum": 1.0,
+            "title": "N",
+            "type": "integer"
+          },
+          "prompt": {
+            "minLength": 1,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "reference_images": {
+            "description": "Up to ten images including reserved frames. Default chat uses prompt-based roles.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/MediaReferenceInput"
+                }
+              ]
+            },
+            "maxItems": 10,
+            "title": "Reference Images",
+            "type": "array"
+          },
+          "response_format": {
+            "default": "url",
+            "enum": [
+              "url",
+              "b64_json"
+            ],
+            "title": "Response Format",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User"
+          }
+        },
+        "required": [
+          "prompt",
+          "model"
+        ],
+        "title": "ImagePreflightRequest",
+        "type": "object"
+      },
+      "MediaReferenceInput": {
+        "additionalProperties": false,
+        "description": "A source is a data URL, public HTTPS/HTTP URL or encoded file, never a local path.",
+        "properties": {
+          "file_id": {
+            "anyOf": [
+              {
+                "pattern": "^file_[a-f0-9]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "order": {
+            "anyOf": [
+              {
+                "maximum": 19.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Global zero-based index, contiguous across all typed references, excluding image/input_reference. Specify for all or none. Otherwise: images, videos, audios, previous_video.",
+            "title": "Order"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "first_frame",
+                  "last_frame",
+                  "reference",
+                  "character",
+                  "wardrobe",
+                  "environment",
+                  "prop",
+                  "style",
+                  "motion",
+                  "performance",
+                  "previous_video",
+                  "voice",
+                  "dialogue",
+                  "music",
+                  "sfx"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "title": "MediaReferenceInput",
+        "type": "object"
+      },
+      "PreflightResponse": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "checked_at": {
+            "title": "Checked At",
+            "type": "integer"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration"
+          },
+          "duration_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "prompt",
+                  "api",
+                  "both",
+                  "auto"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Source"
+          },
+          "evidence_checked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Checked At"
+          },
+          "limits": {
+            "additionalProperties": true,
+            "title": "Limits",
+            "type": "object"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "object": {
+            "const": "media.preflight",
+            "default": "media.preflight",
+            "title": "Object",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "references": {
+            "items": {
+              "$ref": "#/components/schemas/CheckedReference"
+            },
+            "title": "References",
+            "type": "array"
+          },
+          "requested_duration": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Duration"
+          },
+          "retry_after_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry After Seconds"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "state": {
+            "enum": [
+              "ready",
+              "unavailable",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "verification": {
+            "enum": [
+              "verified",
+              "mock",
+              "unverified"
+            ],
+            "title": "Verification",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "model",
+          "size",
+          "duration",
+          "available",
+          "state",
+          "verification",
+          "reason",
+          "checked_at",
+          "limits",
+          "warnings",
+          "references"
+        ],
+        "title": "PreflightResponse",
+        "type": "object"
+      },
+      "ResponseRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "input": {
+            "title": "Input"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instructions"
+          },
+          "max_output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Output Tokens"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "stream": {
+            "default": false,
+            "title": "Stream",
+            "type": "boolean"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User"
+          }
+        },
+        "title": "ResponseRequest",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VideoCreateRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "V2 ratio alias for size: 9:16, 16:9, 1:1, 4:3, 3:4 or 21:9.",
+            "title": "Aspect Ratio"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "maximum": 60.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "V2: optional integer 4–30. Must match explicit whole-video duration in prompt. Omit duration and seconds to use prompt or Auto; no fixed default. Legacy 1–60.",
+            "title": "Duration"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "First frame; counts against the image limit.",
+            "title": "Image"
+          },
+          "input_reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Alias for image.",
+            "title": "Input Reference"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "muse (default Muse chat), muse-video (legacy) or muse-video-2.0 (verified combinations only).",
+            "title": "Model"
+          },
+          "previous_video": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/MediaReferenceInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "V2 continuation. Counts against the video limit, requires channel support.",
+            "title": "Previous Video"
+          },
+          "prompt": {
+            "minLength": 1,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "reference_audios": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/MediaReferenceInput"
+                }
+              ]
+            },
+            "maxItems": 5,
+            "title": "Reference Audios",
+            "type": "array"
+          },
+          "reference_images": {
+            "description": "Up to ten images including reserved frames. Default chat uses prompt-based roles.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/MediaReferenceInput"
+                }
+              ]
+            },
+            "maxItems": 10,
+            "title": "Reference Images",
+            "type": "array"
+          },
+          "reference_video_ids": {
+            "description": "Ordered list of up to 5 uploaded or admin-sample video file IDs (file_<32-hex>). Do not mix with reference_videos.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Reference Video Ids",
+            "type": "array"
+          },
+          "reference_videos": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/MediaReferenceInput"
+                }
+              ]
+            },
+            "maxItems": 5,
+            "title": "Reference Videos",
+            "type": "array"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "maximum": 60.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Alias for duration. If both are set they must agree.",
+            "title": "Seconds"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "title": "VideoCreateRequest",
+        "type": "object"
+      },
+      "VideoPreflightRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "V2 ratio alias for size: 9:16, 16:9, 1:1, 4:3, 3:4 or 21:9.",
+            "title": "Aspect Ratio"
+          },
+          "describe_only": {
+            "default": false,
+            "description": "Do not decode inline media. Verify uploaded metadata only.",
+            "title": "Describe Only",
+            "type": "boolean"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "maximum": 60.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "V2: optional integer 4–30. Must match explicit whole-video duration in prompt. Omit duration and seconds to use prompt or Auto; no fixed default. Legacy 1–60.",
+            "title": "Duration"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "First frame; counts against the image limit.",
+            "title": "Image"
+          },
+          "input_reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Alias for image.",
+            "title": "Input Reference"
+          },
+          "model": {
+            "enum": [
+              "muse-video-2.0",
+              "muse-video",
+              "muse"
+            ],
+            "title": "Model",
+            "type": "string"
+          },
+          "previous_video": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/MediaReferenceInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "V2 continuation. Counts against the video limit, requires channel support.",
+            "title": "Previous Video"
+          },
+          "prompt": {
+            "minLength": 1,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "reference_audios": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/MediaReferenceInput"
+                }
+              ]
+            },
+            "maxItems": 5,
+            "title": "Reference Audios",
+            "type": "array"
+          },
+          "reference_images": {
+            "description": "Up to ten images including reserved frames. Default chat uses prompt-based roles.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/MediaReferenceInput"
+                }
+              ]
+            },
+            "maxItems": 10,
+            "title": "Reference Images",
+            "type": "array"
+          },
+          "reference_video_ids": {
+            "description": "Ordered list of up to 5 uploaded or admin-sample video file IDs (file_<32-hex>). Do not mix with reference_videos.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Reference Video Ids",
+            "type": "array"
+          },
+          "reference_videos": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/MediaReferenceInput"
+                }
+              ]
+            },
+            "maxItems": 5,
+            "title": "Reference Videos",
+            "type": "array"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "maximum": 60.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Alias for duration. If both are set they must agree.",
+            "title": "Seconds"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          }
+        },
+        "required": [
+          "prompt",
+          "model"
+        ],
+        "title": "VideoPreflightRequest",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "RouterBearer": {
+        "description": "Customer Router API key, not Muse cookies or an admin key.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "RouterLegacyApiKey": {
+        "description": "Legacy alternative to Authorization: Bearer. New clients should use Bearer.",
+        "in": "header",
+        "name": "X-API-Key",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "Use the configured HTTPS Router address with a customer Bearer key. V2 capability is evaluated by the Router; a catalog entry is not a grant. A legacy media link and an authenticated V2 job download are different contracts.",
+    "title": "MuseRouter — customer API",
+    "version": "0.6.3"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/availability": {
+      "get": {
+        "operationId": "availability_v1_availability_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "chat",
+                    "image",
+                    "video"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Availability V1 Availability Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Availability",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "operationId": "chat_completions_v1_chat_completions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatCompletionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Chat Completions",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/v1/files": {
+      "post": {
+        "description": "Upload a verified reusable reference for this key, not a media generation job.",
+        "operationId": "upload_v1_files_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "file": {
+                    "format": "binary",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "enum": [
+                      "image",
+                      "video",
+                      "audio"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "file"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileMetadata"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Upload",
+        "tags": [
+          "files"
+        ]
+      }
+    },
+    "/v1/files/{file_id}": {
+      "delete": {
+        "description": "Delete the reusable source, not the snapshots held by already admitted jobs.",
+        "operationId": "delete_file_v1_files__file_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Delete File",
+        "tags": [
+          "files"
+        ]
+      },
+      "get": {
+        "description": "Get metadata only. File bytes can only be reused with the uploading key.",
+        "operationId": "get_file_v1_files__file_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileMetadata"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Get File",
+        "tags": [
+          "files"
+        ]
+      }
+    },
+    "/v1/files/{file_id}/revoke": {
+      "post": {
+        "description": "Revoke the reusable source for this key; running jobs keep their pinned snapshots.",
+        "operationId": "revoke_file_v1_files__file_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileRevoked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Revoke File",
+        "tags": [
+          "files"
+        ]
+      }
+    },
+    "/v1/images/edits": {
+      "post": {
+        "description": "OpenAI-style multipart edit: ``image`` / ``image[]`` files plus a prompt.\n\nmuse.ai has no inpainting, so the images act as references for a new image\nand ``mask`` is rejected rather than silently ignored.",
+        "operationId": "edit_images_v1_images_edits_post",
+        "parameters": [
+          {
+            "description": "Required for V2 POST requests. Reuse only for the same operation and inputs.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[!-~]{1,200}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "aspect_ratio": {
+                    "description": "V2 alias for size; both must match.",
+                    "type": "string"
+                  },
+                  "async": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "image": {
+                    "description": "Repeat image/image[] in upload order (1–4 legacy, 1–10 V2).",
+                    "items": {
+                      "format": "binary",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "image[]": {
+                    "items": {
+                      "format": "binary",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "model": {
+                    "description": "muse-image or muse-image-2.0",
+                    "type": "string"
+                  },
+                  "n": {
+                    "default": 1,
+                    "description": "V2 accepts n=1 only.",
+                    "maximum": 4,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "name": {
+                    "description": "V2: omit or repeat exactly once per file, names unique case-insensitively.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "prompt": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "reference_images[]": {
+                    "description": "Alternative file field for V2 only.",
+                    "items": {
+                      "format": "binary",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "response_format": {
+                    "enum": [
+                      "url",
+                      "b64_json"
+                    ],
+                    "type": "string"
+                  },
+                  "role": {
+                    "description": "V2: omit or repeat exactly once per file in upload order.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "size": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "prompt"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Edit Images V1 Images Edits Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Edit Images",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/v1/images/generations": {
+      "post": {
+        "operationId": "generate_images_v1_images_generations_post",
+        "parameters": [
+          {
+            "description": "Required for V2 POST requests. Reuse only for the same operation and inputs.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[!-~]{1,200}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageGenerationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Generate Images V1 Images Generations Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Generate Images",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/v1/images/generations/by-key/current": {
+      "get": {
+        "description": "Read only. A missing scoped key is not proof the provider never accepted it.",
+        "operationId": "lookup_image_submission_v1_images_generations_by_key_current_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Lookup Image Submission V1 Images Generations By Key Current Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Lookup Image Submission",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/v1/images/generations/{task_id}": {
+      "get": {
+        "operationId": "get_image_task_v1_images_generations__task_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Image Task V1 Images Generations  Task Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Get Image Task",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/v1/jobs/{task_id}/result": {
+      "get": {
+        "description": "Download a verified V2 result; request original=true to inspect a retained failed result.",
+        "operationId": "result_v1_jobs__task_id__result_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "original",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Original",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "video/mp4": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "video/quicktime": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "video/webm": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Authenticated media bytes; verify SHA-256 and Content-Length against the job receipt.",
+            "headers": {
+              "Content-Length": {
+                "description": "Number of returned bytes.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Muse-Artifact-State": {
+                "schema": {
+                  "enum": [
+                    "verified",
+                    "retained_original"
+                  ],
+                  "type": "string"
+                }
+              },
+              "X-Muse-SHA256": {
+                "schema": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid Router key"
+          },
+          "404": {
+            "description": "Not found for this key"
+          },
+          "409": {
+            "description": "Result not ready or held for review"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Result",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/v1/media/preflight": {
+      "post": {
+        "description": "Check exact supplied files and current channel evidence without creating a job.\n\nNo Idempotency-Key, account credentials, quota consumption or remote fetch.\nUse POST /v1/files if URL metadata must be verified in this step.",
+        "operationId": "preflight_v1_media_preflight_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "muse": "#/components/schemas/VideoPreflightRequest",
+                    "muse-image": "#/components/schemas/ImagePreflightRequest",
+                    "muse-image-2.0": "#/components/schemas/ImagePreflightRequest",
+                    "muse-video": "#/components/schemas/VideoPreflightRequest",
+                    "muse-video-2.0": "#/components/schemas/VideoPreflightRequest"
+                  },
+                  "propertyName": "model"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ImagePreflightRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/VideoPreflightRequest"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreflightResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "properties": {
+                        "acceptance": {
+                          "const": "not_created"
+                        },
+                        "code": {
+                          "enum": [
+                            "duration_conflict",
+                            "duration_ambiguous",
+                            "duration_out_of_range"
+                          ],
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retryable": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Explicit V2 duration conflict, ambiguity, or noninteger/out-of-range request."
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Preflight",
+        "tags": [
+          "media"
+        ]
+      }
+    },
+    "/v1/media/{name}": {
+      "get": {
+        "operationId": "get_media_v1_media__name__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Media",
+        "tags": [
+          "media"
+        ]
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "description": "V2 catalogue is not authorization: exact inputs are checked again at dispatch.",
+        "operationId": "list_models_v1_models_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Models V1 Models Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "List Models",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/v1/responses": {
+      "post": {
+        "operationId": "create_response_v1_responses_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResponseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Create Response",
+        "tags": [
+          "responses"
+        ]
+      }
+    },
+    "/v1/videos": {
+      "post": {
+        "operationId": "create_video_v1_videos_post",
+        "parameters": [
+          {
+            "description": "Required for V2 POST requests. Reuse only for the same operation and inputs.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[!-~]{1,200}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "actual_duration": {
+                      "description": "Decoded video seconds when measured.",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "duration_source": {
+                      "description": "Null for historical V2 jobs that did not record provenance.",
+                      "enum": [
+                        "prompt",
+                        "api",
+                        "both",
+                        "auto",
+                        null
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "requested_duration": {
+                      "description": "Exact V2 seconds, null for Auto.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "result": {
+                      "properties": {
+                        "actual_duration": {
+                          "description": "Decoded video seconds when measured.",
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "duration": {
+                          "type": "number"
+                        },
+                        "duration_source": {
+                          "description": "Null for historical V2 jobs that did not record provenance.",
+                          "enum": [
+                            "prompt",
+                            "api",
+                            "both",
+                            "auto",
+                            null
+                          ]
+                        },
+                        "requested_duration": {
+                          "description": "Exact V2 seconds, null for Auto.",
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "title": "Response Create Video V1 Videos Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Video task. V2 adds duration intent and measured output metadata."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "properties": {
+                        "acceptance": {
+                          "const": "not_created"
+                        },
+                        "code": {
+                          "enum": [
+                            "duration_conflict",
+                            "duration_ambiguous",
+                            "duration_out_of_range"
+                          ],
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retryable": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Explicit V2 duration conflict, ambiguity, or noninteger/out-of-range request."
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Create Video",
+        "tags": [
+          "videos"
+        ]
+      }
+    },
+    "/v1/videos/by-key/current": {
+      "get": {
+        "description": "Read only. A missing scoped key is not proof the provider never accepted it.",
+        "operationId": "lookup_video_submission_v1_videos_by_key_current_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "actual_duration": {
+                      "description": "Decoded video seconds when measured.",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "duration_source": {
+                      "description": "Null for historical V2 jobs that did not record provenance.",
+                      "enum": [
+                        "prompt",
+                        "api",
+                        "both",
+                        "auto",
+                        null
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "requested_duration": {
+                      "description": "Exact V2 seconds, null for Auto.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "result": {
+                      "properties": {
+                        "actual_duration": {
+                          "description": "Decoded video seconds when measured.",
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "duration": {
+                          "type": "number"
+                        },
+                        "duration_source": {
+                          "description": "Null for historical V2 jobs that did not record provenance.",
+                          "enum": [
+                            "prompt",
+                            "api",
+                            "both",
+                            "auto",
+                            null
+                          ]
+                        },
+                        "requested_duration": {
+                          "description": "Exact V2 seconds, null for Auto.",
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "title": "Response Lookup Video Submission V1 Videos By Key Current Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Video task. V2 adds duration intent and measured output metadata."
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Lookup Video Submission",
+        "tags": [
+          "videos"
+        ]
+      }
+    },
+    "/v1/videos/{task_id}": {
+      "get": {
+        "operationId": "get_video_v1_videos__task_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "actual_duration": {
+                      "description": "Decoded video seconds when measured.",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "duration_source": {
+                      "description": "Null for historical V2 jobs that did not record provenance.",
+                      "enum": [
+                        "prompt",
+                        "api",
+                        "both",
+                        "auto",
+                        null
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "requested_duration": {
+                      "description": "Exact V2 seconds, null for Auto.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "result": {
+                      "properties": {
+                        "actual_duration": {
+                          "description": "Decoded video seconds when measured.",
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "duration": {
+                          "type": "number"
+                        },
+                        "duration_source": {
+                          "description": "Null for historical V2 jobs that did not record provenance.",
+                          "enum": [
+                            "prompt",
+                            "api",
+                            "both",
+                            "auto",
+                            null
+                          ]
+                        },
+                        "requested_duration": {
+                          "description": "Exact V2 seconds, null for Auto.",
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "title": "Response Get Video V1 Videos  Task Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Video task. V2 adds duration intent and measured output metadata."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "RouterBearer": []
+          },
+          {
+            "RouterLegacyApiKey": []
+          }
+        ],
+        "summary": "Get Video",
+        "tags": [
+          "videos"
+        ]
+      }
+    }
+  }
+}

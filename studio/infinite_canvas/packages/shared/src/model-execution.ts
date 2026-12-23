@@ -1,3 +1,4 @@
+import type { MuseBinding } from "./muse-v2.js";
 import type { ModelMediaInput } from "./model-http.js";
 
 export type TextAgentProtocol = "responses" | "chat-completions" | "anthropic" | "gemini";
@@ -65,7 +66,7 @@ export type ImageModelRequest = {
     call: ModelCall;
     prompt: string;
     images: ModelMediaInput[];
-    options: { size?: string; ratio?: string; resolution?: string; quality?: string; count: number; background?: string };
+    options: { museReferences?: MuseBinding[]; size?: string; ratio?: string; resolution?: string; quality?: string; count: number; background?: string };
 };
 
 export type TextModelRequest = { call: ModelCall; messages: AiTextMessage[] };
@@ -82,7 +83,7 @@ export type VideoModelRequest = {
     images: ModelMediaInput[];
     videos?: ModelMediaInput[];
     audios?: ModelMediaInput[];
-    options: { seconds: string; size: string | null; resolution: string; ratio: string; generateAudio: boolean; watermark: boolean; mode: "frames" | "reference" };
+    options: { museReferences?: MuseBinding[]; seconds: string; size: string | null; resolution?: string; ratio: string; generateAudio?: boolean; watermark?: boolean; mode: "frames" | "reference" };
 };
 
 export type VideoTaskQuery = { call: ModelCall; taskId: string };

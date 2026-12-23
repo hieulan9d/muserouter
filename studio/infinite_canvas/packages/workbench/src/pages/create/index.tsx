@@ -1,3 +1,5 @@
+import { isMuseV2 } from "@infinite-canvas/shared/muse-v2";
+import { useMuseInputs } from "./muse-inputs";
 import { History, Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { saveAs } from "file-saver";
@@ -59,6 +61,7 @@ export default function CreatePage() {
     const sessionParam = searchParams.get("session");
     const promptParam = searchParams.get("prompt");
     const runParam = searchParams.get("run");
+    const stagedSession = useRef<string | null>(null);
     const appliedPrompt = useRef<string | null>(null);
     const [referenceFilesReady, setReferenceFilesReady] = useState(true);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
@@ -81,6 +84,7 @@ export default function CreatePage() {
         if (isRuntimeOptionKey(key)) setRuntimeOptions((current) => ({ ...current, [key]: value }));
         else updateConfig(key, value);
     }, [updateConfig]);
+    const muse = useMuseInputs(type, generationConfig, references, setReferences, activeSessionId, pageSignal);
     const generation = useCreateGeneration({ upsert, update, remove }, pageSignal, generationConfig);
     const handleAgentMovieRendered = useCallback(async (sessionId: string, result: MovieRenderResult, meta: RenderedMovieMeta) => {
         const now = Date.now();
@@ -129,6 +133,7 @@ export default function CreatePage() {
                 height: result.height,
                 bytes: result.bytes ?? 0,
                 mimeType: "video/mp4",
+                durationMs: Math.round((result.durationSec || 0) * 1000),
             },
         };
         await storage.videoRecords.setItem(videoLog.id, videoLog);
@@ -161,6 +166,14 @@ export default function CreatePage() {
         const pending = takeCreateDraft();
         if (!pending) return;
         if (pending.type) setType(pending.type);
+        if (pending.muse) {
+            stagedSession.current = activeSessionId;
+            updateCreateConfig(pending.type === "image" ? "imageModel" : "videoModel", pending.muse.model);
+            setPrompt(pending.muse.prompt);
+            setReferences(pending.muse.images);
+            muse.setMedia(pending.muse.media);
+            return;
+        }
         if (!pending.files.length) return;
         setReferenceFilesReady(false);
         void addReferenceFiles(pending.files, pageAbort()).finally(() => {
@@ -228,8 +241,9 @@ export default function CreatePage() {
     }, [promptParam]);
 
     useEffect(() => {
+        if (sessionParam) stagedSession.current = null;
         if (sessionParam || promptParam || runParam) return;
-        const id = createSessionId();
+        const id = stagedSession.current ?? createSessionId();
         setActiveSessionId(id);
         setSearchParams({ session: id }, { replace: true });
         // 创作页没有指定对话时始终从空白对话开始，不自动打开最近记录。
@@ -250,7 +264,7 @@ export default function CreatePage() {
         touched.current = true;
         const options = { prompt: text, sessionId: activeSessionId, references: kind === "audio" ? [] : sentRefs, onStarted };
         if (kind === "image") await generation.generateImage(options);
-        else if (kind === "video") await generation.generateVideo(options);
+        else if (kind === "video") await generation.generateVideo({ ...options, museMedia: muse.media });
         else await generation.generateAudio(options);
     };
 
@@ -316,12 +330,14 @@ export default function CreatePage() {
 
     // 发送成功后输入框整体清空；本次生成使用清空前的参考图。
     const clearComposer = () => {
+        muse.clear();
         setPrompt("");
         setReferences([]);
     };
 
     const generate = () => {
         if (!prompt || composerRunning) return;
+        if (muse.error) return void toast.warning(muse.error);
         const text = prompt;
         const sent = references;
         if (type === "agent") {
@@ -340,6 +356,7 @@ export default function CreatePage() {
         const next = new URLSearchParams(searchParams);
         next.delete("run");
         setSearchParams(next, { replace: true });
+        if (isMuseV2(type === "image" ? generationConfig.imageModel : type === "video" ? generationConfig.videoModel : "")) return;
         generate();
         // 首页发送后直接提交，只执行一次。
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -416,19 +433,40 @@ export default function CreatePage() {
     const insertPickedAsset = async (payload: CanvasAssetInput) => {
         if (payload.kind === "text") setPrompt(payload.content);
         else if (payload.kind === "image") await acceptReferences([{ id: nanoid(), name: payload.title, type: payload.mimeType, dataUrl: payload.url, storageKey: payload.storageKey }], pageAbort(), "append");
-        else toast.warning("Trang Sáng tạo chỉ hỗ trợ tài sản văn bản hoặc ảnh.", workbenchMessageOptions.warning);
+        else if (type === "video" && isMuseV2(generationConfig.videoModel) && payload.storageKey) {
+            muse.setMedia(current => [...current, {
+                id: nanoid(), kind: payload.kind, storageKey: payload.storageKey!, name: payload.title, type: payload.mimeType, museRole: "reference",
+            }]);
+        } else toast.warning("Video hoặc âm thanh cần được lưu trong thư viện và dùng với Muse Video 2.", workbenchMessageOptions.warning);
     };
 
     const reuse = async (log: CreateLog) => {
         setType(log.kind);
         setPrompt(log.prompt);
-        await acceptReferences(log.references, pageAbort(), "replace");
+        muse.clear();
+        if (log.kind === "video" && isMuseV2(log.model)) {
+            updateCreateConfig("videoModel", log.model);
+            setRuntimeOptions(current => ({ ...current, videoSeconds: log.config.videoSeconds, videoMode: log.config.videoMode }));
+            updateCreateConfig("videoSize", log.config.size);
+            muse.setMedia(log.museMedia ?? []);
+        } else if (log.kind === "image" && isMuseV2(log.model)) {
+            updateCreateConfig("imageModel", log.model);
+            updateCreateConfig("size", log.config.size);
+        }
+        if (!await acceptReferences(log.references, pageAbort(), "replace")) muse.clear();
     };
 
     const regenerate = async (log: CreateLog) => {
         touched.current = true;
         setType(log.kind);
         setPrompt(log.prompt);
+        if (log.kind === "image" && log.slots.some(slot => slot.held)) return generation.waitImageResult(log);
+        if (isMuseV2(log.model)) {
+            // A reused V2 result must retain its exact model, roles and inputs; never retry under the current V1 settings.
+            await reuse(log);
+            toast.info("Đã nạp lại đầu vào V2. Kiểm tra vai trò và biên nhận cũ trước khi xác nhận lệnh mới.");
+            return;
+        }
         if (log.kind === "image") await generation.generateImage({ prompt: log.prompt, sessionId: activeSessionId, references: log.references });
         else if (log.kind === "video") await generation.generateVideo({ prompt: log.prompt, sessionId: activeSessionId, references: log.references });
         else await generation.generateAudio({ prompt: log.prompt, sessionId: activeSessionId, references: [] });
@@ -490,12 +528,14 @@ export default function CreatePage() {
         onDownloadAudio: downloadAudio,
         onReuse: (log) => void reuse(log),
         onRegenerate: (log) => void regenerate(log),
+        onWaitImage: (log) => generation.waitImageResult(log),
         onWaitVideo: (log) => generation.waitVideoResult(log),
     };
 
     const session = sessions.find((item) => item.id === activeSessionId);
     const blank = !agentThread && !entries.length;
     const composerProps = {
+        museControls: muse.controls, museBlocked: Boolean(muse.error),
         type,
         onTypeChange: setType,
         prompt,
@@ -505,7 +545,13 @@ export default function CreatePage() {
         config: generationConfig,
         updateConfig: updateCreateConfig,
         onGenerate: generate,
-        onAddFiles: (files: File[]) => void addReferenceFiles(files, pageAbort()),
+        onAddFiles: (files: File[]) => {
+            if (files.some(file => !file.type.startsWith("image/"))) {
+                toast.warning("Vùng này chỉ nhận ảnh. Với Muse Video 2, dùng nút Thêm video / âm thanh. Chưa thêm tệp nào.");
+                return;
+            }
+            void addReferenceFiles(files, pageAbort());
+        },
         onRemoveReference: (id: string) => setReferences((items) => items.filter((item) => item.id !== id)),
         onPreviewReference: (item: ReferenceImage, items: ReferenceImage[] = references) => {
             const list = items.length ? items : [item];
