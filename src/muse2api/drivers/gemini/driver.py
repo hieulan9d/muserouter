@@ -433,7 +433,8 @@ class GeminiDriver(MuseDriver):
 
     # ---- video ----
     async def _select_video(self, tab: CDPSession, ratio: str) -> None:
-        deadline = time.monotonic() + SEND_WAIT / 3
+        # A browser that was only just started can take a while to answer these clicks.
+        deadline = time.monotonic() + SEND_WAIT
         found: Any = None
         while time.monotonic() < deadline:
             await tab.evaluate(page.OPEN_TOOLS)
@@ -463,7 +464,8 @@ class GeminiDriver(MuseDriver):
                 raise UpstreamError(message)
             if intro == "none" and await tab.evaluate(page.VIDEO_ON):
                 label = await tab.evaluate(page.select_ratio(ratio), await_promise=True)
-                break
+                if ratio in label:
+                    break
         if ratio not in label:
             message = f"could not select {ratio} in Gemini's video tool; nothing was sent"
             raise UpstreamError(message)

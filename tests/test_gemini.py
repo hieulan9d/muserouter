@@ -360,6 +360,7 @@ class VideoTab:
         self.states, self.clicks, self.moves, self.ratio = list(states), 0, 0, ""
         self.items: list[Any] = [[5, 5], "ok"]
         self.on = True
+        self.slow = 0  # how often choosing the ratio does nothing
         self.intro = ["closed", "none"]
         self.__dict__.update(over)
 
@@ -385,6 +386,9 @@ class VideoTab:
                 raise st
             return st
         if "menuitemradio" in js:
+            if self.slow:
+                self.slow -= 1
+                return "Tỷ lệ khung hình, (16:9)"
             self.ratio = "9:16" if '"9:16"' in js else "16:9"
             return f"Tỷ lệ khung hình, ({self.ratio})"
         assert "setText" in js
@@ -433,6 +437,16 @@ async def test_video_is_made_in_the_asked_ratio(video):
     assert tab.moves == 2  # the submenu needs a real pointer
     assert progress == [10, 10]
     assert tab.closed  # type: ignore[attr-defined]
+
+
+async def test_video_ratio_is_chosen_again_on_a_slow_page(video):
+    tab = VideoTab(READY, slow=2)
+    await video(tab, size="9:16")
+    assert (tab.ratio, tab.slow, tab.clicks) == ("9:16", 0, 1)
+    tab = VideoTab(READY, slow=10**9)
+    with pytest.raises(UpstreamError, match="could not select 9:16"):
+        await video(tab, size="9:16")
+    assert tab.clicks == 0
 
 
 @pytest.mark.parametrize(("over", "error", "code"), [
