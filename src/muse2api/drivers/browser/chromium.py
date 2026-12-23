@@ -480,7 +480,7 @@ class ChromiumProcess:
             self.proc.terminate()
             try:
                 await asyncio.wait_for(self.proc.wait(), 10)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self.proc.kill()
         self.proc = None
         if self._log_handle:

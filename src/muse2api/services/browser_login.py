@@ -104,7 +104,7 @@ async def _terminate_process(proc: asyncio.subprocess.Process | None) -> None:
         proc.terminate()
     try:
         await asyncio.wait_for(proc.wait(), timeout=5.0)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
         with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError, OSError):

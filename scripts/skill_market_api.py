@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -50,7 +50,7 @@ def _digest(value: str) -> str:
 
 
 def _date(value):
-    return datetime.fromtimestamp(value, timezone.utc).isoformat() if value else None
+    return datetime.fromtimestamp(value, UTC).isoformat() if value else None
 
 
 def _no_cache(response: Response):

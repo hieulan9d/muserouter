@@ -62,7 +62,7 @@ async def upload(request: Request, svc: Annotated[Services, Depends(get_services
         raise InvalidRequest("Dùng multipart/form-data với hai trường kind và file.", code="file_requires_multipart")
     try:
         await asyncio.wait_for(svc.uploads.slots.acquire(), 5)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise UploadStoreUnavailable("Kho tệp đang bận. Thử lại sau.", code="file_store_busy") from None
     try:
         async with request.form(max_files=1, max_fields=1, max_part_size=64) as form:

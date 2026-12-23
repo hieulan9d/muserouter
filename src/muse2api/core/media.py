@@ -223,7 +223,7 @@ async def fetch_public_media(url: str, limit: int) -> tuple[bytes, str]:
 
     try:
         return await asyncio.wait_for(fetch(), timeout=DEFAULT_IMAGE_TIMEOUT)
-    except (OSError, asyncio.TimeoutError, h11.ProtocolError, httpx.InvalidURL, ValueError):
+    except (TimeoutError, OSError, h11.ProtocolError, httpx.InvalidURL, ValueError):
         # Neither the URL (possibly signed) nor source headers belong in task history.
         raise InvalidRequest("Could not retrieve media.", code="reference_connection_failed") from None
 

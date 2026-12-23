@@ -221,7 +221,7 @@ class GeminiDriver(MuseDriver):
                         quota = parse_usage(await tab.evaluate(page.USAGE_TEXT) or "", time.time())
                         if quota["used"] is not None and quota["week_used"] is not None:
                             break
-            except (CDPError, OSError, TimeoutError, asyncio.TimeoutError) as exc:
+            except (CDPError, OSError, TimeoutError) as exc:
                 message = f"could not read the Gemini usage: {exc or type(exc).__name__}"
                 raise UpstreamError(message) from exc
             finally:
@@ -439,7 +439,7 @@ class GeminiDriver(MuseDriver):
                 raise  # refused, so another account may still take the message
             except UpstreamError as exc:
                 raise (_sent(exc) if sent else exc) from None
-            except (CDPError, TimeoutError, asyncio.TimeoutError) as exc:
+            except (CDPError, TimeoutError) as exc:
                 message = f"lost the Gemini page: {exc or type(exc).__name__}"
                 error = UpstreamError(message)
                 raise (_sent(error) if sent else error) from exc
@@ -626,7 +626,7 @@ class GeminiDriver(MuseDriver):
                 raise  # nothing was generated, so another account may still take it
             except UpstreamError as exc:
                 raise (_sent(exc) if sent else _unsent(exc)) from None
-            except (CDPError, OSError, TimeoutError, asyncio.TimeoutError) as exc:
+            except (CDPError, OSError, TimeoutError) as exc:
                 if not sent:
                     message = f"lost the Gemini page: {exc or type(exc).__name__}"
                     raise _unsent(UpstreamError(message)) from exc

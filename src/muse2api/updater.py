@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 import zipfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -268,7 +268,7 @@ class UpdateManager:
                 if bad_member is not None:
                     raise InvalidRequest(f"Corrupt entry in update archive: {bad_member}")
 
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
                 backups_root = self._app_root / "backup_versions"
                 backup_dir = backups_root / stamp
                 updated_files: list[str] = []

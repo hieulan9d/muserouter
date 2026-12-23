@@ -62,7 +62,7 @@ async def upload_sample_video(
         )
     try:
         await asyncio.wait_for(svc.uploads.slots.acquire(), 5)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise UploadStoreUnavailable("Kho tệp đang bận. Thử lại sau.", code="file_store_busy") from None
     try:
         async with request.form(max_files=1, max_fields=2, max_part_size=256) as form:

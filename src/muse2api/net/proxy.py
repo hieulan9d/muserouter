@@ -340,7 +340,7 @@ async def open_tunnel(
         return await asyncio.wait_for(connect(), timeout)
     except TunnelError:
         raise
-    except asyncio.TimeoutError:
+    except TimeoutError:
         message = "proxy did not answer in time"
         raise TunnelError(message) from None
     except ssl.SSLError:
@@ -414,8 +414,7 @@ class ProxyRelay:
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
             await self._tunnel(reader, writer, upstream_reader, upstream)
-        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError,
-                asyncio.LimitOverrunError) as exc:
+        except (TimeoutError, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as exc:
             log.debug("proxy relay connection ended: %s", type(exc).__name__)
         finally:
             for w in (writer, upstream):

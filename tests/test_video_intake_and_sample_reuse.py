@@ -131,7 +131,7 @@ class RecordingMockDriver(MockDriver):
             if self.simulated_wait > 0:
                 try:
                     await asyncio.wait_for(self.hold_event.wait(), timeout=self.simulated_wait)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
             else:
                 await self.hold_event.wait()

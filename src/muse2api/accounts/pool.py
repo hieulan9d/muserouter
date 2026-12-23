@@ -466,7 +466,7 @@ class AccountPool:
             return
         try:
             await asyncio.wait_for(self._long_video_lane.acquire(), timeout=self.acquire_timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise NoAccountAvailable("long video lane is busy; no request dispatched") from None
         try:
             yield
@@ -807,7 +807,7 @@ class AccountPool:
                 self._customer_waiters += 1
                 try:
                     await asyncio.wait_for(self._cond.wait(), timeout=wait)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
                 finally:
                     self._customer_waiters -= 1

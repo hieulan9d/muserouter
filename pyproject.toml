@@ -8,7 +8,7 @@ version = "0.5.0"
 description = "OpenAI-compatible gateway for muse.ai with pluggable upstream drivers"
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [{ name = "www222fff" }]
 dependencies = [
     "psutil>=5.9",
@@ -55,14 +55,16 @@ asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 src = ["src", "tests"]
 # Muse Studio is a separate toolkit made of templates and skills.
 extend-exclude = ["studio"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "ASYNC"]
-ignore = ["E501", "B008", "B009"]
+# ASYNC109: a `timeout` parameter is part of these function signatures.
+# UP042: StrEnum changes what str() returns for the status enums.
+ignore = ["E501", "B008", "B009", "ASYNC109", "UP042"]
 
 [tool.ruff.lint.per-file-ignores]
 # These share the `media` fixture by importing it.
