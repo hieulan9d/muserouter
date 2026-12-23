@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from muse2api.core.models import GEMINI_MODELS
+
 
 def test_public_api_docs(client):
     page = client.get("/api-docs")
@@ -16,7 +18,9 @@ def test_public_api_docs(client):
         assert f'id="{fragment}"' in page.text
     for body in re.findall(r"-d '([^']+)'", page.text):
         model = json.loads(body)["model"]
-        assert model == "muse" or model.startswith("muse-")
+        assert model in GEMINI_MODELS or model == "muse" or model.startswith("muse-")
+    for name in GEMINI_MODELS:
+        assert f"<dt>{name}</dt>" in page.text
 
 
 @pytest.mark.parametrize("mode,ext", [("video", ".mp4"), ("image", ".png")])

@@ -21,7 +21,7 @@ aside{border-left:3px solid #ff873a;padding:10px 16px;background:#241e1b;color:#
 </style>
 <header><div><b class="logo">MR</b><strong>MuseRouter</strong><a href="#bat-dau">API v1</a><a href="#python">Mẫu Python ↓</a></div></header>
 <main><nav aria-label="Mục lục">
-<a href="#bat-dau">01　Kết nối</a><a href="#video">02　Tạo video</a><a href="#anh">03　Tạo ảnh</a><a href="#ket-qua">04　Nhận kết quả</a><a href="#python">05　Mẫu Python</a><a href="#chat">06　Chat</a><a href="#v2">07　Phiên bản cố định</a><a href="#loi">08　Xử lý lỗi</a>
+<a href="#bat-dau">01　Kết nối</a><a href="#video">02　Tạo video</a><a href="#anh">03　Tạo ảnh</a><a href="#ket-qua">04　Nhận kết quả</a><a href="#python">05　Mẫu Python</a><a href="#chat">06　Chat</a><a href="#v2">07　Phiên bản cố định</a><a href="#loi">08　Xử lý lỗi</a><a href="#gemini">09　Gemini</a>
 </nav><article>
 <section id="bat-dau"><small>Tài liệu tích hợp / API v1</small>
 <h1>Kết nối với MuseRouter</h1>
@@ -152,6 +152,83 @@ with requests.get(link, stream=True, timeout=90, allow_redirects=False) as r:
 <dt>409</dt><dd>Kiểm tra UUID đã dùng và tác vụ gốc trước khi tạo yêu cầu khác.</dd>
 <dt>429 / 503</dt><dd>Kiểm tra hạn mức và khả năng phục vụ. Tôn trọng Retry-After nếu có. Tra UUID cũ trước khi quyết định gửi lại.</dd>
 <dt>Timeout, 504 hoặc socket hang up</dt><dd>Máy chủ có thể đã nhận lệnh. Dùng <a href="#ket-qua">tra cứu theo UUID</a>. Khi cần hỗ trợ, gửi mã tác vụ, thời gian, model và mã lỗi đã che thông tin riêng tư.</dd></dl></section>
+<section id="gemini"><h2>09　Gemini: chat và tạo video</h2>
+<p>Dùng cùng Base URL và cùng đường gọi như trên, chỉ đổi tên <code>model</code>.</p>
+<aside>Gemini hiện chỉ nhận <b>key quản trị</b>. API key cấp trong mục API Keys nhận lỗi 403 <code>model_not_allowed</code>. Key quản trị có toàn quyền trên Router, nên chỉ đặt trong biến môi trường ở máy chủ của chính bạn. Không đưa vào app cài trên máy khách, mã giao diện hay Git.</aside>
+<dl><dt>gemini-web</dt><dd>Chat, chế độ tự động.</dd><dt>gemini-web-fast</dt><dd>Chat, chế độ trả lời nhanh hằng ngày.</dd>
+<dt>gemini-web-thinking</dt><dd>Chat, phân tích sâu hơn và chậm hơn.</dd><dt>gemini-video</dt><dd>Tạo video từ 1 đến 10 giây, có tiếng.</dd></dl>
+<p>Gọi <code>GET /v1/models</code> bằng key của bạn để biết key đó có dùng được Gemini không.</p>
+<h3>Cài vào app có sẵn</h3>
+<p>App nào cho nhập máy chủ tương thích OpenAI thì điền ba mục: Base URL ở <a href="#bat-dau">phần 01</a>, API key, và model <code>gemini-web</code>.</p>
+<figure><figcaption>Python 3 · thư viện openai</figcaption><pre data-base>import os
+from openai import OpenAI
+
+client = OpenAI(base_url="https://muse.lamsongnt.click/v1",
+                api_key=os.environ["MUSEROUTER_API_KEY"], max_retries=0, timeout=300)
+stream = client.chat.completions.create(
+    model="gemini-web", stream=True,
+    messages=[{"role": "user", "content": "Viết một câu chào ngắn."}])
+for chunk in stream:
+    if chunk.choices and chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="", flush=True)</pre></figure>
+<p>Nên bật <code>stream</code>, vì câu trả lời dài có thể vượt thời gian chờ của kết nối. Router không nhớ hội thoại, nên mỗi lần gửi kèm các tin nhắn trước trong <code>messages</code>. Có thể gửi ảnh theo dạng <code>image_url</code> của OpenAI.</p>
+<h3>Tạo video</h3>
+<figure><figcaption>Bash · tạo một video, tốn hạn mức Gemini</figcaption><pre>JOB_KEY=$(uuidgen)
+echo "$JOB_KEY"
+curl -sS "$MUSEROUTER_BASE_URL/videos" \
+  -H "Authorization: Bearer $MUSEROUTER_API_KEY" \
+  -H "Idempotency-Key: $JOB_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gemini-video","prompt":"Một chú mèo cam nhảy lên ghế sofa.","size":"9:16","duration":4}'</pre></figure>
+<p>Phản hồi trả về <code>id</code> ngay. Tra bằng <code>GET /v1/videos/{id}</code> như <a href="#ket-qua">phần 04</a>, thường xong sau khoảng một phút.</p>
+<dl><dt>prompt</dt><dd>Bắt buộc. Mô tả một hành động vừa với số giây đã chọn.</dd>
+<dt>size</dt><dd><code>16:9</code> (mặc định) hoặc <code>9:16</code>.</dd>
+<dt>duration</dt><dd>Số nguyên từ 1 đến 10. Bỏ trống thì lấy theo prompt, ví dụ "video dài 5 giây", nếu không có thì là 10. Gemini luôn tạo 10 giây rồi Router cắt lấy những giây đầu, nên video ngắn vẫn tốn hạn mức như video 10 giây.</dd>
+<dt>image</dt><dd>Một ảnh mẫu, là URL HTTPS hoặc <code>data:image/png;base64,…</code></dd>
+<dt>reference_images</dt><dd>Nhiều ảnh mẫu, tối đa 10, viết như <a href="#video">phần 02</a>. Không nhận video và âm thanh mẫu.</dd></dl>
+<figure><figcaption>Python 3 · requests · tạo, chờ và tải video</figcaption><pre data-base>import base64, mimetypes, os, sys, time, uuid
+from pathlib import Path
+import requests
+
+# python gemini_video.py "mô tả video" [ảnh_mẫu.png]
+base = os.getenv("MUSEROUTER_BASE_URL", "https://muse.lamsongnt.click/v1").rstrip("/")
+headers = {"Authorization": "Bearer " + os.environ["MUSEROUTER_API_KEY"],
+           "Idempotency-Key": str(uuid.uuid4())}
+print("UUID", headers["Idempotency-Key"], flush=True)
+body = {"model": "gemini-video", "prompt": sys.argv[1], "size": "9:16", "duration": 4}
+if len(sys.argv) > 2:
+    image = Path(sys.argv[2])
+    mime = mimetypes.guess_type(image.name)[0] or "image/png"
+    body["image"] = f"data:{mime};base64," + base64.b64encode(image.read_bytes()).decode()
+
+r = requests.post(base + "/videos", headers=headers, json=body, timeout=60)
+if not r.ok:
+    raise SystemExit(r.text)
+job = r.json()
+print(job["id"], flush=True)
+while job["status"] in ("queued", "running"):
+    time.sleep(5)
+    r = requests.get(base + "/videos/" + job["id"], headers=headers, timeout=60)
+    r.raise_for_status()
+    job = r.json()
+if job["status"] != "succeeded":
+    raise SystemExit(job.get("error") or job["status"])
+
+# Link tải mở trực tiếp, không cần gửi API key.
+r = requests.get(job["result"]["url"], timeout=90)
+r.raise_for_status()
+Path(job["id"] + ".mp4").write_bytes(r.content)
+print(job["id"] + ".mp4")</pre></figure>
+<h3>Lưu ý và mã lỗi riêng</h3>
+<p>Mỗi tài khoản Gemini làm một việc một lúc. Yêu cầu gửi thêm sẽ xếp hàng, nên hãy đặt thời gian chờ rộng.</p>
+<dl><dt>400 · duration_out_of_range, invalid_ratio, unsupported_reference</dt><dd>Sửa thời lượng, khổ hình hoặc bỏ video, âm thanh mẫu. Chưa tốn hạn mức.</dd>
+<dt>422 · duration_conflict</dt><dd>Số giây trong prompt khác với <code>duration</code>. Chưa tốn hạn mức.</dd>
+<dt>403 · model_not_allowed</dt><dd>Khóa này không được dùng Gemini.</dd>
+<dt>501</dt><dd>Gemini đang tắt trên Router.</dd>
+<dt>upstream_quota_exhausted</dt><dd>Hết hạn mức Gemini. Chờ hoặc thêm tài khoản.</dd>
+<dt>video_not_generated</dt><dd>Gemini từ chối mô tả này. Sửa prompt rồi gửi tác vụ mới.</dd>
+<dt>media_submission_unknown, media_download_failed</dt><dd>Đã gửi cho Gemini nhưng chưa lấy được video. Đừng tự gửi lại, vì sẽ tốn thêm một lượt. Xem video trong lịch sử Gemini của tài khoản.</dd></dl>
+<p>Lỗi khi đang tạo video nằm trong trường <code>error</code> của tác vụ, còn lệnh tra cứu vẫn trả về 200.</p></section>
 </article></main>
 <script>
 for(const pre of document.querySelectorAll('pre[data-base]')){

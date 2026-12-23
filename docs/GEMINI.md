@@ -33,6 +33,11 @@ Trên trang quản trị: Test API → Tạo Video → model **Gemini Video**.
 - Video dùng nhiều hạn mức hơn chat và giữ tài khoản tới khi xong; yêu cầu khác của tài khoản đó xếp hàng.
 - Đã gửi rồi thì không tự tạo lại. Lỗi sau khi gửi có kèm địa chỉ cuộc trò chuyện (khi biết) để xem kết quả.
 
+## Gọi từ app khác
+
+Hướng dẫn và mã mẫu nằm ở phần **09 Gemini** của trang `/api-docs`: cách điền vào app tương thích OpenAI, mẫu Python cho chat
+và tạo video, bảng tham số, mã lỗi. Hiện app phải dùng key quản trị, nên chỉ gọi từ máy chủ của chính bạn.
+
 ## Thử một tài khoản
 
 Trên thẻ tài khoản ở Account Pool: **Test chat** gửi một tin nhắn ngắn, **Test video 3s** tạo một video thật (tốn hạn mức
