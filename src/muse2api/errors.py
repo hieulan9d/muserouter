@@ -110,6 +110,8 @@ class UpstreamQuotaError(UpstreamError):
 
     status_code = 429
     code = "upstream_quota_exhausted"
+    video_only = False
+    """Only video is used up; the account can still chat."""
 
 
 class UpstreamTimeout(UpstreamError):

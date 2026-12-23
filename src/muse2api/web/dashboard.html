@@ -655,6 +655,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       <a href="#chat" data-page="chat"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h16v11H9l-5 4z"/></svg>Test API</a>
       <a href="#overview" data-page="overview"><svg class="i"><use href="#i-overview"/></svg>Tổng quan</a>
       <a href="#resources" data-page="resources"><svg class="i" viewBox="0 0 24 24"><path d="M3 18a10 10 0 1 1 18 0M12 14l5-5"/><circle cx="12" cy="14" r="2"/></svg>Hiệu suất</a>
+      <a href="#errors" data-page="errors"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 2 20h20zM12 10v4M12 17h.01"/></svg>Báo cáo lỗi</a>
       <a href="#requests" data-page="requests"><svg class="i"><use href="#i-requests"/></svg>Requests</a>
       <a href="/api-docs" target="_blank" rel="noopener"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>Tài liệu API ↗</a>
       <a href="#keys" data-page="keys"><svg class="i"><use href="#i-keys"/></svg>API Keys<span class="count" id="nav-keys"></span></a>
@@ -852,6 +853,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <div id="gem-section" hidden>
           <h2>Tài khoản Gemini <span class="badge plain b-mute mono" id="gem-count"></span></h2>
           <div class="cards" id="gem-accounts"></div>
+          <details id="gem-hidden" hidden style="margin-top:10px"><summary style="cursor:pointer" id="gem-hidden-title"></summary>
+            <div class="cards" id="gem-hidden-accounts" style="margin-top:10px"></div></details>
           <h2>Tài khoản Muse</h2>
         </div>
         <div class="pool-tools">
@@ -1079,6 +1082,30 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       </section>
 
       <!-- requests -->
+      <section class="page" id="page-errors" lang="vi" hidden>
+        <div class="page-head">
+          <div class="grow"><h1>Báo cáo lỗi</h1><div class="sub">Lỗi của từng tài khoản, kể cả khi yêu cầu đã được tài khoản khác làm thay. Tự cập nhật.</div></div>
+          <div class="tools">
+            <select id="err-days" aria-label="Khoảng thời gian"><option value="1">24 giờ qua</option><option value="7" selected>7 ngày qua</option><option value="30">30 ngày qua</option></select>
+          </div>
+        </div>
+        <div class="tiles" id="err-tiles" style="margin-bottom:12px"></div>
+        <h2>Cần chú ý ngay</h2>
+        <div class="panel"><div class="list" id="err-now"></div></div>
+        <h2>Tổng hợp theo loại lỗi</h2>
+        <div class="panel"><div class="tablewrap"><table>
+          <thead><tr><th>Loại lỗi</th><th class="num">Số lần</th><th>Tài khoản</th><th>Lần cuối</th><th class="hide-sm">Nên làm gì</th></tr></thead>
+          <tbody id="err-kinds"></tbody></table></div></div>
+        <h2>Nhật ký</h2>
+        <div class="filters">
+          <select id="err-provider" aria-label="Nguồn"><option value="">Gemini và Muse</option><option value="gemini">Gemini</option><option value="muse">Muse</option></select>
+          <select id="err-account" aria-label="Tài khoản"></select>
+        </div>
+        <div class="panel"><div class="tablewrap"><table>
+          <thead><tr><th>Lúc</th><th>Tài khoản</th><th>Sự việc</th><th>Chi tiết</th></tr></thead>
+          <tbody id="err-body"></tbody></table></div></div>
+      </section>
+
       <section class="page" id="page-requests" hidden>
         <div class="page-head">
           <div class="grow"><h1>Requests</h1><div class="sub">A log of each request to <span class="mono">/v1/*</span>. Click a row for details.</div></div>
@@ -1134,7 +1161,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   const STORE = "muse2api.adminKey";
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-  const PAGES = {overview: "Tổng quan", resources: "Hiệu suất", accounts: "Account Pool", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests"};
+  const PAGES = {overview: "Tổng quan", resources: "Hiệu suất", accounts: "Account Pool", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests", errors: "Báo cáo lỗi"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
     accounts: [], gemini: null, videoTests: {}, chatTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {},
@@ -1788,11 +1815,18 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const delay = availability.retry_after_seconds;
     return `<p class="reason" role="status"><strong>${esc(state)}</strong> · ${esc(explanation)} ${typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? "Kiểm tra lại sau khoảng "+esc(countdown(delay))+"." : ""}</p>`;
   }
+  // What a Gemini account ran out of: "all", "video" (it still chats) or "".
+  function geminiOut(a, t) {
+    const q = a.meta?.quota || {};
+    if (q.all_used && a.cooldown_until > t) return "all";
+    return q.video_locked && (a.meta.kind_blocked_until?.video || 0) > t ? "video" : "";
+  }
   function accState(a, t) {
     if (a.meta?.signed_in === false) return {key: "invalid", label: "Chờ đăng nhập", cls: "warn", badge: "b-warn"};
     if (!a.enabled) return {key: "disabled", label: "Đã tắt", cls: "mute", badge: "b-mute"};
     if (a.readiness?.state === "profile_required") return {key: "invalid", label: "Cần hoàn tất hồ sơ Muse", cls: "warn", badge: "b-warn"};
     if (a.status === "invalid") return {key: "invalid", label: a.readiness?.state === "challenge" ? "Cần xác minh" : "Cần đăng nhập lại", cls: "err", badge: "b-err"};
+    if (geminiOut(a, t)) return {key: "quota", label: geminiOut(a, t) === "all" ? "Hết hạn mức" : "Hết lượt video", cls: "warn", badge: "b-warn"};
     if (a.status === "cooling" && a.cooldown_until > t) {
       return isQuota(a) ? {key: "quota", label: "out of quota", cls: "warn", badge: "b-warn"}
         : {key: "cooling", label: "cooling down", cls: "info", badge: "b-info"};
@@ -2248,7 +2282,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   // ---- Gemini accounts: their own small pool, so no quota, proxy or cookies here ----
   function geminiCard(a) {
     const t = poolClock(), s = accState(a, t), name = a.label || a.id;
-    const waiting = a.meta?.signed_in === false, cooling = s.key === "quota" || s.key === "cooling";
+    const waiting = a.meta?.signed_in === false, out = geminiOut(a, t), q = a.meta?.quota || {};
+    const cooling = !out && (s.key === "quota" || s.key === "cooling");
     const checking = poolView.pending.has(a.id);
     const testing = state.chatTests[a.id]?.running || state.videoTests[a.id]?.status === "running";
     return `<article class="panel acc s-${s.key}" data-id="${esc(a.id)}">
@@ -2267,6 +2302,12 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       </dl>
       ${cooling ? `<div class="cooldown"><span class="t" data-until="${esc(a.cooldown_until)}">${esc(countdown(a.cooldown_until - t))}</span>
         <span class="w"><b>${s.key === "quota" ? "Hết hạn mức" : "Tạm nghỉ"}</b>Tự dùng lại khi hết giờ</span></div>` : ""}
+      ${out ? `<div class="cooldown"><span class="t" data-until="${esc(q.hidden_until || a.cooldown_until)}">${esc(countdown((q.hidden_until || a.cooldown_until) - t))}</span>
+        <span class="w"><b>${out === "all" ? "Hết hạn mức" : "Hết lượt video, chat vẫn dùng"}</b>${q.hidden_until ? `Tự mở lại khoảng ${esc(whenVi(q.hidden_until))}` : "Đang đọc giờ mở lại…"}</span></div>` : ""}
+      ${q.used == null ? "" : `<div class="acc-info">
+        <div class="acc-row"><span>Hạn mức hiện tại${q.resets_at ? ` · đặt lại ${esc(whenVi(q.resets_at))}` : ""}</span><b>${esc(q.used)}%</b></div>${usageBar(q.used)}
+        ${q.week_used == null ? "" : `<div class="acc-row"><span>Hạn mức tuần${q.week_resets_at ? ` · đặt lại ${esc(whenVi(q.week_resets_at))}` : ""}</span><b>${esc(q.week_used)}%</b></div>${usageBar(q.week_used)}`}
+        <div class="acc-note">Đọc ${esc(ago(q.checked_at))}</div></div>`}
       ${waiting ? `<div class="reason session-wait">Đăng nhập Google trong cửa sổ Brave, rồi bấm Kiểm tra.</div>`
         : a.last_error ? `<div class="reason">${esc(a.last_error)}</div>` : ""}
       ${chatTestLine(a)}
@@ -2291,11 +2332,17 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     if (!all) return;
     const t = poolClock(), search = foldName(poolView.search);
     $("#gem-count").textContent = `${all.filter(a => accState(a, t).cls === "ok").length}/${all.length} sẵn sàng`;
-    const focused = document.activeElement?.closest("#gem-accounts [data-act]");
+    const focused = document.activeElement?.closest("#gem-section [data-act]");
     const id = focused?.closest("[data-id]").dataset.id;
-    $("#gem-accounts").innerHTML = all.filter(a => !search || foldName(a.label).includes(search) || foldName(a.id).includes(search))
-      .map(geminiCard).join("") || `<div class="panel empty">${all.length ? "Không tìm thấy tài khoản phù hợp." : "Chưa có tài khoản Gemini. Bấm “+ Đăng nhập Gemini” để thêm."}</div>`;
-    if (id) $(`#gem-accounts [data-id="${CSS.escape(id)}"] [data-act="${focused.dataset.act}"]`)?.focus({preventScroll: true});
+    const found = all.filter(a => !search || foldName(a.label).includes(search) || foldName(a.id).includes(search));
+    const hidden = found.filter(a => a.enabled && geminiOut(a, t));
+    const back = Math.min(...hidden.map(a => a.meta.quota.hidden_until || Infinity));
+    $("#gem-hidden").hidden = !hidden.length;
+    $("#gem-hidden-title").textContent = `Đang ẩn vì hết hạn mức: ${hidden.length} tài khoản${isFinite(back) ? ` · mở lại sớm nhất ${whenVi(back)}` : ""}`;
+    $("#gem-hidden-accounts").innerHTML = hidden.map(geminiCard).join("");
+    $("#gem-accounts").innerHTML = found.filter(a => !hidden.includes(a))
+      .map(geminiCard).join("") || `<div class="panel empty">${hidden.length ? "Các tài khoản đang ẩn vì hết hạn mức, xem bên dưới." : all.length ? "Không tìm thấy tài khoản phù hợp." : "Chưa có tài khoản Gemini. Bấm “+ Đăng nhập Gemini” để thêm."}</div>`;
+    if (id) $(`#gem-section [data-id="${CSS.escape(id)}"] [data-act="${focused.dataset.act}"]`)?.focus({preventScroll: true});
   }
   const geminiPath = (id) => `/admin/gemini/accounts/${encodeURIComponent(id)}`;
   async function checkGemini(id) {
@@ -2339,7 +2386,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     } finally { btn.disabled = false; await loadAccountsPage(); }
     await signInGemini(account);
   }));
-  $("#gem-accounts").addEventListener("change", (e) => {
+  $("#gem-section").addEventListener("change", (e) => {
     const input = e.target.closest("input[data-act=toggle]");
     if (!input) return;
     guarded(async () => {
@@ -2349,7 +2396,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       } finally { await loadAccountsPage(); }
     });
   });
-  $("#gem-accounts").addEventListener("click", (e) => {
+  $("#gem-section").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-act]");
     if (!btn) return;
     const id = btn.closest("[data-id]").dataset.id, act = btn.dataset.act;
@@ -4400,6 +4447,66 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   });
   $("#ov-refresh").addEventListener("click", () => guarded(loadOverview));
 
+  // ---- error report ----
+  const ERROR_KINDS = {
+    quota: ["Hết hạn mức", "Tự ẩn và tự mở lại. Hay gặp thì thêm tài khoản."],
+    auth: ["Mất đăng nhập", "Mở cửa sổ tài khoản, đăng nhập lại rồi bấm Kiểm tra."],
+    captcha: ["Cần xác minh", "Mở cửa sổ tài khoản và tự giải xác minh của Google."],
+    proxy: ["Lỗi proxy", "Kiểm tra proxy của tài khoản ở Quản lý Proxy."],
+    refused: ["Bị từ chối nội dung", "Sửa mô tả rồi gửi lại. Tài khoản không hỏng."],
+    timeout: ["Quá giờ hoặc chưa rõ kết quả", "Xem lịch sử của tài khoản trước khi gửi lại."],
+    download: ["Không tải được video", "Video có thể vẫn nằm trong lịch sử của tài khoản."],
+    other: ["Lỗi khác", "Đọc chi tiết trong nhật ký. Lặp lại nhiều thì bấm Kiểm tra tài khoản."],
+  };
+  function whenVi(ts) {
+    const d = new Date(ts * 1000), time = d.toLocaleTimeString("vi-VN", {hour: "2-digit", minute: "2-digit"});
+    return d.toDateString() === new Date().toDateString() ? time : `${time} ngày ${d.getDate()}/${d.getMonth() + 1}`;
+  }
+  async function loadErrors() {
+    const [res] = await Promise.all([api(`/admin/errors?days=${$("#err-days").value}`), loadAccounts()]);
+    if (state.page !== "errors") return;
+    const t = now(), rows = res.data || [], errors = rows.filter(r => r.event === "error");
+    const attention = allAccounts().filter(a => a.enabled || a.meta?.signed_in === false)
+      .map(a => ({a, s: accState(a, t)})).filter(x => ["quota", "cooling", "invalid"].includes(x.s.key));
+    const isOut = x => x.s.key === "quota", login = attention.filter(x => x.s.key === "invalid");
+    const backs = attention.filter(isOut).map(x => x.a.meta?.quota?.hidden_until || x.a.cooldown_until).filter(Boolean);
+    const last24 = errors.filter(r => r.ts > t - 86400).length;
+    $("#err-tiles").innerHTML = [
+      tile("Lỗi 24 giờ qua", fmtNum(last24), `${fmtNum(errors.length)} trong khoảng đã chọn`, last24 ? "bad" : ""),
+      tile("Hết hạn mức", fmtNum(attention.filter(isOut).length), backs.length ? `mở lại sớm nhất ${whenVi(Math.min(...backs))}` : "không có tài khoản nào"),
+      tile("Cần đăng nhập", fmtNum(login.length), login.length ? "phải tự đăng nhập" : "không có tài khoản nào", login.length ? "bad" : ""),
+    ].join("");
+    $("#err-now").innerHTML = attention.map(({a, s}) => {
+      const back = isOut({s}) || s.key === "cooling" ? a.meta?.quota?.hidden_until || a.cooldown_until : 0;
+      const text = geminiOut(a, t) === "video" ? "Chat vẫn dùng được." : s.key === "invalid" ? "Mở cửa sổ, đăng nhập rồi bấm Kiểm tra." : a.last_error || "";
+      return `<div style="padding:10px 14px;border-bottom:1px solid var(--panel-3)"><b>${esc(a.label || a.id)}</b> <span class="badge ${s.badge}">${esc(s.label)}</span>
+        ${back > t ? `<span class="muted">mở lại khoảng ${esc(whenVi(back))}</span>` : ""}<div class="muted" style="font-size:13px;overflow-wrap:anywhere">${esc(text)}</div></div>`;
+    }).join("") || `<div class="empty">Không có tài khoản nào gặp vấn đề.</div>`;
+    const groups = {};
+    for (const r of errors) (groups[r.category] ||= []).push(r);
+    $("#err-kinds").innerHTML = Object.entries(groups).sort((a, b) => b[1].length - a[1].length).map(([key, list]) => {
+      const [name, advice] = ERROR_KINDS[key] || ERROR_KINDS.other;
+      return `<tr><td><b>${esc(name)}</b></td><td class="num">${fmtNum(list.length)}</td><td>${esc([...new Set(list.map(r => r.account))].join(", "))}</td>
+        <td title="${esc(fullTime(list[0].ts))}">${esc(whenVi(list[0].ts))}</td><td class="hide-sm" style="white-space:normal">${esc(advice)}</td></tr>`;
+    }).join("") || `<tr><td colspan="5" class="empty">Chưa ghi nhận lỗi nào trong khoảng này.</td></tr>`;
+    const pick = $("#err-account"), chosen = pick.value;
+    const names = new Map(rows.map(r => [r.account_id, r.account]));
+    if (document.activeElement !== pick) {
+      pick.innerHTML = `<option value="">Mọi tài khoản</option>` + [...names].map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join("");
+      pick.value = names.has(chosen) ? chosen : "";
+    }
+    const provider = $("#err-provider").value;
+    $("#err-body").innerHTML = rows.filter(r => (!provider || r.provider === provider) && (!pick.value || r.account_id === pick.value)).slice(0, 200).map(r => {
+      const video = r.code === "video";
+      const [cls, what, detail] = r.event === "hidden" ? ["b-warn", video ? "Ẩn khỏi tạo video" : "Ẩn tài khoản", `Hết hạn mức${r.until ? `, mở lại khoảng ${whenVi(r.until)}` : ""}`]
+        : r.event === "reopened" ? ["b-ok", video ? "Mở lại tạo video" : "Mở lại tài khoản", "Hạn mức đã quay lại"]
+        : ["b-err", (ERROR_KINDS[r.category] || ERROR_KINDS.other)[0], r.message];
+      return `<tr><td title="${esc(fullTime(r.ts))}">${esc(whenVi(r.ts))}</td><td>${esc(r.account)} <span class="badge plain b-mute">${r.provider === "gemini" ? "Gemini" : "Muse"}</span></td>
+        <td><span class="badge ${cls}">${esc(what)}</span></td><td style="white-space:normal;overflow-wrap:anywhere;min-width:220px">${esc(detail)}</td></tr>`;
+    }).join("") || `<tr><td colspan="4" class="empty">Chưa có gì để hiện.</td></tr>`;
+  }
+  for (const id of ["#err-days", "#err-provider", "#err-account"]) $(id).addEventListener("change", (e) => { e.target.blur(); guarded(loadErrors); });
+
   // ---- keys ----
   const BUILTIN_NOTE = {legacy: "MUSE2API_API_KEY (legacy single key)", admin: "MUSE2API_ADMIN_KEY"};
   async function fetchKeys() {
@@ -4693,7 +4800,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   $("#req-next").addEventListener("click", () => { state.offset += state.limit; guarded(loadRequests); });
 
   // ---- routing: #page or #requests?key=..&account=.. ----
-  const loaders = {overview: loadOverview, resources: loadResources, accounts: loadAccountsPage, proxies: loadProxiesPage, connect: loadConnect, cookie: loadAccounts, tasks: loadTasks, chat: loadTestApi, keys: loadKeys, requests: loadRequests};
+  const loaders = {overview: loadOverview, resources: loadResources, accounts: loadAccountsPage, proxies: loadProxiesPage, connect: loadConnect, cookie: loadAccounts, tasks: loadTasks, chat: loadTestApi, keys: loadKeys, requests: loadRequests, errors: loadErrors};
   function parseHash() {
     const [page, query] = location.hash.replace(/^#/, "").split("?");
     return {page: loaders[page] ? page : "", params: new URLSearchParams(query || "")};
@@ -5144,6 +5251,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     else if (p === "requests" && $("#f-live").checked) guarded(loadRequests);
     else if (p === "accounts" && n % 2 === 0) guarded(loadAccountsPage);
     else if (p === "tasks" && n % 2 === 0) guarded(loadTasks);
+    else if (p === "errors" && n % 2 === 0) guarded(loadErrors);
     else if (p === "chat" && !chat.busy && n % 6 === 0) guarded(loadTestApi);
     else if ((p === "overview" || p === "keys") && n % 6 === 0) guarded(loaders[p]);
     // Keep the sidebar health indicator fresh on pages that do not fetch status.

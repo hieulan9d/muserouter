@@ -131,6 +131,9 @@ def select_mode(mode_id: str) -> str:
 }})()"""
 
 
+USAGE = "https://gemini.google.com/usage?hl=vi"
+USAGE_TEXT = """location.pathname === '/usage' ? (document.querySelector('main') || document.body).innerText : ''"""
+
 # ---- video tool (surveyed 2026-12-23) ----
 _TOOLS = ('button[aria-label="Nội dung tải lên và công cụ"], button[aria-label^="Mở trình đơn của ô nhập"], '
           'button[aria-label="Upload & tools"], button[aria-label^="Upload"][aria-haspopup="menu"]')

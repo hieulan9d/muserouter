@@ -13,7 +13,7 @@ from ...core.models import GEMINI_VIDEO
 from ...drivers.base import ChatRequest
 from ...errors import NotFound, UpstreamError
 from ...services.container import Services
-from ...services.gemini import GeminiService
+from ...services.gemini import GeminiService, block_video
 from ..deps import get_services, require_admin_key, require_gemini
 from .admin import start_video_test
 
@@ -116,6 +116,8 @@ async def reset_account(account_id: str, gemini: Gemini) -> dict[str, Any]:
     """Use the account again after signing in, or before its cooldown ends."""
     acc = _get(gemini, account_id)
     acc.status, acc.cooldown_until, acc.last_error = AccountStatus.ACTIVE, 0.0, None
+    block_video(acc, None)
+    acc.meta.pop("quota", None)
     await gemini.pool.upsert(acc)
     return {"account": acc.public()}
 

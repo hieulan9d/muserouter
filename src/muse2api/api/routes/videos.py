@@ -94,6 +94,8 @@ async def create_video(body: VideoCreateRequest, request: Request,
     gateway = model_gateway(request, svc, spec.id)
     if spec.id == GEMINI_VIDEO:
         body = _check_gemini(body)
+        if svc.gemini and (out := svc.gemini.video_quota_error()):
+            raise out
     diag = IntakeDiag(request.url.path, body.model or spec.id, request)
     try:
         t_parse = time.perf_counter()

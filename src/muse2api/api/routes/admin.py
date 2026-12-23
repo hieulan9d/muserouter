@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -776,6 +776,14 @@ async def delete_key(key_id: str, svc: Annotated[Services, Depends(get_services)
         message = f"key '{key_id}' not found"
         raise NotFound(message)
     return {"deleted": key_id}
+
+
+# ---- error report ----
+@router.get("/errors")
+async def error_report(svc: Annotated[Services, Depends(get_services)],
+                       days: Annotated[float, Query(gt=0, le=90)] = 7) -> dict[str, Any]:
+    """Errors per account, newest first, with the times an account was hidden and reopened."""
+    return {"data": svc.errors.rows(time.time() - days * 86400)}
 
 
 # ---- request log ----

@@ -18,6 +18,7 @@ from ..updater import UpdateManager
 from .browser_login import BrowserLoginManager
 from .events import EventBus
 from .gateway import Gateway
+from .error_report import ErrorReport
 from .gemini import GeminiService
 from .request_log import RequestLog, current_record
 from .resources import ResourceController
@@ -44,6 +45,7 @@ class Services:
     updater: UpdateManager
     events: EventBus
     resources: ResourceController
+    errors: ErrorReport
     gemini: GeminiService | None = None
 
     @classmethod
@@ -83,6 +85,8 @@ class Services:
         private_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         private_media = MediaStore(private_root)
 
+        errors = ErrorReport(settings.data_dir / "error-report.json")
+        pool.on_error = lambda acc, exc: errors.error("muse", acc, exc)
         return cls(
             settings=settings,
             driver=driver,
@@ -103,5 +107,6 @@ class Services:
             license=license_mgr,
             updater=updater,
             events=events,
-            gemini=GeminiService(settings, events) if settings.gemini_enabled else None,
+            errors=errors,
+            gemini=GeminiService(settings, events, errors) if settings.gemini_enabled else None,
         )

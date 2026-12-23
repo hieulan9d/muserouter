@@ -40,6 +40,16 @@ Hướng dẫn và mã mẫu nằm ở phần **09 Gemini** của trang `/api-do
 và tạo video, bảng tham số, mã lỗi. Cấp cho mỗi app một key riêng có
 quyền Gemini để thu hồi được từng app. Các key dùng chung hạn mức tài khoản Gemini.
 
+## Hết hạn mức và báo cáo lỗi
+
+- Khi Gemini khóa công cụ video, tài khoản được **ẩn khỏi việc tạo video** nhưng vẫn chat. Khi dùng hết 100% thì ẩn cả chat.
+- Giờ mở lại đọc từ `gemini.google.com/usage`. Tới giờ, server mở trang kiểm tra (không gửi tin nhắn) rồi mới dùng lại;
+  còn khóa thì ẩn tiếp. Ngoài ra kiểm tra ít nhất 6 giờ một lần.
+- Tài khoản đang dùng được đọc lại hạn mức tối đa 10 phút một lần, lúc rảnh.
+- Mọi tài khoản đều hết lượt video: `POST /v1/videos` trả lỗi 429 `upstream_quota_exhausted` kèm giờ mở lại.
+- Trang quản trị → **Báo cáo lỗi**: lỗi của từng tài khoản Gemini và Muse, việc nên làm, lúc ẩn và lúc mở lại.
+  API: `GET /admin/errors?days=7`. Lưu 1000 dòng gần nhất trong `data/error-report.json`.
+
 ## Thử một tài khoản
 
 Trên thẻ tài khoản ở Account Pool: **Test chat** gửi một tin nhắn ngắn, **Test video 3s** tạo một video thật (tốn hạn mức
@@ -58,7 +68,7 @@ như video 10 giây). Cả hai chạy đúng tài khoản đó, không chuyển 
 
 - Tài khoản Gemini nằm riêng trong `data/gemini-accounts.json`, không vào nhóm tài khoản Muse, không dùng proxy.
 - Bản cập nhật OTA có thể ghi đè các file đã nối Gemini; sau khi cập nhật cần kiểm tra lại.
-- Chưa có tạo ảnh và xem hạn mức.
+- Chưa có tạo ảnh.
 - Selector nằm trong `drivers/gemini/page.py`, khảo sát ngày 2026-12-23. Google đổi giao diện thì sửa ở đó.
 - Cổng DevTools chỉ nghe trên máy này nhưng không có mật khẩu: chương trình khác trên máy có thể
   điều khiển phiên đã đăng nhập khi cửa sổ đang mở.

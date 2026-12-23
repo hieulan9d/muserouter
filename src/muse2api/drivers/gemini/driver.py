@@ -49,6 +49,7 @@ from ..browser.chromium import ChromiumProcess, find_chromium
 from ..browser.driver import SnapshotDeltas
 from . import page
 from .markdown import reply_to_markdown
+from .usage import parse_usage
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +58,7 @@ SIGN_IN_GRACE = 5.0
 SETTLE = 0.5
 NOTICED_WAIT = 3.0
 SEND_WAIT = 60.0
+QUOTA_WAIT = 20.0
 # Only used when the page never flags the reply as complete.
 SETTLED_SECONDS = 6.0
 VIDEO_POLL = 2.0
@@ -109,6 +111,12 @@ class GeminiBrowser(ChromiumProcess):
 
 def _sent(exc: UpstreamError) -> UpstreamError:
     exc.retryable = False
+    return exc
+
+
+def _video_quota(message: str) -> UpstreamQuotaError:
+    exc = UpstreamQuotaError(message)
+    exc.video_only = True
     return exc
 
 
@@ -194,6 +202,32 @@ class GeminiDriver(MuseDriver):
             raise UpstreamError(message) from exc
         finally:
             await self._close_tab(control, tab, target)
+
+    async def read_quota(self, account: Account) -> dict[str, Any]:
+        """What is left on the account, and whether its video tool is locked. Sends no message."""
+        slot = self._slots.setdefault(
+            account.id, asyncio.Semaphore(max(1, self.settings.gemini_max_tabs)))
+        async with slot:
+            control, tab, target = await self._open_tab(account)
+            try:
+                await self._wait_ready(tab)
+                found = await self._find_video(tab, time.monotonic() + QUOTA_WAIT)
+                await tab.send("Page.navigate", {"url": page.USAGE})
+                quota: dict[str, Any] = {}
+                deadline = time.monotonic() + QUOTA_WAIT
+                while time.monotonic() < deadline:
+                    await asyncio.sleep(SETTLE)
+                    with contextlib.suppress(CDPError):  # navigation replaced the document
+                        quota = parse_usage(await tab.evaluate(page.USAGE_TEXT) or "", time.time())
+                        if quota["used"] is not None and quota["week_used"] is not None:
+                            break
+            except (CDPError, OSError, TimeoutError, asyncio.TimeoutError) as exc:
+                message = f"could not read the Gemini usage: {exc or type(exc).__name__}"
+                raise UpstreamError(message) from exc
+            finally:
+                await self._close_tab(control, tab, target)
+        # None when the menu did not answer: that says nothing about the quota.
+        return {**quota, "video_locked": {"locked": True, "ok": False}.get(str(found))}
 
     async def _open_tab(self, account: Account) -> tuple[CDPSession, CDPSession, str]:
         try:
@@ -432,9 +466,8 @@ class GeminiDriver(MuseDriver):
         return final
 
     # ---- video ----
-    async def _select_video(self, tab: CDPSession, ratio: str) -> None:
-        # A browser that was only just started can take a while to answer these clicks.
-        deadline = time.monotonic() + SEND_WAIT
+    async def _find_video(self, tab: CDPSession, deadline: float) -> Any:
+        """Pick the video tool: "ok", "locked", or something else when it is not there."""
         found: Any = None
         while time.monotonic() < deadline:
             await tab.evaluate(page.OPEN_TOOLS)
@@ -448,9 +481,15 @@ class GeminiDriver(MuseDriver):
                     await tab.send("Input.dispatchMouseEvent",
                                    {"type": "mouseMoved", "x": x + dx, "y": y}, timeout=10)
                 await asyncio.sleep(SETTLE)
+        return found
+
+    async def _select_video(self, tab: CDPSession, ratio: str) -> None:
+        # A browser that was only just started can take a while to answer these clicks.
+        deadline = time.monotonic() + SEND_WAIT
+        found = await self._find_video(tab, deadline)
         if found == "locked":
             message = "Gemini's video tool is locked for this account, most likely out of quota"
-            raise UpstreamQuotaError(message)
+            raise _video_quota(message)
         if found != "ok":
             message = "this Gemini account does not offer the video tool; nothing was sent"
             raise UpstreamError(message)
@@ -481,7 +520,7 @@ class GeminiDriver(MuseDriver):
             if st["complete"] or (not st["text"] and _VIDEO_LIMIT.search(st["notice"])):
                 if _VIDEO_LIMIT.search(said):
                     message = f"Gemini usage limit: {said}"
-                    raise UpstreamQuotaError(message)
+                    raise _video_quota(message)
                 message = f"Gemini answered without a video: {said}"
                 raise UpstreamRefused(message, code="video_not_generated")
             waited = time.monotonic() - started

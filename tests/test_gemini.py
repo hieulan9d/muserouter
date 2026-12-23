@@ -227,6 +227,10 @@ class FakeGemini(gd.GeminiDriver):
     async def close_window(self, account: Account) -> None:
         self.opened.remove(account.id)
 
+    async def read_quota(self, account: Account) -> dict[str, Any]:
+        return {"used": 10, "week_used": 1, "resets_at": None, "week_resets_at": None,
+                "overage": False, "video_locked": False}
+
     async def chat_stream(self, account: Account, req: ChatRequest) -> AsyncIterator[str]:
         yield f"gemini:{account.id}"
 

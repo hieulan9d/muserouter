@@ -41,6 +41,7 @@ async def _housekeeping(services: Services) -> None:
     while True:
         await asyncio.sleep(_FLUSH_INTERVAL)
         await services.keys.flush()
+        await services.errors.flush()
         if time.monotonic() - last_prune >= _PRUNE_INTERVAL:
             last_prune = time.monotonic()
             await services.requests.prune(services.settings.request_log_retention_days)
@@ -122,6 +123,7 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
         await services.pool.load()
         await services.tasks.load()
         await services.keys.load()
+        await services.errors.load()
         await services.requests.open()
         await services.requests.prune(settings.request_log_retention_days)
         await services.requests.backfill_tasks(services.tasks.list(limit=services.tasks.max_kept))
@@ -159,6 +161,7 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
                 await services.gemini.shutdown()
             await services.driver.shutdown()
             await services.keys.flush()
+            await services.errors.flush()
             await services.requests.close()
 
     app = FastAPI(title="muse2api", version=__version__, lifespan=lifespan)

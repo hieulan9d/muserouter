@@ -215,6 +215,7 @@ class AccountPool:
         self._accounts: dict[str, Account] = {}
         self._inflight: dict[str, int] = defaultdict(int)
         self._cond = asyncio.Condition()
+        self.on_error: Callable[[Account, BaseException], None] | None = None
         self.readiness_enabled = False
         self.readiness_scope = account_scope
         self.login_pending: Callable[[str], bool] = lambda _: False
@@ -691,6 +692,9 @@ class AccountPool:
             await self.persist()
         return removed
 
+    def is_busy(self, account_id: str) -> bool:
+        return self._inflight.get(account_id, 0) > 0
+
     def stats(self) -> dict[str, int]:
         now = self.wall_time()
         return {
@@ -813,6 +817,11 @@ class AccountPool:
                     and (epoch is None or self.readiness(account).epoch is epoch)
                     and not isinstance(error, (asyncio.CancelledError, GeneratorExit))):
                 self._apply_result(account, error)
+                if error is not None and self.on_error is not None:
+                    try:
+                        self.on_error(account, error)
+                    except Exception:  # a report must never fail the request
+                        log.exception("could not report an error of account %s", account.id)
             self._cond.notify_all()
         await self.persist()
 
