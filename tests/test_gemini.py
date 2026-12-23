@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -15,8 +16,12 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from muse2api.accounts.model import Account
+from muse2api.api.routes.videos import _check_gemini
+from muse2api.api.schemas import VideoCreateRequest
 from muse2api.app import create_app
 from muse2api.config import Settings
+from muse2api.core.media_refs import _run, inspect_video
+from muse2api.core.video_trim import trim_ready, trim_video
 from muse2api.drivers.base import ChatRequest, InputImage, MediaResult, VideoRequest
 from muse2api.drivers.browser.cdp import CDPError
 from muse2api.drivers.gemini import driver as gd
@@ -24,6 +29,8 @@ from muse2api.drivers.gemini import page
 from muse2api.drivers.gemini.markdown import reply_to_markdown
 from muse2api.drivers.mock import MockDriver
 from muse2api.errors import (
+    FeatureNotImplemented,
+    InvalidRequest,
     UpstreamAuthError,
     UpstreamError,
     UpstreamQuotaError,
@@ -380,7 +387,8 @@ class VideoTab:
             self.ratio = "9:16" if '"9:16"' in js else "16:9"
             return f"Tỷ lệ khung hình, ({self.ratio})"
         assert "setText" in js
-        return "hello"
+        self.prompt_js = js
+        return json.loads(js.split("const text = ", 1)[1].split(";\n", 1)[0])
 
 
 def vstate(src: str = "", text: str = "", *, complete: bool = False, notice: str = "") -> dict[str, Any]:
@@ -510,19 +518,96 @@ def test_video_api(gemini: TestClient, auth, admin, monkeypatch):
         return gemini.post("/v1/videos", headers=key, json={"model": "gemini-video", "prompt": "a cat", **body})
 
     assert ask(auth).status_code == 403
-    for bad in ({"duration": 5}, {"seconds": 5}, {"size": "1:1"}, {"aspect_ratio": "21:9"},
+    for bad in ({"duration": 11}, {"seconds": 0}, {"prompt": "video dài 30 giây"}, {"size": "1:1"}, {"aspect_ratio": "21:9"},
                 {"reference_audios": ["data:audio/wav;base64,AA=="]}):
         assert ask(admin, **bad).status_code == 400
     assert ask(admin, model="gemini-video-2").status_code == 400
     assert _chat(gemini, admin, "gemini-video").status_code == 400
     assert not got
 
-    job = ask(admin, size="9:16", image="data:image/png;base64," + PNG).json()
+    job = ask(admin, size="9:16", seconds=4, image="data:image/png;base64," + PNG).json()
     for _ in range(100):
         job = gemini.get(f"/v1/videos/{job['id']}", headers=admin).json()
         if job["status"] not in ("queued", "running"):
             break
         time.sleep(0.02)
     assert job["status"] == "succeeded", job
-    assert (got[0].size, got[0].first_frame is not None) == ("9:16", True)
+    assert (got[0].size, got[0].duration, got[0].first_frame is not None) == ("9:16", 4, True)
+    assert (job["result"]["requested_duration"], job["result"]["duration_match"]) == (4, None)  # not a real MP4
     assert gemini.get(job["result"]["url"], headers=admin).content == b"mp4"
+
+
+@pytest.mark.parametrize(("body", "seconds"), [
+    ({"prompt": "a cat"}, None), ({"prompt": "a cat", "duration": 1}, 1), ({"prompt": "a cat", "seconds": 10}, 10),
+    ({"prompt": "Tạo video dài 5 giây, con mèo"}, 5), ({"prompt": "Tạo video dài 5 giây", "duration": 5}, 5),
+])
+def test_gemini_length_comes_from_the_field_or_the_prompt(body, seconds):
+    checked = _check_gemini(VideoCreateRequest(**body))
+    assert (checked.duration, checked.seconds) == (seconds, None)
+
+
+def test_gemini_length_conflict_is_refused():
+    with pytest.raises(InvalidRequest) as err:
+        _check_gemini(VideoCreateRequest(prompt="Tạo video dài 5 giây", duration=3))
+    assert err.value.code == "duration_conflict"
+
+
+async def test_shorter_video_is_cut_and_ten_seconds_is_left_alone(video, monkeypatch):
+    monkeypatch.setattr(gd, "trim_ready", lambda: True)
+    monkeypatch.setattr(gd, "trim_video", lambda data, seconds: b"cut %d" % seconds)
+    for seconds, data in ((3, b"cut 3"), (10, b"https://video.test/a"), (None, b"https://video.test/a")):
+        tab = VideoTab(READY)
+        assert (await video(tab, duration=seconds, prompt="hello" if seconds != 3 else "")).data == data
+        assert ("first 3 seconds" in tab.prompt_js) == (seconds == 3)
+    monkeypatch.setattr(gd, "trim_ready", lambda: False)
+    tab = VideoTab(READY)
+    with pytest.raises(FeatureNotImplemented):
+        await video(tab, duration=3)
+    assert tab.clicks == 0
+
+
+@pytest.mark.skipif(not trim_ready(), reason="ffmpeg is not installed")
+@pytest.mark.parametrize("audio", [True, False])
+async def test_trim_is_exact(tmp_path: Path, audio):
+    source = tmp_path / "in.mp4"
+    _run("ffmpeg", ["-f", "lavfi", "-i", "testsrc=size=64x64:rate=24:duration=4",
+                    *(["-f", "lavfi", "-i", "sine=duration=4", "-c:a", "aac"] if audio else []),
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source)])
+    for seconds in (1, 3):
+        info = await inspect_video(trim_video(source.read_bytes(), seconds))
+        assert abs(info["duration"] - seconds) < 0.05
+    assert trim_video(b"not a video", 2) == b"not a video"
+
+
+def test_account_test_buttons_use_the_named_account(gemini: TestClient, auth, admin, monkeypatch):
+    made: list[tuple[str, int | None, str]] = []
+
+    async def generate(_: Any, account: Account, req: VideoRequest) -> MediaResult:
+        made.append((account.id, req.duration, req.model))
+        return MediaResult(data=b"mp4", mime="video/mp4", kind="video")
+
+    async def refuse(*_: Any) -> str:
+        raise UpstreamAuthError("not signed in")
+
+    monkeypatch.setattr(FakeGemini, "generate_video", generate)
+    ids = [gemini.post("/admin/gemini/accounts", headers=admin, json={"profile": p}).json()["account"]["id"]
+           for p in ("g1", "g2")]
+    for acc in ids:
+        path = f"/admin/gemini/accounts/{acc}"
+        assert gemini.post(f"{path}/test-chat", headers=admin).json()["reply"] == f"gemini:{acc}"
+        task_id = gemini.post(f"{path}/test-video", headers=admin).json()["task_id"]
+        for _ in range(100):
+            job = gemini.get(f"/v1/videos/{task_id}", headers=admin).json()
+            if job["status"] not in ("queued", "running"):
+                break
+            time.sleep(0.02)
+        assert job["status"] == "succeeded", job
+        for kind in ("test-chat", "test-video"):
+            assert gemini.post(f"{path}/{kind}", headers=auth).status_code in (401, 403)
+    assert made == [(acc, 3, "gemini-video") for acc in ids]
+
+    monkeypatch.setattr(FakeGemini, "chat_complete", refuse)  # no failover to the other account
+    assert gemini.post(f"/admin/gemini/accounts/{ids[0]}/test-chat", headers=admin).status_code >= 400
+    status = {a["id"]: a["status"] for a in gemini.get("/admin/gemini/accounts", headers=admin).json()["data"]}
+    assert status == {ids[0]: "invalid", ids[1]: "active"}
+    assert gemini.post("/admin/gemini/accounts/nope/test-video", headers=admin).status_code == 404

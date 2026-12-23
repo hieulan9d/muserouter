@@ -13,7 +13,7 @@ import io
 import json
 import time
 import zipfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
@@ -34,6 +34,7 @@ from ...net.exit_ip import probe_proxy
 from ...net.proxy import ProxyConfigError
 from ...services.container import Services
 from ...services.events import current_job_id
+from ...services.gateway import Gateway
 from ...services.request_log import RequestQuery
 from ...upstream.muse import missing_session_cookies
 from ..deps import get_services, public_base, require_admin_key
@@ -322,10 +323,30 @@ async def test_video(account_id: str, request: Request,
     """Make a real 3-second video on this account (it spends quota). Runs as a
     background task, listed with the other tasks."""
     acc = _get(svc, account_id)
+
+    async def clear_blocks() -> None:
+        # Video generation succeeded: clear any stale VM-wake video block/failure flag.
+        changed = False
+        if acc.meta.get("vm_wake_ok") is False:
+            acc.meta["vm_wake_ok"] = None
+            changed = True
+        if acc.meta.pop("wake_blocked_until", None) is not None:
+            changed = True
+        raw_blocks = acc.meta.get("kind_blocked_until")
+        if isinstance(raw_blocks, dict) and "video" in raw_blocks:
+            del raw_blocks["video"]
+            changed = True
+        if changed:
+            await svc.pool.upsert(acc)
+
+    return await start_video_test(svc, request, acc, svc.gateway, resolve_model(None, "video").id, clear_blocks)
+
+
+async def start_video_test(svc: Services, request: Request, acc: Account, gateway: Gateway, model: str,
+                           on_success: Callable[[], Awaitable[None]] | None = None) -> dict[str, Any]:
     if any(not t.finished and t.request.get("test_account_id") == acc.id for t in svc.tasks.list(500)):
         message = "a video test is already running for this account"
         raise Conflict(message)
-    spec = resolve_model(None, "video")
     base = public_base(request)
     prompt_tokens = max(1, len(_TEST_VIDEO_PROMPT) // 4)
     completion_tokens = 2500 * 3
@@ -339,24 +360,13 @@ async def test_video(account_id: str, request: Request,
             progress(pct)
             svc.events.update_job(job_id, stage="generating", progress=pct)
 
-        req = VideoRequest(prompt=_TEST_VIDEO_PROMPT, model=spec.id, size="9:16", duration=3,
+        req = VideoRequest(prompt=_TEST_VIDEO_PROMPT, model=model, size="9:16", duration=3,
                            timeout=svc.settings.video_timeout, on_progress=on_prog)
         tok = current_job_id.set(job_id)
         try:
-            result = await svc.gateway.generate_video_on(acc.id, req)
-            # Video generation succeeded: clear any stale VM-wake video block/failure flag.
-            changed = False
-            if acc.meta.get("vm_wake_ok") is False:
-                acc.meta["vm_wake_ok"] = None
-                changed = True
-            if acc.meta.pop("wake_blocked_until", None) is not None:
-                changed = True
-            raw_blocks = acc.meta.get("kind_blocked_until")
-            if isinstance(raw_blocks, dict) and "video" in raw_blocks:
-                del raw_blocks["video"]
-                changed = True
-            if changed:
-                await svc.pool.upsert(acc)
+            result = await gateway.generate_video_on(acc.id, req)
+            if on_success:
+                await on_success()
             name = await asyncio.to_thread(svc.media.save, result.data, result.mime, prefix="vid")
             media_url = f"{base}/v1/media/{name}"
             svc.events.finish_job(
@@ -377,14 +387,14 @@ async def test_video(account_id: str, request: Request,
         finally:
             current_job_id.reset(tok)
 
-    meta: dict[str, Any] = {"model": spec.id, "prompt": f"[Test 3s] {acc.label or acc.id}",
+    meta: dict[str, Any] = {"model": model, "prompt": f"[Test 3s] {acc.label or acc.id}",
                             "duration": 3, "test_account_id": acc.id}
     task = svc.tasks.submit("video", meta, runner)
     job_id_holder.append(task.id)
     svc.events.start_job(
         task.id,
         kind="video",
-        model=spec.id,
+        model=model,
         prompt=meta["prompt"][:140],
         key_name="admin",
         account_id=acc.id,
@@ -393,8 +403,8 @@ async def test_video(account_id: str, request: Request,
     await svc.requests.add({
         "ts": task.created_at,
         "method": "POST",
-        "path": f"/admin/accounts/{acc.id}/test-video",
-        "model": spec.id,
+        "path": request.url.path,
+        "model": model,
         "key_id": "admin",
         "key_name": "admin",
         "account_id": acc.id,

@@ -28,12 +28,13 @@ from ..media_v2 import task_view as _task_view
 from ..schemas import VideoCreateRequest
 
 router = APIRouter(tags=["videos"], dependencies=[Depends(require_api_key)])
+GEMINI_MAX_SECONDS = 10
 
 
-async def _prompt_output(prompt: str, data: bytes) -> dict[str, Any]:
+async def _prompt_output(prompt: str, data: bytes, requested: int | None = None) -> dict[str, Any]:
     """Report chat output independently of model identity. Never replay a mismatch."""
     try:
-        requested = resolve_video_duration(prompt).seconds
+        requested = requested or resolve_video_duration(prompt).seconds
     except VideoDurationError:
         # The legacy endpoint also accepts lengths outside the V2 contract.
         return {}
@@ -47,15 +48,25 @@ async def _prompt_output(prompt: str, data: bytes) -> dict[str, Any]:
             "duration_match": None if actual is None else abs(actual - requested) <= 0.25}
 
 
-def _check_gemini(body: VideoCreateRequest) -> None:
-    """Refuse what the page cannot do, rather than ignore it and spend the quota."""
-    if body.duration or body.seconds:
-        raise InvalidRequest("Gemini chooses the length itself; omit duration and seconds.",
-                             code="unsupported_duration")
+def _check_gemini(body: VideoCreateRequest) -> VideoCreateRequest:
+    """Refuse what Gemini cannot do, rather than ignore it and spend the quota.
+
+    Returns the request with the length to make, also when only the prompt names it.
+    """
+    try:
+        seconds = resolve_video_duration(body.prompt, body.duration, body.seconds, chat=True).seconds
+    except VideoDurationError as exc:
+        if exc.code == "duration_conflict":
+            raise
+        seconds = body.duration or body.seconds  # the prompt is unclear about it
+    if seconds and seconds > GEMINI_MAX_SECONDS:
+        raise InvalidRequest(f"Gemini makes videos of 1 to {GEMINI_MAX_SECONDS} seconds.",
+                             code="duration_out_of_range")
     if (body.aspect_ratio or body.size or "16:9") not in ("16:9", "9:16"):
         raise InvalidRequest("Gemini video supports 16:9 and 9:16 only.", code="invalid_ratio")
     if body.reference_videos or body.reference_video_ids or body.reference_audios or body.previous_video:
         raise InvalidRequest("Gemini video takes image references only.", code="unsupported_reference")
+    return body.model_copy(update={"duration": seconds, "seconds": None})
 
 
 def _check_chat_existing(svc: Services, key: str | None, signature: str) -> Task | None:
@@ -82,7 +93,7 @@ async def create_video(body: VideoCreateRequest, request: Request,
     request.state.model = body.model or spec.id
     gateway = model_gateway(request, svc, spec.id)
     if spec.id == GEMINI_VIDEO:
-        _check_gemini(body)
+        body = _check_gemini(body)
     diag = IntakeDiag(request.url.path, body.model or spec.id, request)
     try:
         t_parse = time.perf_counter()
@@ -176,7 +187,9 @@ async def create_video(body: VideoCreateRequest, request: Request,
                     note_media_phase(localArtifact={"routerResultId": name, "kind": "video", "mime": result.mime,
                                                     "sha256": hashlib.sha256(result.data).hexdigest(), "size": len(result.data)})
                     media_url = f"{base}/v1/media/{name}"
-                    timing = await _prompt_output(clean_body.prompt, result.data) if req.duration is None else {}
+                    timing = (
+                        await _prompt_output(clean_body.prompt, result.data, req.duration)
+                        if req.duration is None or spec.id == GEMINI_VIDEO else {})
                     svc.events.finish_job(
                         job_id,
                         status="succeeded",

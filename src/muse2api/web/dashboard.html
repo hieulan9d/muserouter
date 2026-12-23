@@ -1137,7 +1137,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   const PAGES = {overview: "Tổng quan", resources: "Hiệu suất", accounts: "Account Pool", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
-    accounts: [], gemini: null, videoTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {},
+    accounts: [], gemini: null, videoTests: {}, chatTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {},
     license: null, updateInfo: null, timer: null, modalOpen: false,
     swarm: { status: "idle", es: null, reconnectTimer: null, activeJobs: [], events: [] },
   };
@@ -1987,7 +1987,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       `<span data-video-elapsed>${esc(t.elapsed || "Đang kết nối…")}</span>`);
     if (t.status === "succeeded") return line("b-ok", "Tạo video OK", `<a class="link" href="${esc(t.url)}" target="_blank" rel="noopener">Xem video</a>`);
     if (t.status === "cancelled") return line("b-warn", "Đã hủy test video");
-    return line("b-err", "Test video lỗi");
+    return line("b-err", "Test video lỗi", t.error && t.error !== a.last_error ? `<span>${esc(t.error)}</span>` : "");
   }
 
   async function watchVideoTest(accountId, taskId) {
@@ -2236,11 +2236,21 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     </article>`;
   }
 
+  function chatTestLine(a) {
+    const t = state.chatTests[a.id];
+    if (!t) return "";
+    const [cls, label, text] = t.running ? ["b-warn", "Chờ trả lời…", ""]
+      : t.error ? ["b-err", "Test chat lỗi", t.error === a.last_error ? "" : t.error]
+      : ["b-ok", `Chat OK · ${t.seconds}s`, t.reply.length > 160 ? t.reply.slice(0, 160) + "…" : t.reply];
+    return `<div class="cookie-exp video-test"><span class="badge plain ${cls}">${esc(label)}</span><span>${esc(text)}</span></div>`;
+  }
+
   // ---- Gemini accounts: their own small pool, so no quota, proxy or cookies here ----
   function geminiCard(a) {
     const t = poolClock(), s = accState(a, t), name = a.label || a.id;
     const waiting = a.meta?.signed_in === false, cooling = s.key === "quota" || s.key === "cooling";
     const checking = poolView.pending.has(a.id);
+    const testing = state.chatTests[a.id]?.running || state.videoTests[a.id]?.status === "running";
     return `<article class="panel acc s-${s.key}" data-id="${esc(a.id)}">
       <div class="acc-top">
         <div class="grow">
@@ -2259,6 +2269,12 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <span class="w"><b>${s.key === "quota" ? "Hết hạn mức" : "Tạm nghỉ"}</b>Tự dùng lại khi hết giờ</span></div>` : ""}
       ${waiting ? `<div class="reason session-wait">Đăng nhập Google trong cửa sổ Brave, rồi bấm Kiểm tra.</div>`
         : a.last_error ? `<div class="reason">${esc(a.last_error)}</div>` : ""}
+      ${chatTestLine(a)}
+      ${videoTestLine(a)}
+      ${waiting ? "" : `<div class="acc-actions">
+        <button class="btn sm" type="button" data-act="testchat" title="Gửi một tin nhắn ngắn thật bằng tài khoản này" ${testing ? "disabled" : ""}>Test chat</button>
+        <button class="btn sm" type="button" data-act="testvideo" title="Tạo một video 3 giây thật bằng tài khoản này" ${testing ? "disabled" : ""}>Test video 3s</button>
+      </div>`}
       <div class="acc-actions">
         <button class="btn sm" type="button" data-act="check" title="Kiểm tra đăng nhập, không gửi tin nhắn" ${checking ? "disabled" : ""}>Kiểm tra</button>
         <button class="btn sm" type="button" data-act="open" title="Mở cửa sổ Brave của tài khoản này">Mở cửa sổ</button>
@@ -2340,6 +2356,23 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const a = state.gemini.find((x) => x.id === id);
     guarded(async () => {
       if (act === "check") return checkGemini(id);
+      if (act === "testchat") {
+        state.chatTests[id] = {running: true};
+        renderGemini();
+        try { state.chatTests[id] = await api(`${geminiPath(id)}/test-chat`, {method: "POST"}); }
+        catch (err) {
+          if (err instanceof AuthError) { delete state.chatTests[id]; throw err; }
+          state.chatTests[id] = {error: err.message};
+        }
+        return loadAccountsPage();
+      }
+      if (act === "testvideo") {
+        if (!await confirmBox("Test tạo video 3s?", `<p>Tạo một video thật bằng tài khoản <b>${esc(a.label || a.id)}</b>, mất khoảng một phút. Hạn mức Gemini vẫn tính như video 10 giây.</p>`, "Tạo video")) return;
+        const res = await api(`${geminiPath(id)}/test-video`, {method: "POST"});
+        state.videoTests[id] = {status: "running"};
+        watchVideoTest(id, res.task_id);
+        return loadAccountsPage();
+      }
       if (act === "open") {
         btn.disabled = true;
         try { await api(`${geminiPath(id)}/open`, {method: "POST"}); } finally { btn.disabled = false; }
@@ -3242,6 +3275,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       "Chưa có một tài khoản sẵn sàng đã xác minh đúng thời lượng, tỉ lệ, thứ tự, loại và vai trò tệp này."};
   }
   function allowedSeconds(d, value) {
+    if (isGemini(d)) return Number.isInteger(value) && value >= 1 && value <= 10;
     return Number.isInteger(value) && value >= (isV2(d) ? 4 : 3) && value <= 30;
   }
   function readSeconds(value) {
@@ -3400,7 +3434,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   const selections = new Map(), mediaSettings = new Map();
   function mediaDraft() {
     return {mode:chat.mode, model:$("#chat-model").value, ratio:$("#chat-ratio").value,
-      duration:chat.mode === "video" && $("#chat-model").value !== GEMINI_VIDEO ? readSeconds($("#chat-duration").value) : null};
+      duration:chat.mode === "video" ? readSeconds($("#chat-duration").value) : null};
   }
   function rememberModelSettings() {
     if (chat.mode !== "chat") {
@@ -3432,11 +3466,11 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const d = mediaDraft();
     const v2 = isV2(d), chatMode = d.mode === "chat";
     const gemini = isGemini(d);
-    $("#chat-time").hidden = d.mode !== "video" || gemini;
+    $("#chat-time").hidden = d.mode !== "video";
     const ratios = gemini ? RATIOS.slice(0,2) : v2 ? RATIOS : d.mode === "image" ? RATIOS.slice(0,5) : RATIOS.slice(0,3);
     const saved = mediaSettings.get(d.model);
     selectOptions($("#chat-ratio"), ratios, ratios.includes(saved?.ratio) ? saved.ratio : d.mode === "video" ? "9:16" : "1:1");
-    const seconds = v2 ? Array.from({length:27}, (_,i) => i+4) : Array.from({length:28}, (_,i) => i+3);
+    const seconds = gemini ? Array.from({length:10}, (_,i) => i+1) : v2 ? Array.from({length:27}, (_,i) => i+4) : Array.from({length:28}, (_,i) => i+3);
     const advanced = document.createElement("optgroup");
     advanced.label = "Nâng cao · chọn số giây";
     for (const n of seconds) advanced.append(new Option(n + " giây", n));
@@ -3482,7 +3516,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       parts.push("Số liệu bên dưới là trần kiểm tra của Router, không phải hạn mức của Muse." + (status.mock ? " Tối đa 10 tệp khi mô phỏng." : ""));
     }
     if (d.mode !== "chat" && !isV2(d) && files.length) parts.push("Giới hạn hiển thị là của Router. Vai trò tệp được mô tả trong prompt.");
-    if (isGemini(d)) parts.push("Gemini tự chọn thời lượng (thường 10 giây). Tốn hạn mức của tài khoản Gemini.");
+    if (isGemini(d)) parts.push("Gemini luôn tạo 10 giây. Chọn ngắn hơn thì Router cắt lấy số giây đầu; hạn mức Gemini vẫn tính như nhau.");
     else if (d.mode === "video" && !isV2(d) && d.duration === null) {
       parts.push("Ghi thời lượng trong prompt, ví dụ “Tạo video dài 30 giây”. Muse tự chọn model.");
     }

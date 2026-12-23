@@ -25,10 +25,19 @@ Có thể thu nhỏ cửa sổ Brave. Mất đăng nhập: `POST /admin/gemini/a
 `POST /v1/videos` với model `gemini-video`, rồi hỏi `GET /v1/videos/{id}` tới khi `succeeded` (thường khoảng một phút).
 Trên trang quản trị: Test API → Tạo Video → model **Gemini Video**.
 
-- `size`: `16:9` (mặc định) hoặc `9:16`. Gemini tự chọn thời lượng (đã thấy 10 giây), nên gửi `duration` bị từ chối.
+- `size`: `16:9` (mặc định) hoặc `9:16`.
+- `duration` (hoặc `seconds`): 1 đến 10. Gemini luôn tạo 10 giây; số nhỏ hơn thì prompt được thêm một câu dồn hành động
+  vào những giây đầu, rồi server cắt đúng số giây đó (cần ffmpeg). Hạn mức vẫn tính như video 10 giây.
+  Không gửi thì lấy theo prompt ("video dài 5 giây"), không có nữa thì để nguyên 10 giây.
 - Ảnh tham chiếu: `image` hoặc `reference_images`, tối đa 10. Không nhận video và âm thanh tham chiếu.
 - Video dùng nhiều hạn mức hơn chat và giữ tài khoản tới khi xong; yêu cầu khác của tài khoản đó xếp hàng.
 - Đã gửi rồi thì không tự tạo lại. Lỗi sau khi gửi có kèm địa chỉ cuộc trò chuyện (khi biết) để xem kết quả.
+
+## Thử một tài khoản
+
+Trên thẻ tài khoản ở Account Pool: **Test chat** gửi một tin nhắn ngắn, **Test video 3s** tạo một video thật (tốn hạn mức
+như video 10 giây). Cả hai chạy đúng tài khoản đó, không chuyển sang tài khoản khác. API:
+`POST /admin/gemini/accounts/{id}/test-chat` và `/test-video`.
 
 ## Cách hoạt động
 

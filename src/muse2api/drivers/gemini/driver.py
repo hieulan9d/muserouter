@@ -26,7 +26,9 @@ import httpx
 
 from ...accounts.model import Account
 from ...config import Settings
+from ...core.video_trim import trim_ready, trim_video
 from ...errors import (
+    FeatureNotImplemented,
     InvalidRequest,
     UpstreamAuthError,
     UpstreamError,
@@ -61,6 +63,8 @@ VIDEO_POLL = 2.0
 VIDEO_USUAL_SECONDS = 90.0
 VIDEO_MAX_BYTES = 300 * 1024 * 1024
 VIDEO_RATIOS = ("16:9", "9:16")
+VIDEO_SECONDS = 10
+"""What Gemini makes whatever the prompt says; shorter videos are cut from it."""
 _PROFILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _LIMIT = re.compile(r"hạn mức|giới hạn|hết lượt|\blimit\b|quota", re.IGNORECASE)
 # Read only when the video tool answered without a video.
@@ -536,6 +540,14 @@ class GeminiDriver(MuseDriver):
         if ratio not in VIDEO_RATIOS:
             message = "Gemini video supports 16:9 and 9:16 only"
             raise InvalidRequest(message, code="invalid_ratio")
+        cut = req.duration if req.duration and req.duration < VIDEO_SECONDS else None
+        prompt = req.prompt
+        if cut:
+            if not await asyncio.to_thread(trim_ready):
+                message = "ffmpeg is needed for a video shorter than 10 seconds; nothing was sent"
+                raise FeatureNotImplemented(message)
+            unit = "second" if cut == 1 else "seconds"
+            prompt += f"\n\nThe whole action must happen within the first {cut} {unit} of the video."
         images = [InputImage(r.data, r.mime) for r in req.references]
         if req.first_frame:
             images.insert(0, req.first_frame)
@@ -550,7 +562,7 @@ class GeminiDriver(MuseDriver):
                 await self._wait_ready(tab)
                 await self._select_video(tab, ratio)
                 await self._attach(tab, images)
-                await self._fill(tab, req.prompt)
+                await self._fill(tab, prompt)
                 if not await tab.evaluate(page.VIDEO_ON):
                     message = "Gemini's video tool switched itself off; nothing was sent"
                     raise UpstreamError(message)
@@ -566,6 +578,8 @@ class GeminiDriver(MuseDriver):
                     req.on_progress(10)
                 src = await self._wait_video(tab, req)
                 data, mime = await self._fetch_video(tab, src)
+                if cut:
+                    data = await asyncio.to_thread(trim_video, data, cut)
                 return MediaResult(data=data, mime=mime, kind="video")
             except (UpstreamQuotaError, UpstreamAuthError):
                 raise  # nothing was generated, so another account may still take it

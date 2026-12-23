@@ -329,6 +329,12 @@ class Gateway:
                                     code="media_submission_unknown") from exc
         raise AssertionError("unreachable")
 
+    async def chat_complete_on(self, account_id: str, req: ChatRequest) -> str:
+        """One reply from the named account, with no failover: tells whether it can."""
+        async with self.pool.lease_account(account_id) as lease:
+            self._note_leased(lease.account)
+            return await self.driver.chat_complete(lease.account, req)
+
     async def generate_video(self, req: VideoRequest) -> MediaResult:
         self.require_media_ready(req)
         return await self._run(lambda acc: self.driver.generate_video(acc, req), kind="video", req=req)
