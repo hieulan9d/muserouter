@@ -59,7 +59,7 @@ class ImageTab(VideoTab):
                 return ""
             self.ratio = next(r for r in ("9:16", "16:9", "3:4", "1:1") if f'"{r}"' in js)
             return f"Tỷ lệ khung hình, ({self.ratio})"
-        if "readAsDataURL" in js:
+        if "toDataURL" in js:  # a fetch would fail: the blob address is revoked
             if isinstance(self.in_page, Exception):
                 raise self.in_page
             return self.in_page

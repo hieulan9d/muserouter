@@ -249,15 +249,17 @@ IMAGE_STATE = f"""(() => {{
 
 
 def read_image(src: str) -> str:
-    """The bytes of an image of the page as base64; the only way to a ``blob:`` address."""
+    """The image the page shows, at its own size, as base64 PNG.
+
+    It is drawn rather than fetched: Gemini revokes the ``blob:`` address once the image has loaded.
+    """
     return f"""(async () => {{
-  const res = await fetch({_q(src)});
-  if (!res.ok) return '';
-  const blob = await res.blob();
-  return await new Promise((done, fail) => {{
-    const reader = new FileReader();
-    reader.onload = () => done(String(reader.result).split(',')[1] || '');
-    reader.onerror = () => fail(new Error('unreadable image'));
-    reader.readAsDataURL(blob);
-  }});
+  const img = [...document.querySelectorAll('img')].find(e => (e.currentSrc || e.src) === {_q(src)});
+  if (!img) return '';
+  await img.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  canvas.getContext('2d').drawImage(img, 0, 0);
+  return canvas.toDataURL('image/png').split(',')[1] || '';
 }})()"""
