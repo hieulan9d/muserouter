@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from muse2api.core.image_checks import text_failure
+from muse2api.core.image_checks import account_limit, limit_reset, page_limit, text_failure
 from muse2api.errors import UpstreamError, UpstreamRefused, UpstreamTimeout
 
 
@@ -187,6 +187,55 @@ async def test_weekly_limit_enriched_from_modal_dom():
     assert error.value.code == "upstream_quota_exhausted"
     assert error.value.provider_code == "weekly_limit_exceeded"
     assert error.value.cooldown_until is not None and error.value.cooldown_until > time.time() + 2 * 86400
+
+
+@pytest.mark.parametrize("reply", [
+    "Weekly limit reached. Resets Dec 28",
+    "You’re out of credits.",
+    "Sorry, you have hit your limit for this week.",
+    "I couldn't generate the video because you've reached your weekly limit.",
+    "Bạn đã hết lượt tạo video hôm nay.",
+    "Tài khoản đã dùng hết hạn mức tuần này.",
+])
+def test_account_limit_notices(reply):
+    assert account_limit(reply)
+    assert text_failure(reply, kind="video").code == "upstream_quota_exhausted"
+
+
+@pytest.mark.parametrize("reply", [
+    "The clip was cut because of the 10 second limit reached earlier.",
+    "I hit the limit of characters in your script; what should I do?",
+    "You've reached the limit of 4 images per request.",
+    "You've reached the character limit for this prompt.",
+    "If you've reached your usage limit, wait until it resets.",
+    "You haven't reached your weekly limit.",
+    'Here is the poster with the text "Weekly limit reached" on it.',
+    "Weekly limit resets on Dec 30",
+    "Prompt vượt giới hạn 500 ký tự.",
+    "Bạn chưa hết hạn mức.",
+    "Error code: rate_limit_exceeded",
+    "Error code: token_limit_exceeded",
+    "Some services stop you after a while. " * 15 + "You've reached your usage limit.",
+])
+def test_other_mentions_of_a_limit_do_not_hide_the_account(reply):
+    assert account_limit(reply) is None
+    for kind in ("image", "video"):
+        error = text_failure(reply, kind=kind)
+        assert error is None or error.code != "upstream_quota_exhausted"
+
+
+def test_limit_on_the_page_has_to_be_a_line_of_its_own():
+    prompt = "Draw a sign: you've reached your weekly limit, resets Mar 3\nSettings\nWeekly limit resets on Dec 30"
+    assert page_limit(prompt) is None
+    notice = page_limit(f"Trip on May 5\n{prompt}\nYou've reached your weekly limit.\nResets in 2 days")
+    assert notice == "You've reached your weekly limit.\nResets in 2 days"
+    assert limit_reset(notice, now=1000.0) == 1000.0 + 2 * 86400
+
+
+def test_reset_ignores_other_dates():
+    text = "You've reached your weekly limit.\nVideo of the May 5 parade"
+    assert limit_reset(text, now=1000.0) == 1000.0 + 6 * 3600
+    assert limit_reset("You're out of credits. Video of May 5") is None
 
 
 def test_retry_before_send_then_success(client, auth, monkeypatch):

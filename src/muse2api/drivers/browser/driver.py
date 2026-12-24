@@ -33,9 +33,12 @@ from ...accounts.media import MediaEvidence
 from ...accounts.model import Account
 from ...config import Settings
 from ...core.image_checks import (
+    account_limit,
     extract_muse_error,
     format_muse_error,
-    is_quota_failure,
+    is_quota_code,
+    limit_reset,
+    page_limit,
     quota_failure,
     text_failure,
 )
@@ -1061,11 +1064,12 @@ class BrowserDriver(MuseDriver):
         # The page tail also holds the prompt and the thread-history sidebar, and
         # matching it cooled down accounts whose images muse.ai went on to deliver.
         # Only a finished agent reply that says so counts; anything else is logged.
-        reply = state.get("lastText", "").lower()
-        if not state.get("generating") and hit in reply:
+        # And it has to say that this account ran out: an answer can be about limits.
+        reply = state.get("lastText", "")
+        if not state.get("generating") and hit in reply.lower() and account_limit(reply):
             log.warning("quota hint %r in completed reply", hit)
             message = f"muse.ai reports the account is out of quota: {hit}"
-            raise UpstreamQuotaError(message)
+            raise UpstreamQuotaError(message, cooldown_until=limit_reset(reply))
         if snippet != tab.quota_note:
             tab.quota_note = snippet
             log.info("ignoring quota hint %r outside the reply", hit)
@@ -1592,8 +1596,10 @@ class BrowserDriver(MuseDriver):
         if not isinstance(raw, str) or not raw:
             return failure
         detail = extract_muse_error(raw)
-        if is_quota_failure(raw, detail.get("code")):
+        if is_quota_code(detail.get("code")):
             return quota_failure(raw, detail)
+        if notice := page_limit(raw):
+            return quota_failure(notice, {})
         if not detail.get("code"):
             return failure
         return UpstreamRefused(
