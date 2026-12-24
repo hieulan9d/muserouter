@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import time
 
 import pytest
 
@@ -227,6 +228,21 @@ async def test_quota_hint_only_counts_in_the_finished_reply(driver):
              "lastText": "You've reached your usage limit. Try again later.", "generating": False}
     with pytest.raises(UpstreamQuotaError, match="usage limit"):
         await driver._state(_media_tab([quota]))
+
+
+async def test_an_answer_about_limits_is_not_a_quota_error(driver):
+    answer = "The usage limit of that plan resets every five hours. It is shared by all apps."
+    state = {"tail": answer, "lastText": answer, "generating": False}
+    assert (await driver._state(_media_tab([state])))["lastText"] == answer
+
+
+async def test_weekly_notice_carries_its_reset(driver):
+    from muse2api.errors import UpstreamQuotaError
+
+    notice = "You've reached your weekly limit. Weekly limit resets in 2 days."
+    with pytest.raises(UpstreamQuotaError) as error:
+        await driver._state(_media_tab([{"tail": notice, "lastText": notice, "generating": False}]))
+    assert error.value.cooldown_until == pytest.approx(time.time() + 2 * 86400, abs=60)
 
 
 async def _run_begin_chat(driver, monkeypatch, tab, req, on_thread=True):
