@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import re
 import time
+from datetime import UTC, datetime
 
 from ..errors import InvalidRequest, UpstreamRefused
 
@@ -147,7 +147,7 @@ def parse_reset_timestamp(text: str, now: float | None = None) -> float | None:
         target = base + amount * mult
         return max(base + 1800, min(target, base + 8 * 86400))
 
-    cur = datetime.fromtimestamp(base, tz=timezone.utc)
+    cur = datetime.fromtimestamp(base, tz=UTC)
     month = day = year = None
     if m := _RESET_EN_DATE_RE.search(text):
         month = _MONTHS.get(m.group(1).lower())
@@ -160,7 +160,7 @@ def parse_reset_timestamp(text: str, now: float | None = None) -> float | None:
     if month and day and 1 <= month <= 12 and 1 <= day <= 31:
         for yr in (year, (year or cur.year) + 1):
             try:
-                dt = datetime(yr or cur.year, month, day, 23, 59, tzinfo=timezone.utc)
+                dt = datetime(yr or cur.year, month, day, 23, 59, tzinfo=UTC)
             except ValueError:
                 continue
             ts = dt.timestamp()

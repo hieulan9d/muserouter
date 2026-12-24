@@ -32,7 +32,13 @@ from urllib.parse import urlsplit
 from ...accounts.media import MediaEvidence
 from ...accounts.model import Account
 from ...config import Settings
-from ...core.image_checks import extract_muse_error, format_muse_error, is_quota_failure, quota_failure, text_failure
+from ...core.image_checks import (
+    extract_muse_error,
+    format_muse_error,
+    is_quota_failure,
+    quota_failure,
+    text_failure,
+)
 from ...core.media import MAX_VIDEO_BYTES
 from ...core.media_refs import MAX_IMAGE_BYTES
 from ...core.models import MEDIA_V2

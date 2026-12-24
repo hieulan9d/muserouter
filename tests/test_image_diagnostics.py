@@ -171,6 +171,7 @@ def test_weekly_limit_detected_with_cooldown(reply):
 async def test_weekly_limit_enriched_from_modal_dom():
     import time
     from types import SimpleNamespace
+
     from muse2api.drivers.browser.driver import BrowserDriver
 
     class _FakeSession:
