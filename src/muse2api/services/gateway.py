@@ -14,7 +14,13 @@ from ..accounts.model import Account
 from ..accounts.pool import AccountPool, Lease
 from ..core.models import IMAGE_V2, MEDIA_V2
 from ..drivers.base import ChatRequest, ImageRequest, MediaResult, MuseDriver, VideoRequest
-from ..errors import AccountUnavailable, UpstreamError, UpstreamRefused, UpstreamTimeout
+from ..errors import (
+    AccountUnavailable,
+    NoAccountAvailable,
+    UpstreamError,
+    UpstreamRefused,
+    UpstreamTimeout,
+)
 from .events import EventBus, current_job_id
 from .request_log import note_account
 from .resources import ResourceController
@@ -269,6 +275,13 @@ class Gateway:
 
     async def generate_image(self, req: ImageRequest) -> list[MediaResult]:
         self.require_media_ready(req)
+        if self.driver.name == "gemini":
+            # Its errors already say what happened and whether anything was sent.
+            try:
+                return await self._run(lambda acc: self.driver.generate_image(acc, req), kind="image", req=req)
+            except NoAccountAvailable as exc:
+                exc.acceptance = "not_created"
+                raise
         # Keep the same job and exclude each failing account for its entire lifetime.
         limit = max(0, self.max_failover)
         tried: list[str] = []

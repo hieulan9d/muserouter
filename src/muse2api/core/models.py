@@ -40,6 +40,9 @@ MODELS: dict[str, ModelSpec] = {
 }
 
 GEMINI_VIDEO = "gemini-video"
+GEMINI_IMAGE = "gemini-image"
+GEMINI_MAX_REFERENCES = 2
+"""Reference images per ``gemini-image`` request."""
 GEMINI_MODELS: dict[str, ModelSpec] = {
     m.id: m
     for m in (
@@ -47,6 +50,7 @@ GEMINI_MODELS: dict[str, ModelSpec] = {
         ModelSpec("gemini-web-fast", "chat", "Gemini web, everyday mode", "google"),
         ModelSpec("gemini-web-thinking", "chat", "Gemini web, deeper analysis", "google"),
         ModelSpec(GEMINI_VIDEO, "video", "Gemini web video, 16:9 or 9:16", "google"),
+        ModelSpec(GEMINI_IMAGE, "image", "Gemini web image, up to 2 reference images", "google"),
     )
 }
 """Served by the separate Gemini service, for the admin key only; not in ``MODELS``."""
@@ -87,7 +91,7 @@ def resolve_model(name: str | None, kind: ModelKind) -> ModelSpec:
     key = "muse-video" if kind == "video" and name == "muse" else ALIASES.get(name, name)
     spec = MODELS.get(key) or GEMINI_MODELS.get(key)
     if spec is None:
-        if key.startswith(("gemini-web", "gemini-video")):
+        if key.startswith(("gemini-web", "gemini-video", "gemini-image")):
             message = f"unknown model '{name}'"
             raise InvalidRequest(message, code="unsupported_model")
         # Do not treat typos or an out-of-catalogue Muse media version as Auto.

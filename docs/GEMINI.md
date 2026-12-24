@@ -1,6 +1,6 @@
 # Gemini web
 
-Chat và tạo video qua gemini.google.com bằng profile Brave đã đăng nhập, chạy cạnh driver chính của muse2api.
+Chat, tạo ảnh và tạo video qua gemini.google.com bằng profile Brave đã đăng nhập, chạy cạnh driver chính của muse2api.
 
 ## Bật và thêm tài khoản
 
@@ -33,6 +33,34 @@ Trên trang quản trị: Test API → Tạo Video → model **Gemini Video**.
 - Ảnh tham chiếu: `image` hoặc `reference_images`, tối đa 10. Không nhận video và âm thanh tham chiếu.
 - Video dùng nhiều hạn mức hơn chat và giữ tài khoản tới khi xong; yêu cầu khác của tài khoản đó xếp hàng.
 - Đã gửi rồi thì không tự tạo lại. Lỗi sau khi gửi có kèm địa chỉ cuộc trò chuyện (khi biết) để xem kết quả.
+
+## Tạo ảnh
+
+`POST /v1/images/generations` với model `gemini-image` và `"async": true`, rồi hỏi `GET /v1/images/generations/{id}`.
+Định dạng trả về và `Idempotency-Key` giống `muse-image`; mỗi ảnh có thêm `width`, `height`.
+
+- `prompt`: bắt buộc. `n`: chỉ nhận 1.
+- `aspect_ratio` (hoặc `size`): `9:16`, `16:9`, `1:1`, `4:3`, `3:4`, `21:9`. Driver chọn trong menu tỷ lệ nếu trang có menu đó,
+  và luôn ghi tỷ lệ vào prompt. Gemini vẫn có thể trả tỷ lệ khác, nên xem `width`/`height`. Không gửi thì Gemini tự chọn.
+- Ảnh tham chiếu: `image` (một hoặc một mảng) hoặc `reference_images`, tối đa 2. `POST /v1/images/edits` cũng dùng được.
+- Ảnh tải ở cỡ gốc nếu được, nếu không thì lấy bản đang hiện trên trang. Dấu Gemini trên ảnh, nếu có, được giữ nguyên.
+- Lỗi có `acceptance: "not_created"` là chắc chắn chưa có ảnh nào được tạo, gửi lại được. Gồm: bị từ chối ngay khi gọi, hỏng trước khi
+  bấm gửi, hoặc hết hạn mức. Gửi lại sau khi tác vụ đã `failed` phải dùng `Idempotency-Key` mới; key cũ luôn trả lại tác vụ cũ.
+- `media_submission_unknown`, `media_download_failed`: prompt đã gửi, có thể ảnh đã được tạo. Xem lịch sử Gemini trước khi tạo lại.
+- `image_not_generated`: Gemini trả lời bằng chữ, thường là từ chối nội dung.
+- Hết lượt tạo ảnh: tài khoản được ẩn khỏi việc tạo ảnh một giờ rồi thử lại, vẫn chat và tạo video. Mọi tài khoản đều hết
+  thì trả 429 `upstream_quota_exhausted`.
+
+Thử với tài khoản thật (tốn một lượt tạo ảnh), chạy trong PowerShell trên máy router. Đặt key có quyền Gemini vào
+`$env:MUSEROUTER_API_KEY` và địa chỉ router vào `$env:MUSEROUTER_BASE_URL` (có `/v1`) trước:
+
+```powershell
+$h = @{ Authorization = "Bearer $env:MUSEROUTER_API_KEY"; "Idempotency-Key" = [guid]::NewGuid().ToString() }
+$body = @{ model = "gemini-image"; prompt = "Một chú mèo cam ngồi trên ghế sofa, ảnh chụp"; aspect_ratio = "9:16"; async = $true } | ConvertTo-Json
+$job = Invoke-RestMethod "$env:MUSEROUTER_BASE_URL/images/generations" -Method Post -Headers $h -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
+while ($job.status -in "queued", "running") { Start-Sleep 5; $job = Invoke-RestMethod "$env:MUSEROUTER_BASE_URL/images/generations/$($job.id)" -Headers $h }
+$job | ConvertTo-Json -Depth 6
+```
 
 ## Gọi từ app khác
 
@@ -68,8 +96,7 @@ như video 10 giây). Cả hai chạy đúng tài khoản đó, không chuyển 
 
 - Tài khoản Gemini nằm riêng trong `data/gemini-accounts.json`, không vào nhóm tài khoản Muse, không dùng proxy.
 - Bản cập nhật OTA có thể ghi đè các file đã nối Gemini; sau khi cập nhật cần kiểm tra lại.
-- Chưa có tạo ảnh.
-- Selector nằm trong `drivers/gemini/page.py`, khảo sát ngày 2026-12-23. Google đổi giao diện thì sửa ở đó.
+- Selector nằm trong `drivers/gemini/page.py`, khảo sát ngày 2026-12-23 (phần ảnh: 2026-12-24, trên trang chưa đăng nhập). Google đổi giao diện thì sửa ở đó.
 - Cổng DevTools chỉ nghe trên máy này nhưng không có mật khẩu: chương trình khác trên máy có thể
   điều khiển phiên đã đăng nhập khi cửa sổ đang mở.
 - Tự động hoá trang web có thể vi phạm điều khoản của Google; nên dùng tài khoản phụ.
