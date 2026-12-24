@@ -2293,6 +2293,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           <div class="id">${esc(a.id)}</div>
         </div>
         <div class="acc-badges"><span class="badge plain b-mute">Gemini</span>
+          ${priorityBadge(a)}
           <span class="badge ${s.badge}">${esc(checking ? "Đang kiểm tra…" : s.label)}</span></div>
       </div>
       <dl class="metrics">
@@ -2312,6 +2313,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         : a.last_error ? `<div class="reason">${esc(a.last_error)}</div>` : ""}
       ${chatTestLine(a)}
       ${videoTestLine(a)}
+      <div style="margin-bottom:12px">${priorityRow(a)}</div>
       ${waiting ? "" : `<div class="acc-actions">
         <button class="btn sm" type="button" data-act="testchat" title="Gửi một tin nhắn ngắn thật bằng tài khoản này" ${testing ? "disabled" : ""}>Test chat</button>
         <button class="btn sm" type="button" data-act="testvideo" title="Tạo một video 3 giây thật bằng tài khoản này" ${testing ? "disabled" : ""}>Test video 3s</button>
@@ -2330,11 +2332,14 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const all = state.gemini;
     $("#gem-section").hidden = $("#gem-add").hidden = !all;
     if (!all) return;
+    // A refresh must not close a priority list that is being picked from.
+    if (document.activeElement?.matches("#gem-section select")) return;
     const t = poolClock(), search = foldName(poolView.search);
     $("#gem-count").textContent = `${all.filter(a => accState(a, t).cls === "ok").length}/${all.length} sẵn sàng`;
     const focused = document.activeElement?.closest("#gem-section [data-act]");
     const id = focused?.closest("[data-id]").dataset.id;
-    const found = all.filter(a => !search || foldName(a.label).includes(search) || foldName(a.id).includes(search));
+    const found = all.filter(a => !search || foldName(a.label).includes(search) || foldName(a.id).includes(search))
+      .sort((a, b) => priorityLevel(a) - priorityLevel(b));
     const hidden = found.filter(a => a.enabled && geminiOut(a, t));
     const back = Math.min(...hidden.map(a => a.meta.quota.hidden_until || Infinity));
     $("#gem-hidden").hidden = !hidden.length;
@@ -2387,6 +2392,18 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     await signInGemini(account);
   }));
   $("#gem-section").addEventListener("change", (e) => {
+    const prio = e.target.closest("select[data-act=priority]");
+    if (prio) {
+      const id = prio.closest("[data-id]").dataset.id, value = Number(prio.value);
+      prio.blur();
+      guarded(async () => {
+        try {
+          await api(geminiPath(id), {method: "PATCH", body: {priority: value}});
+          toast(`Đã đặt mức ưu tiên ${value}`);
+        } finally { await loadAccountsPage(); }
+      });
+      return;
+    }
     const input = e.target.closest("input[data-act=toggle]");
     if (!input) return;
     guarded(async () => {
