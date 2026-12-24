@@ -80,7 +80,7 @@ class _MediaRequest(_Lenient):
 
 class ImageGenerationRequest(_MediaRequest):
     prompt: str = Field(min_length=1)
-    model: str | None = Field(default=None, description="muse-image (legacy) or muse-image-2.0 (n=1, no fallback).")
+    model: str | None = Field(default=None, description="muse-image (legacy), gemini-image (keys allowed to use Gemini, n=1, 2 references) or muse-image-2.0 (n=1, no fallback).")
     n: int = Field(default=1, ge=1, le=4)
     size: str | None = None
     response_format: Literal["url", "b64_json"] = "url"

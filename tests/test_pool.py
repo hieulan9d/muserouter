@@ -257,3 +257,38 @@ async def test_priority_persistence_and_legacy_default(tmp_path: Path):
     # Legacy record without "priority" defaults to 3.
     legacy = Account.model_validate({"id": "old", "cookies": {"hatch_sess": "x"}})
     assert legacy.priority == 3
+
+
+async def test_weekly_quota_refusal_hides_account_until_reset_then_reopens(tmp_path: Path):
+    from muse2api.errors import UpstreamRefused
+
+    pool = AccountPool(JsonAccountStore(tmp_path / "acc.json"), strategy="lru", acquire_timeout=0.2)
+    await pool.upsert(Account(id="p1", priority=1, cookies={"hatch_sess": "x"}))
+    await pool.upsert(Account(id="p2", priority=2, cookies={"hatch_sess": "x"}))
+
+    reset_at = time.time() + 7200
+    with pytest.raises(UpstreamRefused):
+        async with pool.lease() as lease:
+            assert lease.account.id == "p1"
+            raise UpstreamRefused(
+                "Tài khoản Muse AI đã đạt giới hạn tuần (Error code: weekly_limit).",
+                code="upstream_quota_exhausted",
+                provider_code="weekly_limit",
+                cooldown_until=reset_at,
+            )
+
+    p1 = pool.get("p1")
+    assert p1 and p1.status == AccountStatus.COOLING
+    assert p1.cooldown_until >= reset_at
+    assert not p1.is_available()
+
+    # Next request automatically skips cooled p1 and uses p2.
+    nxt = await pool.acquire()
+    assert nxt.id == "p2"
+    await pool.release(nxt)
+
+    # Once reset time passes, p1 automatically becomes available and takes priority 1 again.
+    p1.cooldown_until = time.time() - 1
+    reopened = await pool.acquire()
+    assert reopened.id == "p1"
+    await pool.release(reopened)

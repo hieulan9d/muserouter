@@ -151,13 +151,20 @@ OPEN_TOOLS = f"""(() => {{
   return !!b;
 }})()"""
 
-# "Create video" sits in a submenu that opens for a real mouse pointer only.
-VIDEO_ITEM = f"""(() => {{
+
+def _tool_item(label: str, checked: str) -> str:
+    """Pick the tool named ``label``: ``ok``, ``locked``, or ``checked`` if it already was on.
+
+    A tool can sit in a submenu that opens for a real mouse pointer only; then this
+    returns where to point.
+    """
+    return f"""(() => {{
   const has = {_LINE}, items = {_ITEMS};
-  const video = items.find(e => has(e, {_VIDEO_ITEM}));
-  if (video) {{
-    if (video.getAttribute('aria-disabled') === 'true' || video.hasAttribute('data-disabled')) return 'locked';
-    if (video.getAttribute('aria-checked') !== 'true') video.click();
+  const tool = items.find(e => has(e, {label}));
+  if (tool) {{
+    if (tool.getAttribute('aria-disabled') === 'true' || tool.hasAttribute('data-disabled')) return 'locked';
+    if (tool.getAttribute('aria-checked') === 'true') return {_q(checked)};
+    tool.click();
     return 'ok';
   }}
   const more = items.find(e => has(e, {_MORE_ITEM}));
@@ -165,6 +172,9 @@ VIDEO_ITEM = f"""(() => {{
   const r = more.getBoundingClientRect();
   return [r.x + r.width / 2, r.y + r.height / 2];
 }})()"""
+
+
+VIDEO_ITEM = _tool_item(_VIDEO_ITEM, "ok")
 
 VIDEO_ON = """[...document.querySelectorAll('button')]
   .some(e => /^(Bỏ chọn Video|Deselect Video)/i.test(e.getAttribute('aria-label') || ''))"""
@@ -182,7 +192,7 @@ VIDEO_INTRO = """(() => {
 
 
 def select_ratio(ratio: str) -> str:
-    """Pick ``16:9`` or ``9:16``; returns the button's label, which names the chosen one."""
+    """Pick a ratio such as ``9:16``; returns the button's label, which names the chosen one."""
     return f"""(async () => {{
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const button = () => document.querySelector({_q(_RATIO_BUTTON)});
@@ -211,4 +221,45 @@ VIDEO_STATE = f"""(() => {{
     text: (last?.querySelector('message-content')?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 300),
     notice: {_NOTICE},
   }};
+}})()"""
+
+# ---- image tool (menu, components and addresses surveyed signed out, 2026-12-24) ----
+_IMAGE_ITEM = "/^(Tạo hình ảnh|Tạo ảnh|Hình ảnh|Create images?|Images?)$/i"
+IMAGE_ITEM = _tool_item(_IMAGE_ITEM, "on")
+# The chip's wording was not seen on a signed-in page; the menu's check mark decides without it.
+IMAGE_ON = """[...document.querySelectorAll('button')]
+  .some(e => /^(Bỏ chọn|Deselect) .*(ảnh|image)/i.test(e.getAttribute('aria-label') || ''))"""
+
+# ``pending``: the reply holds an image that has not loaded yet.
+IMAGE_STATE = f"""(() => {{
+  const last = [...document.querySelectorAll({_q(_REPLY)})].pop();
+  const shown = last ? [...last.querySelectorAll('generated-image, single-image.generated-image')] : [];
+  const img = shown.flatMap(e => [...e.querySelectorAll('img')])
+    .find(e => /^(https|blob):/.test(e.currentSrc || e.src) && e.complete && e.naturalWidth >= 128);
+  return {{
+    url: location.href,
+    src: img ? img.currentSrc || img.src : '',
+    pending: shown.length > 0,
+    complete: !!(last && last.querySelector('.response-footer.complete')),
+    stopping: [...document.querySelectorAll({_q(_STOP)})].some(e => e.getClientRects().length),
+    text: (last?.querySelector('message-content')?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 300),
+    notice: {_NOTICE},
+  }};
+}})()"""
+
+
+def read_image(src: str) -> str:
+    """The image the page shows, at its own size, as base64 PNG.
+
+    It is drawn rather than fetched: Gemini revokes the ``blob:`` address once the image has loaded.
+    """
+    return f"""(async () => {{
+  const img = [...document.querySelectorAll('img')].find(e => (e.currentSrc || e.src) === {_q(src)});
+  if (!img) return '';
+  await img.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  canvas.getContext('2d').drawImage(img, 0, 0);
+  return canvas.toDataURL('image/png').split(',')[1] || '';
 }})()"""

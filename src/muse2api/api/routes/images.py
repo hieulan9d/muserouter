@@ -15,13 +15,13 @@ from starlette.datastructures import FormData, UploadFile
 
 from ...core.image_checks import validate_prompt
 from ...core.media import load_image_ref
-from ...core.models import IMAGE_V2, resolve_model
+from ...core.models import GEMINI_IMAGE, GEMINI_MAX_REFERENCES, IMAGE_V2, resolve_model
 from ...drivers.base import ImageRequest, InputImage, ProgressCallback
 from ...errors import Conflict, InvalidRequest, Muse2APIError, NotFound
 from ...services.container import Services
 from ...services.events import current_job_id
-from ...services.tasks import note_media_phase
-from ..deps import get_services, public_base, require_api_key, submission_key
+from ...services.tasks import Task, note_media_phase
+from ..deps import get_services, model_gateway, public_base, require_api_key, submission_key
 from ..media_inputs import chat_prompt, chat_references, check_legacy, edit_sources, ratio
 from ..media_v2 import V2_PARAMETERS, check_task_scope, submit_v2
 from ..media_v2 import task_view as _task_view
@@ -37,12 +37,16 @@ MAX_REFERENCE_IMAGES = 4
 _CUTOUT_HINT = "Isolated subject on a plain, uncluttered studio background."
 
 
+def _check_images(refs: list[InputImage]) -> None:
+    if any(not ref.data or not ref.mime.startswith("image/") for ref in refs):
+        raise InvalidRequest("Ảnh tham chiếu trống hoặc sai định dạng.", code="invalid_reference")
+
+
 async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
                     request: Request, svc: Services) -> dict[str, Any]:
     spec = resolve_model(body.model, "image")
     validate_prompt(body.prompt, len(refs))
-    if any(not ref.data or not ref.mime.startswith("image/") for ref in refs):
-        raise InvalidRequest("Ảnh tham chiếu trống hoặc sai định dạng.", code="invalid_reference")
+    _check_images(refs)
     request.state.model = body.model or spec.id
     if len(refs) > 10:
         message = "Chỉ hỗ trợ tối đa 10 ảnh tham chiếu."
@@ -57,7 +61,8 @@ async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
         svc.tasks.guard_legacy_sync("image", key)
     if body.async_:
         return _submit(body, refs, request, svc, total_tokens=total_tokens)
-    svc.pool.require_ready("image")
+    if spec.id != GEMINI_IMAGE:
+        svc.pool.require_ready("image")
     meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
                              "n": body.n, "references": len(refs)}
     task = svc.tasks.start_sync("image", meta)
@@ -98,6 +103,13 @@ async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
     return resp
 
 
+def _existing(svc: Services, key: str | None, model: str) -> Task | None:
+    task = svc.tasks.find_persisted_by_key("image", key)
+    if task and (used := task.request.get("model")) != model and {used, model} & {IMAGE_V2, GEMINI_IMAGE}:
+        raise Conflict("Key already used with another model.", code="idempotency_conflict")
+    return task
+
+
 def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Request,
             svc: Services, *, total_tokens: int = 0) -> dict[str, Any]:
     """Run the generation as a background task; results are stored as media URLs."""
@@ -136,12 +148,11 @@ def _submit(body: ImageGenerationRequest, refs: list[InputImage], request: Reque
     meta: dict[str, Any] = {"model": spec.id, "prompt": body.prompt, "size": body.size,
                              "n": body.n, "references": len(refs)}
     key = submission_key(request)
-    if key and (existing := svc.tasks.find_persisted_by_key("image", key)):
-        if existing.request.get("model") == IMAGE_V2:
-            raise Conflict("Key already used with another model.", code="idempotency_conflict")
+    if existing := _existing(svc, key, spec.id):
         request.state.task_id = existing.id
         return _task_view(existing)
-    svc.pool.require_ready("image")
+    if spec.id != GEMINI_IMAGE:
+        svc.pool.require_ready("image")
     task = svc.tasks.submit("image", meta, runner, idempotency_key=key)
     job_id_holder.append(task.id)
     svc.events.start_job(
@@ -166,7 +177,8 @@ async def _run_media(body: ImageGenerationRequest, refs: list[InputImage], base:
                        reference_images=refs, timeout=svc.settings.image_timeout, on_progress=on_progress)
     tok = current_job_id.set(job_id) if job_id else None
     try:
-        results = await svc.gateway.generate_image(req)
+        gateway = svc.gemini.gateway if spec.id == GEMINI_IMAGE and svc.gemini else svc.gateway
+        results = await gateway.generate_image(req)
     finally:
         if tok is not None:
             current_job_id.reset(tok)
@@ -182,14 +194,16 @@ async def _run_media(body: ImageGenerationRequest, refs: list[InputImage], base:
         note_media_phase(localArtifact={"routerResultId": name, "kind": "image", "mime": r.mime,
                                        "sha256": hashlib.sha256(r.data).hexdigest(), "size": len(r.data)})
         url = f"{base}/v1/media/{name}"
-        task_items.append({"revised_prompt": r.revised_prompt, "url": url, "mime": r.mime})
+        # Gemini may answer in another ratio than the one asked for; the size tells.
+        extra = {"width": r.width, "height": r.height} if spec.id == GEMINI_IMAGE else {}
+        task_items.append({"revised_prompt": r.revised_prompt, "url": url, "mime": r.mime, **extra})
         if body.response_format == "b64_json":
             response_items.append({
                 "revised_prompt": r.revised_prompt,
-                "b64_json": base64.b64encode(r.data).decode(),
+                "b64_json": base64.b64encode(r.data).decode(), **extra,
             })
         else:
-            response_items.append({"revised_prompt": r.revised_prompt, "url": url})
+            response_items.append({"revised_prompt": r.revised_prompt, "url": url, **extra})
     return (
         {"created": created, "data": response_items},
         {"created": created, "data": task_items, "count": len(task_items)},
@@ -199,14 +213,58 @@ async def _run_media(body: ImageGenerationRequest, refs: list[InputImage], base:
 @router.post("/v1/images/generations", openapi_extra={"parameters": V2_PARAMETERS})
 async def generate_images(body: ImageGenerationRequest, request: Request,
                           svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    if resolve_model(body.model, "image").id == IMAGE_V2:
+    model = resolve_model(body.model, "image").id
+    if model == IMAGE_V2:
         return await submit_v2(body, request, svc)
+    if model == GEMINI_IMAGE:
+        return await _gemini(body, request, svc)
+    body, refs = await _load_references(body, request, svc, MAX_REFERENCE_IMAGES)
+    return await _generate(body, refs, request, svc)
+
+
+async def _gemini(body: ImageGenerationRequest, request: Request, svc: Services,
+                  files: list[UploadFile] | None = None) -> dict[str, Any]:
+    """Refuse what Gemini cannot do, and say so when nothing was created."""
+    key = submission_key(request)
+    try:
+        model_gateway(request, svc, GEMINI_IMAGE)
+        # Before any other check: a repeated request gets its job, whatever changed since.
+        if body.async_ and (existing := _existing(svc, key, GEMINI_IMAGE)):
+            request.state.task_id = existing.id
+            request.state.model = GEMINI_IMAGE
+            return _task_view(existing)
+        if body.n != 1:
+            raise InvalidRequest("Gemini makes one image per request; use n=1.", code="unsupported_batch")
+        count = len(files or body.reference_images) or (
+            len(body.image) if isinstance(body.image, list) else int(body.image is not None))
+        if count > GEMINI_MAX_REFERENCES:
+            raise InvalidRequest(f"Gemini takes at most {GEMINI_MAX_REFERENCES} reference images.",
+                                 code="reference_limit")
+        body = body.model_copy(update={"size": ratio(body), "aspect_ratio": None})
+        validate_prompt(body.prompt, count)
+        if svc.gemini and (error := svc.gemini.image_error()):
+            raise error
+        if files:
+            check_legacy(body)
+            refs = await _reference_images(files)
+        else:
+            body, refs = await _load_references(body, request, svc, GEMINI_MAX_REFERENCES)
+        _check_images(refs)
+    except Muse2APIError as exc:
+        if not (key and svc.tasks.find_persisted_by_key("image", key)):
+            exc.acceptance = "not_created"
+        raise
+    return await _generate(body, refs, request, svc)
+
+
+async def _load_references(body: ImageGenerationRequest, request: Request, svc: Services,
+                           limit: int) -> tuple[ImageGenerationRequest, list[InputImage]]:
     if body.aspect_ratio:
         body = body.model_copy(update={"size": ratio(body)})
     if body.reference_images:
         refs_typed = await chat_references(body, request, svc)
         body = body.model_copy(update={"prompt": chat_prompt(body.prompt, refs_typed), "reference_images": []})
-        return await _generate(body, [InputImage(r.data, r.mime) for r in refs_typed], request, svc)
+        return body, [InputImage(r.data, r.mime) for r in refs_typed]
     check_legacy(body)
     if isinstance(body.image, list):
         refs = body.image
@@ -214,8 +272,8 @@ async def generate_images(body: ImageGenerationRequest, request: Request,
         refs = [body.image]
     else:
         refs = []
-    if len(refs) > MAX_REFERENCE_IMAGES:
-        raise InvalidRequest(f"Chỉ hỗ trợ tối đa {MAX_REFERENCE_IMAGES} ảnh tham chiếu.")
+    if len(refs) > limit:
+        raise InvalidRequest(f"Chỉ hỗ trợ tối đa {limit} ảnh tham chiếu.")
     validate_prompt(body.prompt, len(refs))
     try:
         loaded = [InputImage(*(await load_image_ref(ref))) for ref in refs]
@@ -227,7 +285,7 @@ async def generate_images(body: ImageGenerationRequest, request: Request,
             raise
         raise InvalidRequest("Không đọc được ảnh tham chiếu. Kiểm tra tệp hoặc đường dẫn.",
                              code="invalid_reference") from exc
-    return await _generate(body, loaded, request, svc)
+    return body, loaded
 
 
 def _parse_edit_form(form: FormData) -> tuple[list[UploadFile], dict[str, str]]:
@@ -307,8 +365,11 @@ async def _edit_form(form: FormData, request: Request, svc: Services) -> dict[st
         if exc.errors()[0]["loc"] == ("prompt",):
             raise InvalidRequest("Cần nhập mô tả chỉnh sửa ảnh.", code="incomplete_prompt") from exc
         raise InvalidRequest(exc.errors()[0].get("msg", "invalid request")) from exc
-    if resolve_model(body.model, "image").id == IMAGE_V2:
+    model = resolve_model(body.model, "image").id
+    if model == IMAGE_V2:
         return await submit_v2(body, request, svc, await edit_sources(form, files))
+    if model == GEMINI_IMAGE:
+        return await _gemini(body, request, svc, files)
     check_legacy(body)
     if len(files) > MAX_REFERENCE_IMAGES:
         raise InvalidRequest(f"Chỉ hỗ trợ tối đa {MAX_REFERENCE_IMAGES} ảnh tham chiếu.")

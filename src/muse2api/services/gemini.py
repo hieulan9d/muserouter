@@ -1,4 +1,4 @@
-"""Gemini web chat and video: its own accounts and gateway, kept apart from the Muse pool.
+"""Gemini web chat, images and video: its own accounts and gateway, kept apart from the Muse pool.
 
 The Muse pool drives readiness probes, proxies, renewals and media checks that mean
 nothing for a Gemini profile, so a Gemini account never enters it.
@@ -17,7 +17,13 @@ from ..accounts.pool import AccountPool
 from ..accounts.store import JsonAccountStore
 from ..config import Settings
 from ..drivers.gemini.driver import GeminiDriver
-from ..errors import InvalidRequest, Muse2APIError, UpstreamAuthError, UpstreamQuotaError
+from ..errors import (
+    InvalidRequest,
+    Muse2APIError,
+    NoAccountAvailable,
+    UpstreamAuthError,
+    UpstreamQuotaError,
+)
 from .error_report import ErrorReport
 from .events import EventBus
 from .gateway import Gateway
@@ -34,11 +40,17 @@ GRACE = 60.0
 
 
 class GeminiPool(AccountPool):
-    """Running out of video leaves the account available for chat."""
+    """Running out of video or images leaves the account available for the rest."""
 
     def _apply_result(self, acc: Account, error: BaseException | None) -> None:
         if not isinstance(error, UpstreamQuotaError):
             super()._apply_result(acc, error)
+            return
+        if error.image_only:
+            # Nothing tells when images come back, so the account is simply tried again later.
+            acc.fail_count += 1
+            acc.last_error = str(error)[:500]
+            block_kind(acc, "image", self.wall_time() + UNKNOWN_RESET)
             return
         quota = acc.meta.setdefault("quota", {})
         if error.video_only:
@@ -46,20 +58,20 @@ class GeminiPool(AccountPool):
             acc.last_error = str(error)[:500]
             quota["video_locked"] = True
             # Until the usage page has told when the allowance comes back.
-            block_video(acc, max(video_blocked_until(acc), self.wall_time() + UNKNOWN_RESET))
+            block_kind(acc, "video", max(blocked_until(acc, "video"), self.wall_time() + UNKNOWN_RESET))
         else:
             super()._apply_result(acc, error)
             quota["all_used"] = True
 
 
-def video_blocked_until(acc: Account) -> float:
-    return float((acc.meta.get("kind_blocked_until") or {}).get("video", 0.0))
+def blocked_until(acc: Account, kind: str) -> float:
+    return float((acc.meta.get("kind_blocked_until") or {}).get(kind, 0.0))
 
 
-def block_video(acc: Account, until: float | None) -> None:
-    blocks = {k: v for k, v in (acc.meta.get("kind_blocked_until") or {}).items() if k != "video"}
+def block_kind(acc: Account, kind: str, until: float | None) -> None:
+    blocks = {k: v for k, v in (acc.meta.get("kind_blocked_until") or {}).items() if k != kind}
     if until:
-        blocks["video"] = until
+        blocks[kind] = until
     acc.meta["kind_blocked_until"] = blocks
 
 
@@ -196,7 +208,7 @@ class GeminiService:
         quota = acc.meta.get("quota") or {}
         if quota.get("all_used") and acc.cooldown_until > now:
             return "all"
-        return "video" if quota.get("video_locked") and video_blocked_until(acc) > now else ""
+        return "video" if quota.get("video_locked") and blocked_until(acc, "video") > now else ""
 
     async def refresh_quota(self, acc: Account) -> None:
         """Read what is left, then hide the account or bring it back accordingly."""
@@ -228,7 +240,7 @@ class GeminiService:
         elif old.get("video_locked"):
             acc.last_error = None
         # The block outlasts the check, so that the check decides and not the clock.
-        block_video(acc, until + 900 if locked else None)
+        block_kind(acc, "video", until + 900 if locked else None)
         acc.meta["quota"] = quota
         self._report_change(acc, old, quota)
         await self.pool.upsert(acc)
@@ -243,14 +255,35 @@ class GeminiService:
             self.errors.note("gemini", acc, "hidden" if after else "reopened", category="quota",
                              code=after or before, until=new.get("hidden_until") if after else None)
 
+    def _usable(self) -> list[Account]:
+        return [a for a in self.pool.all()
+                if a.enabled and a.status != AccountStatus.INVALID and a.meta.get("signed_in") is not False]
+
+    def image_error(self) -> Muse2APIError | None:
+        """Why no account can make an image now: none is signed in, or they all ran out."""
+        now = time.time()
+        usable = self._usable()
+        if not usable:
+            return NoAccountAvailable("no Gemini account is ready; nothing was sent")
+        back = []
+        for acc in usable:
+            until = max(blocked_until(acc, "image"),
+                        acc.cooldown_until if self._hidden(acc, now) == "all" else 0.0)
+            if until <= now:
+                return None
+            back.append(until)
+        at = time.strftime("%H:%M %d/%m", time.localtime(min(back)))
+        error = UpstreamQuotaError(f"every Gemini account is out of image quota until about {at}; nothing was sent")
+        error.retryable = False
+        return error
+
     def video_quota_error(self) -> UpstreamQuotaError | None:
         """Why no account can make a video now, if that is because they all ran out."""
         now = time.time()
-        usable = [a for a in self.pool.all()
-                  if a.enabled and a.status != AccountStatus.INVALID and a.meta.get("signed_in") is not False]
+        usable = self._usable()
         if not usable or not all(self._hidden(a, now) for a in usable):
             return None
-        back = min((a.meta["quota"].get("hidden_until") or video_blocked_until(a) or a.cooldown_until)
+        back = min((a.meta["quota"].get("hidden_until") or blocked_until(a, "video") or a.cooldown_until)
                    for a in usable)
         at = time.strftime("%H:%M %d/%m", time.localtime(back))
         error = UpstreamQuotaError(f"every Gemini account is out of video quota until about {at}; nothing was sent")

@@ -152,11 +152,11 @@ with requests.get(link, stream=True, timeout=90, allow_redirects=False) as r:
 <dt>409</dt><dd>Kiểm tra UUID đã dùng và tác vụ gốc trước khi tạo yêu cầu khác.</dd>
 <dt>429 / 503</dt><dd>Kiểm tra hạn mức và khả năng phục vụ. Tôn trọng Retry-After nếu có. Tra UUID cũ trước khi quyết định gửi lại.</dd>
 <dt>Timeout, 504 hoặc socket hang up</dt><dd>Máy chủ có thể đã nhận lệnh. Dùng <a href="#ket-qua">tra cứu theo UUID</a>. Khi cần hỗ trợ, gửi mã tác vụ, thời gian, model và mã lỗi đã che thông tin riêng tư.</dd></dl></section>
-<section id="gemini"><h2>09　Gemini: chat và tạo video</h2>
+<section id="gemini"><h2>09　Gemini: chat, tạo ảnh và tạo video</h2>
 <p>Dùng cùng Base URL và cùng đường gọi như trên, chỉ đổi tên <code>model</code>.</p>
 <aside>API key cần được <b>bật quyền Gemini</b>, nếu chưa thì nhận lỗi 403 <code>model_not_allowed</code>. Người quản lý bật ở mục <b>API Keys</b>: bấm Edit trên key rồi chọn "Cho phép dùng Gemini". Dùng key riêng cho từng app, không dùng key quản trị.</aside>
 <dl><dt>gemini-web</dt><dd>Chat, chế độ tự động.</dd><dt>gemini-web-fast</dt><dd>Chat, chế độ trả lời nhanh hằng ngày.</dd>
-<dt>gemini-web-thinking</dt><dd>Chat, phân tích sâu hơn và chậm hơn.</dd><dt>gemini-video</dt><dd>Tạo video từ 1 đến 10 giây, có tiếng.</dd></dl>
+<dt>gemini-web-thinking</dt><dd>Chat, phân tích sâu hơn và chậm hơn.</dd><dt>gemini-image</dt><dd>Tạo một ảnh, nhận tối đa 2 ảnh mẫu.</dd><dt>gemini-video</dt><dd>Tạo video từ 1 đến 10 giây, có tiếng.</dd></dl>
 <p>Gọi <code>GET /v1/models</code> bằng key của bạn để biết key đó có dùng được Gemini không.</p>
 <h3>Cài vào app có sẵn</h3>
 <p>App nào cho nhập máy chủ tương thích OpenAI thì điền ba mục: Base URL ở <a href="#bat-dau">phần 01</a>, API key, và model <code>gemini-web</code>.</p>
@@ -172,6 +172,19 @@ for chunk in stream:
     if chunk.choices and chunk.choices[0].delta.content:
         print(chunk.choices[0].delta.content, end="", flush=True)</pre></figure>
 <p>Nên bật <code>stream</code>, vì câu trả lời dài có thể vượt thời gian chờ của kết nối. Router không nhớ hội thoại, nên mỗi lần gửi kèm các tin nhắn trước trong <code>messages</code>. Có thể gửi ảnh theo dạng <code>image_url</code> của OpenAI.</p>
+<h3>Tạo ảnh</h3>
+<figure><figcaption>Bash · tạo một ảnh, tốn hạn mức Gemini</figcaption><pre>JOB_KEY=$(uuidgen)
+echo "$JOB_KEY"
+curl -sS "$MUSEROUTER_BASE_URL/images/generations" \
+  -H "Authorization: Bearer $MUSEROUTER_API_KEY" \
+  -H "Idempotency-Key: $JOB_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gemini-image","prompt":"Một chú mèo cam ngồi trên ghế sofa.","aspect_ratio":"9:16","async":true}'</pre></figure>
+<p>Phản hồi trả về <code>id</code> ngay. Tra bằng <code>GET /v1/images/generations/{id}</code> tới khi <code>succeeded</code>, link ảnh nằm ở <code>result.data[0].url</code>.</p>
+<dl><dt>aspect_ratio</dt><dd><code>9:16</code>, <code>16:9</code>, <code>1:1</code>, <code>4:3</code>, <code>3:4</code> hoặc <code>21:9</code>. Gemini có thể trả tỷ lệ khác, xem <code>width</code> và <code>height</code> trong kết quả.</dd>
+<dt>image</dt><dd>Một hoặc một mảng tối đa 2 ảnh mẫu, là URL HTTPS hoặc <code>data:image/png;base64,…</code></dd>
+<dt>n</dt><dd>Chỉ nhận 1.</dd>
+<dt>acceptance: not_created</dt><dd>Có trong lỗi khi chắc chắn chưa tạo ảnh. Nếu tác vụ đã <code>failed</code>, gửi lại bằng UUID mới.</dd></dl>
 <h3>Tạo video</h3>
 <figure><figcaption>Bash · tạo một video, tốn hạn mức Gemini</figcaption><pre>JOB_KEY=$(uuidgen)
 echo "$JOB_KEY"

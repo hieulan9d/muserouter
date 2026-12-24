@@ -32,7 +32,13 @@ from urllib.parse import urlsplit
 from ...accounts.media import MediaEvidence
 from ...accounts.model import Account
 from ...config import Settings
-from ...core.image_checks import extract_muse_error, format_muse_error, text_failure
+from ...core.image_checks import (
+    extract_muse_error,
+    format_muse_error,
+    is_quota_failure,
+    quota_failure,
+    text_failure,
+)
 from ...core.media import MAX_VIDEO_BYTES
 from ...core.media_refs import MAX_IMAGE_BYTES
 from ...core.models import MEDIA_V2
@@ -1578,12 +1584,16 @@ class BrowserDriver(MuseDriver):
     async def _enrich_muse_error(self, tab: Tab, failure: UpstreamRefused) -> UpstreamRefused:
         """Best-effort read of Muse's task detail modal to attach the exact error code."""
         try:
-            raw = await tab.cdp.eval(dom.READ_MUSE_ERROR_DETAIL, timeout=4.0, await_promise=True)
+            raw = await tab.session.evaluate(
+                dom.READ_MUSE_ERROR_DETAIL, await_promise=True, timeout=4.0,
+            )
         except Exception:
             return failure
         if not isinstance(raw, str) or not raw:
             return failure
         detail = extract_muse_error(raw)
+        if is_quota_failure(raw, detail.get("code")):
+            return quota_failure(raw, detail)
         if not detail.get("code"):
             return failure
         return UpstreamRefused(

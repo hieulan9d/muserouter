@@ -104,7 +104,12 @@ LOGIN_REQUIRED = r"""(() => {
     [...document.querySelectorAll('button,a')].some(n => visible(n) &&
       /^(sign in|log in|continue with google|đăng nhập|tiếp tục với google)$/i.test((n.innerText || '').trim()));
 })()"""
-QUOTA_HINTS = ("out of credits", "usage limit", "limit reached", "token limit")
+QUOTA_HINTS = (
+    "out of credits", "usage limit", "limit reached", "token limit",
+    "weekly limit", "weekly quota", "quota exceeded", "out of quota",
+    "reached your limit", "hit your limit", "giới hạn tuần", "giới hạn hàng tuần",
+    "hết hạn mức", "hết lượt", "đạt giới hạn", "vượt giới hạn",
+)
 STALL_HINTS = ("Still sending", "Connecting...")
 
 
@@ -454,7 +459,7 @@ READ_MUSE_ERROR_DETAIL = """(async () => {
   try {
     const visible = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
     const sleep = ms => new Promise(r => setTimeout(r, ms));
-    const hasCode = t => /error\\s*code|kind\\s*[:=]|integrity_check_failed|outcome_unknown|media\\.generate_/i.test(t || '');
+    const hasCode = t => /error\\s*code|kind\\s*[:=]|integrity_check_failed|outcome_unknown|media\\.generate_|weekly\\s*limit|quota_exceeded|giới\\s*hạn/i.test(t || '');
     const getDialog = () => [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].find(visible);
 
     const bodyText = document.body ? (document.body.innerText || '') : '';

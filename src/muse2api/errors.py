@@ -9,19 +9,25 @@ class Muse2APIError(Exception):
     status_code: int = 500
     error_type: str = "server_error"
     code: str = "internal_error"
+    acceptance: str | None = None
+    """``not_created`` once it is certain that nothing was made: the client may send again."""
 
     def __init__(self, message: str = "", *, code: str | None = None,
-                 provider_code: str | None = None) -> None:
+                 provider_code: str | None = None,
+                 cooldown_until: float | None = None) -> None:
         super().__init__(message or self.__class__.__name__)
         self.message = message or self.__class__.__name__
         if code:
             self.code = code
         self.provider_code = provider_code
+        self.cooldown_until = cooldown_until
 
     def to_body(self) -> dict[str, Any]:
         err: dict[str, Any] = {"message": self.message, "type": self.error_type, "code": self.code}
         if self.provider_code:
             err["providerCode"] = self.provider_code
+        if self.acceptance:
+            err["acceptance"] = self.acceptance
         return {"error": err}
 
 
@@ -112,6 +118,8 @@ class UpstreamQuotaError(UpstreamError):
     code = "upstream_quota_exhausted"
     video_only = False
     """Only video is used up; the account can still chat."""
+    image_only = False
+    """Only image creation is used up."""
 
 
 class UpstreamTimeout(UpstreamError):
