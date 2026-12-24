@@ -13,12 +13,14 @@ class Muse2APIError(Exception):
     """``not_created`` once it is certain that nothing was made: the client may send again."""
 
     def __init__(self, message: str = "", *, code: str | None = None,
-                 provider_code: str | None = None) -> None:
+                 provider_code: str | None = None,
+                 cooldown_until: float | None = None) -> None:
         super().__init__(message or self.__class__.__name__)
         self.message = message or self.__class__.__name__
         if code:
             self.code = code
         self.provider_code = provider_code
+        self.cooldown_until = cooldown_until
 
     def to_body(self) -> dict[str, Any]:
         err: dict[str, Any] = {"message": self.message, "type": self.error_type, "code": self.code}

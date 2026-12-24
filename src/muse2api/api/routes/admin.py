@@ -27,6 +27,7 @@ from ...accounts.model import Account, AccountStatus
 from ...accounts.pool import AccountPool
 from ...accounts.proxy_store import ProxyEntry
 from ...auth.keys import ApiKey
+from ...core.image_checks import DEFAULT_WEEKLY_COOLDOWN_S, parse_reset_timestamp
 from ...core.models import resolve_model
 from ...drivers.base import ProgressCallback, VideoRequest
 from ...errors import Conflict, InvalidRequest, Muse2APIError, NotFound, Unauthorized
@@ -445,6 +446,20 @@ async def account_quota(account_id: str,
                 forget(acc.id)
             raise Conflict("Account session changed during quota read.")
         acc.meta["quota"] = {"checked_at": time.time(), **snapshot}
+        pct = snapshot.get("weekly_used_pct")
+        if isinstance(pct, (int, float)):
+            now = time.time()
+            if pct >= 100:
+                reset_ts = parse_reset_timestamp(str(snapshot.get("resets_at") or ""), now=now)
+                acc.status = AccountStatus.COOLING
+                acc.cooldown_until = max(acc.cooldown_until, reset_ts or (now + DEFAULT_WEEKLY_COOLDOWN_S))
+                resets_note = f" (đặt lại: {snapshot['resets_at']})" if snapshot.get("resets_at") else ""
+                acc.last_error = f"Tài khoản Muse AI đã đạt giới hạn tuần (100%){resets_note}."
+            elif (acc.status == AccountStatus.COOLING
+                  and any(k in (acc.last_error or "").lower() for k in ("quota", "giới hạn", "hạn mức", "limit"))):
+                acc.status = AccountStatus.ACTIVE
+                acc.cooldown_until = 0.0
+                acc.last_error = None
         await svc.pool.persist()
         return {"account_id": acc.id, "quota": acc.meta["quota"]}
 

@@ -132,8 +132,8 @@ async def test_video_error_enriches_code_from_muse_modal_dom():
 
     from muse2api.drivers.browser.driver import BrowserDriver
 
-    class _FakeCDP:
-        async def eval(self, script, **kwargs):
+    class _FakeSession:
+        async def evaluate(self, script, **kwargs):
             return (
                 "Failed to generate single video\n"
                 "• Tool: media.generate_single_video\n"
@@ -143,7 +143,7 @@ async def test_video_error_enriches_code_from_muse_modal_dom():
             )
 
     driver = BrowserDriver.__new__(BrowserDriver)
-    tab = SimpleNamespace(cdp=_FakeCDP())
+    tab = SimpleNamespace(session=_FakeSession())
     ctx = {"base_count": 0, "text_done_at": time.monotonic() - 4.0, "grace": 90.0, "asked": False, "denied": False}
     state = {"agentCount": 1, "generating": False, "lastText": "Tạo video thất bại. Không có tệp phương tiện nào được tạo ra."}
     with pytest.raises(UpstreamRefused) as error:
@@ -151,6 +151,41 @@ async def test_video_error_enriches_code_from_muse_modal_dom():
     assert error.value.code == "video_not_generated"
     assert error.value.provider_code == "integrity_check_failed"
     assert "Error code: integrity_check_failed" in error.value.message
+
+
+@pytest.mark.parametrize("reply", [
+    "You've reached your weekly limit. Weekly limit resets in 2 days.",
+    "Tài khoản đã đạt giới hạn hàng tuần, đặt lại sau 12 giờ.",
+    "Error code: weekly_limit_exceeded. No video was produced.",
+])
+def test_weekly_limit_detected_with_cooldown(reply):
+    import time
+    now = time.time()
+    error = text_failure(reply, kind="video")
+    assert error is not None
+    assert error.code == "upstream_quota_exhausted"
+    assert error.cooldown_until is not None and error.cooldown_until > now + 1800
+    assert "giới hạn tuần" in error.message.lower()
+
+
+async def test_weekly_limit_enriched_from_modal_dom():
+    import time
+    from types import SimpleNamespace
+    from muse2api.drivers.browser.driver import BrowserDriver
+
+    class _FakeSession:
+        async def evaluate(self, script, **kwargs):
+            return "Failed to generate video\nError code: weekly_limit_exceeded\nWeekly limit resets in 3 days."
+
+    driver = BrowserDriver.__new__(BrowserDriver)
+    tab = SimpleNamespace(session=_FakeSession())
+    ctx = {"base_count": 0, "text_done_at": time.monotonic() - 4.0, "grace": 90.0, "asked": False, "denied": False}
+    state = {"agentCount": 1, "generating": False, "lastText": "Tạo video thất bại. Không có tệp phương tiện nào được tạo ra."}
+    with pytest.raises(UpstreamRefused) as error:
+        await driver._settle_text_only(tab, state, "video", ctx)
+    assert error.value.code == "upstream_quota_exhausted"
+    assert error.value.provider_code == "weekly_limit_exceeded"
+    assert error.value.cooldown_until is not None and error.value.cooldown_until > time.time() + 2 * 86400
 
 
 def test_retry_before_send_then_success(client, auth, monkeypatch):

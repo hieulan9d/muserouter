@@ -859,10 +859,17 @@ class AccountPool:
         if isinstance(error, UpstreamAuthError):
             acc.status = AccountStatus.INVALID
             log.warning("account %s marked invalid: %s", acc.id, error)
-        elif isinstance(error, UpstreamQuotaError):
+        elif (isinstance(error, UpstreamQuotaError)
+              or getattr(error, "code", None) == "upstream_quota_exhausted"
+              or isinstance(error.__cause__, UpstreamQuotaError)):
             acc.status = AccountStatus.COOLING
-            acc.cooldown_until = max(acc.cooldown_until, now + max(self.cooldown, 3600))
-            log.warning("account %s out of quota, cooling down", acc.id)
+            explicit_until = (
+                getattr(error, "cooldown_until", None)
+                or getattr(error.__cause__, "cooldown_until", None)
+            )
+            default_until = now + max(self.cooldown, 3600)
+            acc.cooldown_until = max(acc.cooldown_until, explicit_until or default_until)
+            log.warning("account %s out of quota, cooling down until %.0f", acc.id, acc.cooldown_until)
         elif isinstance(error, (UpstreamTimeout, TimeoutError, ConnectionError)) or getattr(error, "retryable", False):
             acc.status = AccountStatus.COOLING
             acc.cooldown_until = max(acc.cooldown_until, now + self.cooldown)
