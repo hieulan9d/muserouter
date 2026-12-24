@@ -322,6 +322,28 @@ def test_new_profile_serves_only_after_sign_in(gemini: TestClient, admin):
     assert _chat(gemini, admin, "gemini-web").status_code == 503
 
 
+def test_priority_decides_which_account_serves(gemini: TestClient, admin):
+    url = "/admin/gemini/accounts"
+    a, b = (gemini.post(url, headers=admin, json={"profile": p}).json()["account"]["id"] for p in ("g1", "g2"))
+
+    def served() -> set[str]:
+        replies = [_chat(gemini, admin, "gemini-web").json() for _ in range(4)]
+        return {r["choices"][0]["message"]["content"].removeprefix("gemini:") for r in replies}
+
+    def patch(acc: str, **body: Any) -> int:
+        return gemini.patch(f"{url}/{acc}", headers=admin, json=body).status_code
+
+    assert served() == {a, b}  # equal by default: they take turns
+    assert patch(b, priority=1) == 200
+    assert served() == {b}
+    patch(b, label="renamed")
+    assert {x["id"]: x["priority"] for x in gemini.get(url, headers=admin).json()["data"]} == {a: 3, b: 1}
+    patch(b, enabled=False)
+    assert served() == {a}  # the lower tier steps in
+    for bad in (0, 6):
+        assert patch(a, priority=bad) in (400, 422)
+
+
 def test_dashboard_is_told_whether_gemini_is_on(gemini: TestClient, client: TestClient, admin):
     assert gemini.get("/admin/status", headers=admin).json()["features"]["gemini_enabled"] is True
     assert client.get("/admin/status", headers=admin).json()["features"]["gemini_enabled"] is False

@@ -78,6 +78,12 @@ quyền Gemini để thu hồi được từng app. Các key dùng chung hạn m
 - Trang quản trị → **Báo cáo lỗi**: lỗi của từng tài khoản Gemini và Muse, việc nên làm, lúc ẩn và lúc mở lại.
   API: `GET /admin/errors?days=7`. Lưu 1000 dòng gần nhất trong `data/error-report.json`.
 
+## Mức ưu tiên
+
+Mỗi tài khoản có mức 1 (dùng trước) đến 5 (dự phòng), mặc định 3; chọn trên thẻ tài khoản ở Account Pool. Áp dụng cho chat,
+ảnh và video. Mức thấp hơn chỉ được dùng khi mọi tài khoản mức cao hơn đang bận, hết hạn mức hoặc không dùng được; các tài khoản
+cùng mức thay phiên nhau. API: `PATCH /admin/gemini/accounts/{id}` với `{"priority": 1}`.
+
 ## Thử một tài khoản
 
 Trên thẻ tài khoản ở Account Pool: **Test chat** gửi một tin nhắn ngắn, **Test video 3s** tạo một video thật (tốn hạn mức

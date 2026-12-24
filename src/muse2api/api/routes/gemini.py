@@ -32,6 +32,8 @@ class GeminiAccountCreate(BaseModel):
 class GeminiAccountUpdate(BaseModel):
     label: str | None = Field(default=None, min_length=1, max_length=100)
     enabled: bool | None = None
+    priority: int | None = Field(default=None, ge=1, le=5)
+    """1 = used first, 5 = only when every other account is busy or unavailable."""
 
 
 def _service(svc: Annotated[Services, Depends(get_services)]) -> GeminiService:
@@ -107,6 +109,8 @@ async def update_account(account_id: str, body: GeminiAccountUpdate, gemini: Gem
         acc.label = body.label
     if body.enabled is not None:
         acc.enabled = body.enabled
+    if body.priority is not None:
+        acc.priority = body.priority
     await gemini.pool.upsert(acc)
     return {"account": acc.public()}
 
