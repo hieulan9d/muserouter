@@ -1,0 +1,180 @@
+{
+  "description": "Ordered, sequentially runnable ME-1.0 E2E fixture sequence (5 videos + logo -> context/sync -> concat+trim+overlay -> preview 480p -> export 1080p -> result download -> renew -> suspend -> release)",
+  "contract_version": 1,
+  "steps": [
+    {
+      "step": 1,
+      "name": "reserve",
+      "method": "POST",
+      "path": "/v1/edit/accounts/reserve",
+      "request": {
+        "contract_version": 1,
+        "binding": null,
+        "idempotency_key": "seq_01_reserve",
+        "payload": {
+          "customer_ref": "cust_seq_demo_01",
+          "order_ref": "ord_seq_001",
+          "hold_until": 1798549200.0
+        }
+      },
+      "expected_status": 200,
+      "expected_state": "RESERVED",
+      "expected_generation": 2
+    },
+    {
+      "step": 2,
+      "name": "bind",
+      "method": "POST",
+      "path": "/v1/edit/accounts/bind",
+      "request": {
+        "contract_version": 1,
+        "binding": {"account_ref": "{{account_ref}}", "lease_ref": "{{lease_ref}}", "generation": 2},
+        "idempotency_key": "seq_02_bind",
+        "payload": {
+          "order_ref": "ord_seq_001",
+          "receipt_ref": "rcpt_seq_001",
+          "expires_at": 1801137600.0,
+          "expected_version": 1
+        }
+      },
+      "expected_status": 200,
+      "expected_state": "ACTIVE",
+      "expected_generation": 3
+    },
+    {
+      "step": 3,
+      "name": "create_project",
+      "method": "POST",
+      "path": "/v1/edit/projects",
+      "request": {
+        "contract_version": 1,
+        "binding": {"account_ref": "{{account_ref}}", "lease_ref": "{{lease_ref}}", "generation": 3},
+        "idempotency_key": "seq_03_project",
+        "payload": {
+          "project_ref": "mv_seq_proj_01",
+          "title": "5-Clip Full HD Edit Sequence"
+        }
+      },
+      "expected_status": 200,
+      "expected_state": "ACTIVE"
+    },
+    {
+      "step": 4,
+      "name": "upload_5_videos_and_logo",
+      "method": "POST",
+      "path": "/v1/edit/assets",
+      "content_type": "multipart/form-data",
+      "uploads": [
+        {"idempotency_key": "seq_04a_clip1", "kind": "video", "filename": "clip_01.mp4", "mime_type": "video/mp4", "bytes": 1048576, "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
+        {"idempotency_key": "seq_04b_clip2", "kind": "video", "filename": "clip_02.mp4", "mime_type": "video/mp4", "bytes": 1048576, "sha256": "2222222222222222222222222222222222222222222222222222222222222222"},
+        {"idempotency_key": "seq_04c_clip3", "kind": "video", "filename": "clip_03.mp4", "mime_type": "video/mp4", "bytes": 1048576, "sha256": "3333333333333333333333333333333333333333333333333333333333333333"},
+        {"idempotency_key": "seq_04d_clip4", "kind": "video", "filename": "clip_04.mp4", "mime_type": "video/mp4", "bytes": 1048576, "sha256": "4444444444444444444444444444444444444444444444444444444444444444"},
+        {"idempotency_key": "seq_04e_clip5", "kind": "video", "filename": "clip_05.mp4", "mime_type": "video/mp4", "bytes": 1048576, "sha256": "5555555555555555555555555555555555555555555555555555555555555555"},
+        {"idempotency_key": "seq_04f_logo", "kind": "logo", "filename": "brand_logo.png", "mime_type": "image/png", "bytes": 32768, "sha256": "6666666666666666666666666666666666666666666666666666666666666666"}
+      ],
+      "expected_status": 200,
+      "expected_state": "ACTIVE"
+    },
+    {
+      "step": 5,
+      "name": "sync_context",
+      "method": "POST",
+      "path": "/v1/edit/context/sync",
+      "request": {
+        "contract_version": 1,
+        "binding": {"account_ref": "{{account_ref}}", "lease_ref": "{{lease_ref}}", "generation": 3},
+        "idempotency_key": "seq_05_ctx",
+        "payload": {
+          "project_id": "{{project_id}}",
+          "skill_revision": "sys-v1.0+ind-shortform-v1.0",
+          "preferences_revision": "pref-v1",
+          "context_digest": "sha256:abcdef0123456789",
+          "context": {"system_rules": ["no_ai_generation", "max_2_lines_srt"], "logo_position": "top-right"}
+        }
+      },
+      "expected_status": 200,
+      "expected_state": "received"
+    },
+    {
+      "step": 6,
+      "name": "submit_preview_480p",
+      "method": "POST",
+      "path": "/v1/edit/jobs",
+      "request": {
+        "contract_version": 1,
+        "binding": {"account_ref": "{{account_ref}}", "lease_ref": "{{lease_ref}}", "generation": 3},
+        "idempotency_key": "seq_06_preview",
+        "payload": {
+          "project_id": "{{project_id}}",
+          "base_revision": 1,
+          "context_id": "{{context_id}}",
+          "operations": [
+            {"type": "concat", "asset_ids": ["{{clip1}}", "{{clip2}}", "{{clip3}}", "{{clip4}}", "{{clip5}}"]},
+            {"type": "trim", "start_ms": 0, "end_ms": 48000},
+            {"type": "overlay", "asset_id": "{{logo}}", "position": "top-right", "opacity": 0.9}
+          ],
+          "output": {"mode": "preview", "height_class": 480, "aspect_ratio": "16:9", "format": "mp4"}
+        }
+      },
+      "expected_status": 202,
+      "expected_state": "accepted"
+    },
+    {
+      "step": 7,
+      "name": "submit_export_1080p",
+      "method": "POST",
+      "path": "/v1/edit/jobs",
+      "request": {
+        "contract_version": 1,
+        "binding": {"account_ref": "{{account_ref}}", "lease_ref": "{{lease_ref}}", "generation": 3},
+        "idempotency_key": "seq_07_export",
+        "payload": {
+          "project_id": "{{project_id}}",
+          "base_revision": 1,
+          "context_id": "{{context_id}}",
+          "operations": [
+            {"type": "concat", "asset_ids": ["{{clip1}}", "{{clip2}}", "{{clip3}}", "{{clip4}}", "{{clip5}}"]},
+            {"type": "trim", "start_ms": 0, "end_ms": 48000},
+            {"type": "overlay", "asset_id": "{{logo}}", "position": "top-right", "opacity": 0.9}
+          ],
+          "output": {"mode": "export", "height_class": 1080, "aspect_ratio": "16:9", "format": "mp4"}
+        }
+      },
+      "expected_status": 202,
+      "expected_state": "accepted"
+    },
+    {
+      "step": 8,
+      "name": "download_result_and_verify_sha256",
+      "method": "GET",
+      "path": "/v1/edit/jobs/{{export_job_id}}/result?asset_id={{export_asset_id}}",
+      "headers": {
+        "X-Edit-Account": "{{account_ref}}",
+        "X-Edit-Lease": "{{lease_ref}}",
+        "X-Edit-Generation": "3"
+      },
+      "expected_status": 200,
+      "expected_headers": ["Content-Type", "Content-Length", "X-Content-SHA256", "X-Edit-Asset-Id"]
+    },
+    {
+      "step": 9,
+      "name": "renew_and_reopen_project",
+      "method": "POST",
+      "path": "/v1/edit/accounts/renew",
+      "request": {
+        "contract_version": 1,
+        "binding": {"account_ref": "{{account_ref}}", "lease_ref": "{{lease_ref}}", "generation": 3},
+        "idempotency_key": "seq_09_renew",
+        "payload": {
+          "order_ref": "ord_seq_002",
+          "receipt_ref": "rcpt_seq_002",
+          "expires_at": 1803816000.0,
+          "expected_version": 2
+        }
+      },
+      "expected_status": 200,
+      "expected_state": "ACTIVE",
+      "expected_generation": 4
+    }
+  ]
+}

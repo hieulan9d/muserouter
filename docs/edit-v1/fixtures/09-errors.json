@@ -1,0 +1,116 @@
+{
+  "EDIT_BUSY_409": {
+    "contract_version": 1,
+    "binding": {"account_ref": "edacc_01", "lease_ref": "lease_8a1b2c3d", "generation": 3},
+    "idempotency_key": "idem_job_second",
+    "state": null,
+    "remote_id": null,
+    "data": null,
+    "error": {
+      "code": "EDIT_BUSY",
+      "message": "Customer already has an active Edit job.",
+      "details": {"active_job_id": "ejob_99887766"}
+    },
+    "support_code": "SUP-ERRBUSY1"
+  },
+  "STORAGE_FULL_507": {
+    "contract_version": 1,
+    "binding": {"account_ref": "edacc_01", "lease_ref": "lease_8a1b2c3d", "generation": 3},
+    "idempotency_key": "idem_asset_big",
+    "state": null,
+    "remote_id": null,
+    "data": null,
+    "error": {
+      "code": "STORAGE_FULL",
+      "message": "Customer 2 GB storage quota exceeded.",
+      "details": {
+        "used_bytes": 1900000000,
+        "limit_bytes": 2000000000,
+        "bytes_needed": 250000000,
+        "bytes_to_free": 150000000
+      }
+    },
+    "support_code": "SUP-ERRSTOR1"
+  },
+  "OPERATION_FORBIDDEN_403": {
+    "contract_version": 1,
+    "binding": {"account_ref": "edacc_01", "lease_ref": "lease_8a1b2c3d", "generation": 3},
+    "idempotency_key": "idem_job_gen_ai",
+    "state": null,
+    "remote_id": null,
+    "data": null,
+    "error": {
+      "code": "OPERATION_FORBIDDEN",
+      "message": "Operation 'generate_video' is forbidden in Muse Edit V1.",
+      "details": {"index": 0, "type": "generate_video"}
+    },
+    "support_code": "SUP-ERRFORB1"
+  },
+  "UNSUPPORTED_OUTPUT_400": {
+    "contract_version": 1,
+    "binding": {"account_ref": "edacc_01", "lease_ref": "lease_8a1b2c3d", "generation": 3},
+    "idempotency_key": "idem_job_4k",
+    "state": null,
+    "remote_id": null,
+    "data": null,
+    "error": {
+      "code": "UNSUPPORTED_OUTPUT",
+      "message": "Export height_class 2160 is not supported (2K/4K rejected; allowed: (720, 1080)).",
+      "details": {"mode": "export", "height_class": 2160, "allowed": [720, 1080]}
+    },
+    "support_code": "SUP-ERROUT01"
+  },
+  "LEASE_EXPIRED_403": {
+    "contract_version": 1,
+    "binding": {"account_ref": "edacc_01", "lease_ref": "lease_8a1b2c3d", "generation": 3},
+    "idempotency_key": null,
+    "state": null,
+    "remote_id": null,
+    "data": null,
+    "error": {
+      "code": "LEASE_EXPIRED",
+      "message": "Dedicated Edit lease expired.",
+      "details": {"expires_at": 1801137600.0}
+    },
+    "support_code": "SUP-ERREXP01"
+  },
+  "BINDING_MISMATCH_403": {
+    "contract_version": 1,
+    "binding": {"account_ref": "edacc_01", "lease_ref": "lease_8a1b2c3d", "generation": 2},
+    "idempotency_key": null,
+    "state": null,
+    "remote_id": null,
+    "data": null,
+    "error": {
+      "code": "BINDING_MISMATCH",
+      "message": "Binding account/lease/generation does not match active lease or resource owner."
+    },
+    "support_code": "SUP-ERRBIND1"
+  },
+  "PROVIDER_UNCERTAIN_502": {
+    "contract_version": 1,
+    "binding": {"account_ref": "edacc_01", "lease_ref": "lease_8a1b2c3d", "generation": 3},
+    "idempotency_key": "idem_job_lost_ack",
+    "state": null,
+    "remote_id": null,
+    "data": null,
+    "error": {
+      "code": "PROVIDER_UNCERTAIN",
+      "message": "Upstream ACK lost after send; job persisted for reconciliation and NOT auto-resubmitted."
+    },
+    "support_code": "SUP-ERRUNC01"
+  },
+  "ASR_UNAVAILABLE_503": {
+    "contract_version": 1,
+    "binding": {"account_ref": "edacc_01", "lease_ref": "lease_8a1b2c3d", "generation": 3},
+    "idempotency_key": "idem_job_asr",
+    "state": null,
+    "remote_id": null,
+    "data": null,
+    "error": {
+      "code": "ASR_UNAVAILABLE",
+      "message": "Local Vietnamese ASR worker is disabled or busy."
+    },
+    "support_code": "SUP-ERRASR01"
+  }
+}

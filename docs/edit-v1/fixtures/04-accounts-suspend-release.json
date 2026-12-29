@@ -1,0 +1,75 @@
+{
+  "suspend_request": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 4
+    },
+    "idempotency_key": "idem_suspend_001",
+    "payload": {
+      "reason": "manual_billing_hold",
+      "expected_version": 3
+    }
+  },
+  "suspend_response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 5
+    },
+    "idempotency_key": "idem_suspend_001",
+    "state": "EXPIRED_GRACE",
+    "remote_id": "lease_8a1b2c3d",
+    "data": {
+      "binding": {
+        "account_ref": "edacc_01",
+        "lease_ref": "lease_8a1b2c3d",
+        "generation": 5
+      },
+      "version": 4,
+      "grace_until": 1804420800.0,
+      "reason": "manual_billing_hold"
+    },
+    "error": null,
+    "support_code": "SUP-SUSP0001"
+  },
+  "release_request": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 5
+    },
+    "idempotency_key": "idem_release_001",
+    "payload": {
+      "reason": "subscription_ended",
+      "expected_version": 4
+    }
+  },
+  "release_used_account_response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 6
+    },
+    "idempotency_key": "idem_release_001",
+    "state": "QUARANTINED",
+    "remote_id": "lease_8a1b2c3d",
+    "data": {
+      "binding": {
+        "account_ref": "edacc_01",
+        "lease_ref": "lease_8a1b2c3d",
+        "generation": 6
+      },
+      "version": 5,
+      "returned_to_available": false,
+      "quarantined": true,
+      "reason": "subscription_ended"
+    },
+    "error": null,
+    "support_code": "SUP-RELQ0001"
+  }
+}

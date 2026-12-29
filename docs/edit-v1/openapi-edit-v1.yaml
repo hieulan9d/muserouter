@@ -1,0 +1,1153 @@
+openapi: 3.1.0
+info:
+  title: MuseRouter Edit V1 API (ME-1.0 Staging Contract)
+  version: 1.0.0-staging
+  description: |
+    Dedicated AI Video Editing API (ME-1.0) between MuseViral (Dot) and MuseRouter.
+    Staging contract (decisions 1C, 2A, 3A, 4B). All `/v1/edit/*` endpoints require
+    service-scoped Bearer authentication (`edit_v1` scope or Admin key).
+    All `/admin/edit/*` endpoints require Admin Bearer authentication.
+
+    ### Binding & Idempotency Rules
+    - `GET /v1/edit/*` (except `/v1/edit/capabilities`) requires headers:
+      `X-Edit-Account`, `X-Edit-Lease`, `X-Edit-Generation`.
+    - `DELETE /v1/edit/projects/{id}` requires binding headers + `Idempotency-Key`.
+    - `POST /v1/edit/*` JSON endpoints use the ME-1.0 Envelope (`contract_version`, `binding`,
+      `idempotency_key`, `payload`). `binding` is `null` for `/accounts/reserve` and optional
+      for `/lookup` when looking up a reserve operation.
+    - `POST /v1/edit/assets` uses `multipart/form-data` with part `metadata` (JSON envelope)
+      and part `file` (binary stream). Arbitrary upstream URLs are rejected.
+    - Same `idempotency_key` + same canonical payload/file digest replays the persisted result.
+      Same `idempotency_key` + different digest returns `409 IDEMPOTENCY_CONFLICT`.
+    - Timestamps are integers in milliseconds (`start_ms` inclusive, `end_ms` exclusive).
+    - Operations execute sequentially: each step operates on the output of the preceding step.
+servers:
+  - url: https://edit-admin.lamsongnt.click
+    description: Fixed staging/admin-only HTTPS endpoint (Cloudflare Named Tunnel muserouter; /admin/* blocked at ingress)
+  - url: http://127.0.0.1:18619
+    description: Local loopback staging server (isolated port)
+
+security:
+  - EditServiceBearer: []
+
+tags:
+  - name: capabilities
+    description: Capability discovery & staging limits
+  - name: accounts
+    description: Dedicated Edit account lifecycle (1:1 customer lease)
+  - name: projects
+    description: Customer project management (1 thread per project)
+  - name: assets
+    description: Customer-scoped binary asset upload (2 GB = 2,000,000,000 bytes quota)
+  - name: context
+    description: Versioned 4-tier context synchronization (received vs applied)
+  - name: jobs
+    description: Structured Edit job submission, lookup, status, cancel & private result streaming
+  - name: admin
+    description: Dedicated Edit Pool inventory, health, masked audit logs & reaper
+
+paths:
+  /v1/edit/capabilities:
+    get:
+      tags: [capabilities]
+      summary: Discover Muse Edit V1 capabilities, limits, and available dedicated capacity
+      operationId: getEditCapabilities
+      responses:
+        "200":
+          description: Capabilities envelope
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CapabilitiesEnvelope"
+
+  /v1/edit/accounts/reserve:
+    post:
+      tags: [accounts]
+      summary: Reserve a dedicated Muse account for a customer checkout/order
+      operationId: reserveEditAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReserveRequestEnvelope"
+      responses:
+        "200":
+          description: Account reserved (`AVAILABLE -> RESERVED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "503":
+          description: No capacity (`NO_CAPACITY`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Idempotency conflict (`IDEMPOTENCY_CONFLICT`) or version conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/accounts/bind:
+    post:
+      tags: [accounts]
+      summary: Bind a reserved dedicated account after payment confirmation (`RESERVED -> ACTIVE`)
+      operationId: bindEditAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BindOrRenewRequestEnvelope"
+      responses:
+        "200":
+          description: Lease activated with incremented generation and 7-day grace window
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "409":
+          description: Binding/generation/version mismatch or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/accounts/grant-manual:
+    post:
+      tags: [accounts]
+      summary: Owner-only manual grant (`AVAILABLE -> ACTIVE`, `grant_type = "manual_grant"`, forbids fake payment receipts)
+      description: |
+        Distinct provisioning flow for owner-authorized manual grants (test/VIP/comp) without forging
+        payOS `order_ref` or `receipt_ref`. Passing `receipt_ref` or `order_ref` is rejected with `400 INVALID_REQUEST`.
+        `caller_role` must be `"owner"` (`403 OPERATION_FORBIDDEN` otherwise).
+      operationId: grantManualEditAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GrantManualRequestEnvelope"
+      responses:
+        "200":
+          description: "Manual grant activated (`envelope.state = \"ACTIVE\"`, `grant_type = \"manual_grant\"`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "400":
+          description: Invalid payload or forbidden fake `receipt_ref`/`order_ref` (`INVALID_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Caller is not `"owner"` (`OPERATION_FORBIDDEN`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Idempotency conflict (`IDEMPOTENCY_CONFLICT`) or duplicate live lease
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: No available dedicated account (`NO_CAPACITY`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/accounts/renew:
+    post:
+      tags: [accounts]
+      summary: Renew an ACTIVE or EXPIRED_GRACE dedicated lease (same account, incremented generation)
+      operationId: renewEditAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BindOrRenewRequestEnvelope"
+      responses:
+        "200":
+          description: Lease renewed on the exact same account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "409":
+          description: Lease not renewable or version/generation mismatch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/accounts/suspend:
+    post:
+      tags: [accounts]
+      summary: Suspend a dedicated lease (blocks Edit immediately without releasing account)
+      operationId: suspendEditAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SuspendOrReleaseRequestEnvelope"
+      responses:
+        "200":
+          description: "Lease suspended (`envelope.state = \"EXPIRED_GRACE\"`, `data = {binding, version, grace_until, reason}`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "409":
+          description: Binding/version mismatch or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/accounts/release:
+    post:
+      tags: [accounts]
+      summary: Release a dedicated account (unused RESERVED -> AVAILABLE; any used account -> QUARANTINED)
+      description: |
+        Unused verified reservations (`RESERVED` that were never activated) return directly to `AVAILABLE`.
+        Any account ever activated/used transitions to `QUARANTINED` (never auto-clicks Reset Muse).
+      operationId: releaseEditAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SuspendOrReleaseRequestEnvelope"
+      responses:
+        "200":
+          description: Account released or quarantined
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "409":
+          description: Binding/version mismatch or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/accounts/status:
+    get:
+      tags: [accounts]
+      summary: Get current dedicated account lease status, health, expiry, grace window, quota & active job
+      operationId: getEditAccountStatus
+      parameters:
+        - $ref: "#/components/parameters/XEditAccount"
+        - $ref: "#/components/parameters/XEditLease"
+        - $ref: "#/components/parameters/XEditGeneration"
+      responses:
+        "200":
+          description: Current lease & account status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "403":
+          description: Lease expired (`LEASE_EXPIRED`) or binding mismatch (`BINDING_MISMATCH`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/projects:
+    post:
+      tags: [projects]
+      summary: Create a dedicated Edit project (1 thread per project)
+      operationId: createEditProject
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProjectRequestEnvelope"
+      responses:
+        "200":
+          description: "Project created (`envelope.state = \"ACTIVE\"`, `data = {project_id, project_ref, revision}`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "403":
+          description: Lease expired or binding mismatch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/projects/{project_id}:
+    get:
+      tags: [projects]
+      summary: Read project manifest (revisions, assets, active context, recent jobs)
+      operationId: getEditProject
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/XEditAccount"
+        - $ref: "#/components/parameters/XEditLease"
+        - $ref: "#/components/parameters/XEditGeneration"
+      responses:
+        "200":
+          description: Project manifest
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "403":
+          description: Lease expired or cross-customer access (`BINDING_MISMATCH`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+    delete:
+      tags: [projects]
+      summary: Delete a project (owner-only, blocked if active jobs or referenced assets exist)
+      operationId: deleteEditProject
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/XEditAccount"
+        - $ref: "#/components/parameters/XEditLease"
+        - $ref: "#/components/parameters/XEditGeneration"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Project deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "409":
+          description: Project has active job or referenced assets (`ASSET_IN_USE` / `EDIT_BUSY`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/assets:
+    post:
+      tags: [assets]
+      summary: Upload a binary media asset (multipart stream) under customer's 2 GB quota
+      description: |
+        Multipart form-data with two fields:
+        - `metadata`: JSON string matching `UploadAssetEnvelope` (`contract_version`, `binding`,
+          `idempotency_key`, `payload: {project_id, kind, filename, mime_type, bytes, sha256}`).
+        - `file`: Binary file stream.
+        Arbitrary remote URLs are NOT accepted. Space is reserved atomically against the customer's
+        2,000,000,000-byte quota before writing. Identical SHA-256 blobs within the SAME customer
+        are deduplicated; blobs are NEVER shared across customers.
+      operationId: uploadEditAsset
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [metadata, file]
+              properties:
+                metadata:
+                  type: string
+                  description: JSON-encoded UploadAssetEnvelope
+                file:
+                  type: string
+                  format: binary
+                  description: Raw media bytes (video, image, audio, or srt)
+            encoding:
+              metadata:
+                contentType: application/json
+              file:
+                contentType: application/octet-stream
+      responses:
+        "200":
+          description: "Asset stored (`envelope.state = \"ACTIVE\"`, `data = {asset_id, project_id, kind, bytes, sha256, dedup_hit, expires_at, storage}`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "507":
+          description: Storage full (`STORAGE_FULL` with `bytes_needed` & `bytes_to_free`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Idempotency conflict (`IDEMPOTENCY_CONFLICT`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/assets/{asset_id}:
+    delete:
+      tags: [assets]
+      summary: Delete an unreferenced customer asset and free its blob space
+      operationId: deleteEditAsset
+      parameters:
+        - name: asset_id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/XEditAccount"
+        - $ref: "#/components/parameters/XEditLease"
+        - $ref: "#/components/parameters/XEditGeneration"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Asset deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "409":
+          description: Asset is referenced by an active job or project (`ASSET_IN_USE`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/context/sync:
+    post:
+      tags: [context]
+      summary: Synchronize versioned 4-tier context (Skill + Customer Preferences + Project Context)
+      description: |
+        Records a versioned context snapshot for a project. Distinguishes `received_at`
+        (persisted by MuseRouter) from `applied_at` (confirmed injected into an Edit job).
+      operationId: syncEditContext
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ContextSyncRequestEnvelope"
+      responses:
+        "200":
+          description: "Context persisted (`context_id`, `received_at`, `applied_at: null`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+
+  /v1/edit/jobs:
+    post:
+      tags: [jobs]
+      summary: Submit a structured Edit job (persisted before upstream send, max 1 active job per customer)
+      operationId: submitEditJob
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubmitJobRequestEnvelope"
+      responses:
+        "202":
+          description: Job accepted and queued/running (`remote_id`, `state`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "400":
+          description: Unsupported output (`UNSUPPORTED_OUTPUT`) or invalid request (`INVALID_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Forbidden operation (`OPERATION_FORBIDDEN`), lease expired (`LEASE_EXPIRED`), or binding mismatch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Customer already has an active job (`EDIT_BUSY` with `active_job_id`) or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "502":
+          description: Provider uncertain (`PROVIDER_UNCERTAIN` — persisted for reconciliation, never auto-resubmitted)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: ASR unavailable (`ASR_UNAVAILABLE`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/lookup:
+    post:
+      tags: [jobs]
+      summary: Read-only idempotency lookup by original key and operation type (including reserve)
+      operationId: lookupEditOperation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LookupRequestEnvelope"
+      responses:
+        "200":
+          description: Persisted operation state or `not_found`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "403":
+          description: Cross-scope or binding/generation mismatch (`BINDING_MISMATCH`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/jobs/{job_id}:
+    get:
+      tags: [jobs]
+      summary: Get job state, verified outputs, and error details
+      operationId: getEditJob
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/XEditAccount"
+        - $ref: "#/components/parameters/XEditLease"
+        - $ref: "#/components/parameters/XEditGeneration"
+      responses:
+        "200":
+          description: Job status envelope
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+        "403":
+          description: Lease expired or binding mismatch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/edit/jobs/{job_id}/cancel:
+    post:
+      tags: [jobs]
+      summary: Request cancellation of an active job (reports `cancelled` ONLY when confirmed)
+      operationId: cancelEditJob
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancelJobRequestEnvelope"
+      responses:
+        "200":
+          description: Cancellation result (`cancelled` only if confirmed by executor)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardEnvelope"
+
+  /v1/edit/jobs/{job_id}/result:
+    get:
+      tags: [jobs]
+      summary: Stream a verified private output artifact (no redirect to Muse)
+      operationId: downloadEditJobResult
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: asset_id
+          in: query
+          required: false
+          description: Specific output asset_id when job produced multiple artifacts (e.g., mp4 + srt)
+          schema:
+            type: string
+        - $ref: "#/components/parameters/XEditAccount"
+        - $ref: "#/components/parameters/XEditLease"
+        - $ref: "#/components/parameters/XEditGeneration"
+      responses:
+        "200":
+          description: Private binary artifact stream
+          headers:
+            Content-Type:
+              schema: { type: string }
+            Content-Length:
+              schema: { type: integer }
+            X-Content-SHA256:
+              schema: { type: string }
+            X-Edit-Asset-Id:
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "403":
+          description: Lease expired (`LEASE_EXPIRED`) or binding mismatch (`BINDING_MISMATCH`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Artifact not found or expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /admin/edit/accounts:
+    get:
+      tags: [admin]
+      security:
+        - AdminBearer: []
+      summary: List Dedicated Edit Pool inventory (health, lifecycle state, expiry, grace, quota, support_code)
+      operationId: adminListEditAccounts
+      responses:
+        "200":
+          description: Dedicated account inventory
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      tags: [admin]
+      security:
+        - AdminBearer: []
+      summary: Register or enroll a dedicated Muse account into the Dedicated Edit Pool
+      operationId: adminRegisterEditAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account_ref]
+              properties:
+                account_ref: { type: string }
+                label: { type: string }
+                lifecycle_state:
+                  $ref: "#/components/schemas/LifecycleState"
+                health_state:
+                  $ref: "#/components/schemas/HealthState"
+                quota: { type: [object, "null"] }
+      responses:
+        "201":
+          description: Account enrolled in Dedicated Edit Pool
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /admin/edit/audit-logs:
+    get:
+      tags: [admin]
+      security:
+        - AdminBearer: []
+      summary: Read masked Dedicated Edit audit logs with support codes (no secrets/cookies/PII)
+      operationId: adminGetEditAuditLogs
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, maximum: 500 }
+        - name: support_code
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Masked audit log entries
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /admin/edit/reaper:
+    post:
+      tags: [admin]
+      security:
+        - AdminBearer: []
+      summary: Run a reaper tick to transition expired leases (`ACTIVE -> EXPIRED_GRACE -> QUARANTINED`)
+      operationId: adminRunEditReaper
+      responses:
+        "200":
+          description: Reaper summary (never auto-clicks Reset Muse)
+          content:
+            application/json:
+              schema:
+                type: object
+
+components:
+  securitySchemes:
+    EditServiceBearer:
+      type: http
+      scheme: bearer
+      description: Service API key with `edit_v1` scope (or Admin key). Strictly restricted to `/v1/edit/*` only — rejected with HTTP 403 on `/v1/chat/*`, `/v1/responses`, `/v1/images/*`, `/v1/videos*`, `/v1/files*`, `/v1/media/*`, `/v1/models`, `/v1/jobs*`, and `/admin/*`.
+    AdminBearer:
+      type: http
+      scheme: bearer
+      description: MuseRouter Admin API key.
+
+  parameters:
+    XEditAccount:
+      name: X-Edit-Account
+      in: header
+      required: true
+      schema: { type: string }
+      description: Opaque `account_ref` from `binding`
+    XEditLease:
+      name: X-Edit-Lease
+      in: header
+      required: true
+      schema: { type: string }
+      description: Opaque `lease_ref` from `binding`
+    XEditGeneration:
+      name: X-Edit-Generation
+      in: header
+      required: true
+      schema: { type: integer, minimum: 1 }
+      description: Monotonic `generation` from `binding`
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 128 }
+      description: Client idempotency key for DELETE requests
+
+  schemas:
+    LifecycleState:
+      type: string
+      enum:
+        - AVAILABLE
+        - RESERVED
+        - ACTIVE
+        - EXPIRED_GRACE
+        - QUARANTINED
+        - CLEANING
+        - VERIFIED_CLEAN
+
+    HealthState:
+      type: string
+      enum:
+        - OK
+        - AUTH_REQUIRED
+        - ACCOUNT_ERROR
+        - CLEANUP_FAILED
+        - QUOTA_EXHAUSTED
+        - SUSPENDED
+
+    JobState:
+      type: string
+      enum:
+        - accepted
+        - running
+        - succeeded
+        - failed
+        - cancelled
+        - unknown
+        - needs_review
+
+    ErrorCode:
+      type: string
+      enum:
+        - LEASE_EXPIRED
+        - BINDING_MISMATCH
+        - EDIT_BUSY
+        - NO_CAPACITY
+        - STORAGE_FULL
+        - QUOTA_EXHAUSTED
+        - ASR_UNAVAILABLE
+        - OPERATION_FORBIDDEN
+        - UNSUPPORTED_OUTPUT
+        - PROVIDER_UNCERTAIN
+        - IDEMPOTENCY_CONFLICT
+        - ASSET_IN_USE
+        - NOT_FOUND
+        - INVALID_REQUEST
+
+    Binding:
+      type: object
+      required: [account_ref, lease_ref, generation]
+      properties:
+        account_ref: { type: string }
+        lease_ref: { type: string }
+        generation: { type: integer, minimum: 1 }
+
+    EnvelopeState:
+      type: string
+      description: Exact envelope.state values returned by EditV1Service routes
+      enum:
+        - ready
+        - RESERVED
+        - ACTIVE
+        - EXPIRED_GRACE
+        - AVAILABLE
+        - QUARANTINED
+        - DELETED
+        - received
+        - accepted
+        - running
+        - succeeded
+        - failed
+        - cancelled
+        - unknown
+        - needs_review
+
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        message: { type: string }
+        details: { type: object, additionalProperties: true }
+
+    StandardEnvelope:
+      type: object
+      required: [contract_version, binding, idempotency_key, state, remote_id, data, error, support_code]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        binding:
+          oneOf:
+            - $ref: "#/components/schemas/Binding"
+            - type: "null"
+        idempotency_key: { type: [string, "null"] }
+        state: { type: [string, "null"] }
+        remote_id: { type: [string, "null"] }
+        data: { type: [object, "null"], additionalProperties: true }
+        error:
+          oneOf:
+            - $ref: "#/components/schemas/ErrorDetail"
+            - type: "null"
+        support_code: { type: string }
+
+    ErrorEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/StandardEnvelope"
+
+    CapabilitiesEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/StandardEnvelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - contract_version
+                - edit_enabled
+                - executor_mode
+                - simulated
+                - admin_test_only
+                - public_customer_enabled
+                - operations
+                - export_heights
+                - preview_heights
+                - limits
+                - asr_vi
+                - cancel_supported
+                - storage_ttl_seconds
+                - available_accounts
+              properties:
+                contract_version: { type: integer, const: 1 }
+                edit_enabled: { type: boolean }
+                executor_mode: { type: string, enum: [mock, muse] }
+                simulated: { type: boolean, description: "true when executor_mode is mock even if edit_enabled is true" }
+                admin_test_only: { type: boolean, description: "true while Muse Cloud server-side generative tool lock is unverified" }
+                public_customer_enabled: { type: boolean, description: "false until commercial/live sign-off" }
+                operations:
+                  type: array
+                  items: { type: string }
+                export_heights:
+                  type: array
+                  items: { type: integer }
+                  example: [720, 1080]
+                preview_heights:
+                  type: array
+                  items: { type: integer }
+                  example: [480]
+                limits:
+                  type: object
+                  required:
+                    - max_file_bytes
+                    - storage_limit_bytes
+                    - edit_stream_max_bytes
+                    - max_active_jobs_per_customer
+                    - storage_ttl_seconds
+                  properties:
+                    max_file_bytes: { type: integer, example: 262144000 }
+                    storage_limit_bytes: { type: integer, example: 2000000000 }
+                    storage_bytes_per_customer: { type: integer, example: 2000000000 }
+                    edit_stream_max_bytes: { type: integer, example: 262144000 }
+                    max_edit_stream_bytes: { type: integer, example: 262144000 }
+                    max_active_jobs_per_customer: { type: integer, example: 1 }
+                    storage_ttl_seconds: { type: integer, example: 604800 }
+                    grace_days: { type: integer, example: 7 }
+                    temp_file_limit_bytes: { type: integer, example: 500000000 }
+                asr_vi:
+                  type: object
+                  required: [enabled, max_concurrency]
+                  properties:
+                    enabled: { type: boolean }
+                    engine: { type: [string, "null"] }
+                    model: { type: [string, "null"] }
+                    device: { type: [string, "null"] }
+                    max_concurrency: { type: integer }
+                    reason: { type: [string, "null"] }
+                cancel_supported: { type: boolean }
+                storage_ttl_seconds: { type: integer, example: 604800 }
+                available_accounts: { type: integer }
+
+    ReserveRequestEnvelope:
+      type: object
+      required: [contract_version, binding, idempotency_key, payload]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        binding: { type: "null" }
+        idempotency_key: { type: string }
+        payload:
+          type: object
+          required: [customer_ref, order_ref]
+          properties:
+            customer_ref: { type: string, description: "Pseudonymous customer reference" }
+            order_ref: { type: string }
+            hold_until: { type: number, description: "Unix UTC epoch seconds (defaults to now + 900s)" }
+
+    BindOrRenewRequestEnvelope:
+      type: object
+      required: [contract_version, binding, idempotency_key, payload]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        binding:
+          $ref: "#/components/schemas/Binding"
+        idempotency_key: { type: string }
+        payload:
+          type: object
+          required: [order_ref, receipt_ref, expires_at, expected_version]
+          properties:
+            order_ref: { type: string }
+            receipt_ref: { type: string }
+            expires_at: { type: number, description: "Unix UTC epoch seconds" }
+            expected_version: { type: integer, minimum: 1 }
+
+    GrantManualRequestEnvelope:
+      type: object
+      required: [contract_version, binding, idempotency_key, payload]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        binding: { type: "null" }
+        idempotency_key: { type: string }
+        payload:
+          type: object
+          additionalProperties: false
+          required: [customer_ref, grant_ref, reason, granted_by, expires_at, caller_role]
+          properties:
+            customer_ref: { type: string, description: "Pseudonymous customer reference" }
+            grant_ref: { type: string, description: "Unique manual grant identifier (never a fake receipt_ref)" }
+            reason: { type: string, minLength: 1, description: "Non-empty justification for manual grant" }
+            granted_by: { type: string, minLength: 1, description: "Owner actor identifier" }
+            expires_at: { type: number, description: "Future Unix UTC epoch seconds" }
+            caller_role: { type: string, enum: [owner], description: "Must be 'owner'; any other role returns 403 OPERATION_FORBIDDEN" }
+
+    SuspendOrReleaseRequestEnvelope:
+      type: object
+      required: [contract_version, binding, idempotency_key, payload]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        binding:
+          $ref: "#/components/schemas/Binding"
+        idempotency_key: { type: string }
+        payload:
+          type: object
+          required: [reason, expected_version]
+          properties:
+            reason: { type: string }
+            expected_version: { type: integer, minimum: 1 }
+
+    CreateProjectRequestEnvelope:
+      type: object
+      required: [contract_version, binding, idempotency_key, payload]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        binding:
+          $ref: "#/components/schemas/Binding"
+        idempotency_key: { type: string }
+        payload:
+          type: object
+          required: [project_ref]
+          properties:
+            project_ref: { type: string }
+            title: { type: string }
+
+    ContextSyncRequestEnvelope:
+      type: object
+      required: [contract_version, binding, idempotency_key, payload]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        binding:
+          $ref: "#/components/schemas/Binding"
+        idempotency_key: { type: string }
+        payload:
+          type: object
+          required: [project_id, skill_revision, preferences_revision, context_digest, context]
+          properties:
+            project_id: { type: string }
+            skill_revision: { type: string }
+            preferences_revision: { type: string }
+            context_digest: { type: string }
+            context: { type: object, additionalProperties: true }
+
+    EditOperation:
+      type: object
+      required: [type]
+      description: |
+        Allowed whitelisted operations:
+        trim, split, concat, crop, resize, overlay, subtitle, volume, mix, fade, transition, color, preview, export.
+        Timestamps are in milliseconds (start_ms inclusive, end_ms exclusive).
+      properties:
+        type:
+          type: string
+          enum:
+            - trim
+            - split
+            - concat
+            - crop
+            - resize
+            - overlay
+            - subtitle
+            - volume
+            - mix
+            - fade
+            - transition
+            - color
+            - preview
+            - export
+        asset_id: { type: string }
+        asset_ids:
+          type: array
+          items: { type: string }
+        start_ms: { type: integer, minimum: 0 }
+        end_ms: { type: integer, minimum: 1 }
+        at_ms: { type: integer, minimum: 0 }
+        x: { type: integer }
+        y: { type: integer }
+        width: { type: integer, minimum: 1 }
+        height: { type: integer, minimum: 1 }
+        position: { type: string, enum: [top-left, top-right, bottom-left, bottom-right, center] }
+        opacity: { type: number, minimum: 0, maximum: 1 }
+        scale: { type: number, exclusiveMinimum: 0, maximum: 2 }
+        text: { type: string }
+        srt_asset_id: { type: string }
+        source: { type: string, enum: [srt_asset, asr_vi] }
+        gain_db: { type: number, minimum: -60, maximum: 30 }
+        audio_asset_id: { type: string }
+        ducking_db: { type: number }
+        direction: { type: string, enum: [in, out, both] }
+        duration_ms: { type: integer, minimum: 50, maximum: 10000 }
+        effect: { type: string, enum: [crossfade, dip_to_black, slide_left, slide_right] }
+        brightness: { type: number, minimum: -1, maximum: 1 }
+        contrast: { type: number, minimum: -1, maximum: 1 }
+        saturation: { type: number, minimum: 0, maximum: 3 }
+
+    OutputSpec:
+      type: object
+      required: [mode, height_class]
+      properties:
+        mode: { type: string, enum: [preview, export] }
+        height_class:
+          type: integer
+          enum: [480, 720, 1080]
+          description: "480 for preview; 720 or 1080 for export. 2K/4K rejected with UNSUPPORTED_OUTPUT."
+        aspect_ratio: { type: string, enum: ["9:16", "16:9", "1:1", "4:5"] }
+        format: { type: string, enum: [mp4], default: mp4 }
+
+    SubmitJobRequestEnvelope:
+      type: object
+      required: [contract_version, binding, idempotency_key, payload]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        binding:
+          $ref: "#/components/schemas/Binding"
+        idempotency_key: { type: string }
+        payload:
+          type: object
+          required: [project_id, base_revision, operations, output]
+          properties:
+            project_id: { type: string }
+            base_revision: { type: integer, minimum: 1 }
+            context_id: { type: [string, "null"] }
+            operations:
+              type: array
+              minItems: 1
+              items:
+                $ref: "#/components/schemas/EditOperation"
+            output:
+              $ref: "#/components/schemas/OutputSpec"
+
+    LookupRequestEnvelope:
+      type: object
+      required: [contract_version, idempotency_key, payload]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        binding:
+          oneOf:
+            - $ref: "#/components/schemas/Binding"
+            - type: "null"
+        idempotency_key: { type: string }
+        payload:
+          type: object
+          required: [operation, idempotency_key]
+          properties:
+            operation:
+              type: string
+              enum: [reserve, bind, grant_manual, renew, suspend, release, create_project, delete_project, upload_asset, delete_asset, sync_context, submit_job, cancel_job]
+            idempotency_key: { type: string }
+            customer_ref: { type: [string, "null"], description: "Optional owner check for reserve or grant_manual lookup" }
+            order_ref: { type: [string, "null"], description: "Optional order check for reserve lookup" }
+            grant_ref: { type: [string, "null"], description: "Optional grant check for grant_manual lookup" }
+
+    CancelJobRequestEnvelope:
+      type: object
+      required: [contract_version, binding, idempotency_key, payload]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        binding:
+          $ref: "#/components/schemas/Binding"
+        idempotency_key: { type: string }
+        payload:
+          type: object
+          properties:
+            reason: { type: string }

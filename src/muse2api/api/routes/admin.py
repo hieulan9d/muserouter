@@ -765,7 +765,9 @@ async def key_usage(svc: Annotated[Services, Depends(get_services)]) -> dict[str
 
 @router.post("/keys")
 async def create_key(body: KeyCreate, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    key, plaintext = await svc.keys.create(body.name.strip(), body.note, gemini=body.gemini)
+    key, plaintext = await svc.keys.create(
+        body.name.strip(), body.note, gemini=body.gemini, edit_v1=body.edit_v1,
+    )
     # The only time the plaintext key is ever returned.
     return {"key": key.public(), "api_key": plaintext}
 
@@ -781,6 +783,8 @@ async def update_key(key_id: str, body: KeyUpdate, svc: Annotated[Services, Depe
         key.revoked = body.revoked
     if body.gemini is not None:
         key.gemini = body.gemini
+    if body.edit_v1 is not None:
+        key.edit_v1 = body.edit_v1
     await svc.keys.save()
     return {"key": key.public()}
 

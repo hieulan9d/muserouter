@@ -1,0 +1,45 @@
+{
+  "request": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 3
+    },
+    "idempotency_key": "idem_ctx_sync_001",
+    "payload": {
+      "project_id": "eproj_77441122",
+      "skill_revision": "sys-edit-v1.2+ind-tiktok-v1.0",
+      "preferences_revision": "pref-cust-003",
+      "context_digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "context": {
+        "system_rules": ["Never generate AI video/image/music", "Keep max 2 lines per subtitle"],
+        "project_instructions": "Fast-paced 9:16 vertical review cut",
+        "approved_preferences": {"font": "Be Vietnam Pro", "logo_position": "top-right"}
+      }
+    }
+  },
+  "response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 3
+    },
+    "idempotency_key": "idem_ctx_sync_001",
+    "state": "received",
+    "remote_id": "ectx_11223344",
+    "data": {
+      "context_id": "ectx_11223344",
+      "project_id": "eproj_77441122",
+      "skill_revision": "sys-edit-v1.2+ind-tiktok-v1.0",
+      "preferences_revision": "pref-cust-003",
+      "context_digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "received_at": 1798549800.0,
+      "applied_at": null,
+      "applied": false
+    },
+    "error": null,
+    "support_code": "SUP-CTX00001"
+  }
+}

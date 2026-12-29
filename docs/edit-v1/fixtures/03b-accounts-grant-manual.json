@@ -1,0 +1,79 @@
+{
+  "grant_manual_request": {
+    "contract_version": 1,
+    "binding": null,
+    "idempotency_key": "idem_grant_manual_001",
+    "payload": {
+      "customer_ref": "cust_owner_vip_01",
+      "grant_ref": "mgrant_20261229_001",
+      "reason": "Owner-authorized internal staging evaluation",
+      "granted_by": "owner_admin_01",
+      "expires_at": 1801137600.0,
+      "caller_role": "owner"
+    }
+  },
+  "grant_manual_response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_mg_001",
+      "generation": 2
+    },
+    "idempotency_key": "idem_grant_manual_001",
+    "state": "ACTIVE",
+    "remote_id": "lease_mg_001",
+    "data": {
+      "binding": {
+        "account_ref": "edacc_01",
+        "lease_ref": "lease_mg_001",
+        "generation": 2
+      },
+      "grant_type": "manual_grant",
+      "grant_ref": "mgrant_20261229_001",
+      "granted_by": "owner_admin_01",
+      "reason": "Owner-authorized internal staging evaluation",
+      "version": 1,
+      "expires_at": 1801137600.0,
+      "grace_until": 1801742400.0
+    },
+    "error": null,
+    "support_code": "SUP-MGR00001"
+  },
+  "lookup_grant_manual_request": {
+    "contract_version": 1,
+    "binding": null,
+    "idempotency_key": "idem_lookup_mg_001",
+    "payload": {
+      "operation": "grant_manual",
+      "idempotency_key": "idem_grant_manual_001",
+      "customer_ref": "cust_owner_vip_01",
+      "grant_ref": "mgrant_20261229_001"
+    }
+  },
+  "error_403_non_owner": {
+    "contract_version": 1,
+    "binding": null,
+    "idempotency_key": "idem_grant_non_owner",
+    "state": null,
+    "remote_id": null,
+    "data": null,
+    "error": {
+      "code": "OPERATION_FORBIDDEN",
+      "message": "Manual grant requires caller_role='owner'."
+    },
+    "support_code": "SUP-MGR40301"
+  },
+  "error_400_fake_receipt_forbidden": {
+    "contract_version": 1,
+    "binding": null,
+    "idempotency_key": "idem_grant_fake_rcpt",
+    "state": null,
+    "remote_id": null,
+    "data": null,
+    "error": {
+      "code": "INVALID_REQUEST",
+      "message": "Manual grant must not include order_ref or receipt_ref."
+    },
+    "support_code": "SUP-MGR40001"
+  }
+}

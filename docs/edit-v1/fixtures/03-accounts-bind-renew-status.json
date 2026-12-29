@@ -1,0 +1,106 @@
+{
+  "bind_request": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 2
+    },
+    "idempotency_key": "idem_bind_order_001",
+    "payload": {
+      "order_ref": "ord_payos_20261229_001",
+      "receipt_ref": "rcpt_payos_998877",
+      "expires_at": 1801137600.0,
+      "expected_version": 1
+    }
+  },
+  "bind_response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 3
+    },
+    "idempotency_key": "idem_bind_order_001",
+    "state": "ACTIVE",
+    "remote_id": "lease_8a1b2c3d",
+    "data": {
+      "binding": {
+        "account_ref": "edacc_01",
+        "lease_ref": "lease_8a1b2c3d",
+        "generation": 3
+      },
+      "version": 2,
+      "expires_at": 1801137600.0,
+      "grace_until": 1801742400.0
+    },
+    "error": null,
+    "support_code": "SUP-BIND0001"
+  },
+  "renew_request": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 3
+    },
+    "idempotency_key": "idem_renew_order_002",
+    "payload": {
+      "order_ref": "ord_payos_20270128_002",
+      "receipt_ref": "rcpt_payos_998899",
+      "expires_at": 1803816000.0,
+      "expected_version": 2
+    }
+  },
+  "renew_response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 4
+    },
+    "idempotency_key": "idem_renew_order_002",
+    "state": "ACTIVE",
+    "remote_id": "lease_8a1b2c3d",
+    "data": {
+      "binding": {
+        "account_ref": "edacc_01",
+        "lease_ref": "lease_8a1b2c3d",
+        "generation": 4
+      },
+      "version": 3,
+      "expires_at": 1803816000.0,
+      "grace_until": 1804420800.0
+    },
+    "error": null,
+    "support_code": "SUP-RENW0001"
+  },
+  "status_response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 4
+    },
+    "idempotency_key": null,
+    "state": "ACTIVE",
+    "remote_id": "lease_8a1b2c3d",
+    "data": {
+      "state": "ACTIVE",
+      "health": "OK",
+      "version": 3,
+      "expires_at": 1803816000.0,
+      "grace_until": 1804420800.0,
+      "quota": null,
+      "active_job_id": null,
+      "storage": {
+        "used_bytes": 124500000,
+        "reserved_bytes": 0,
+        "limit_bytes": 2000000000,
+        "free_bytes": 1875500000
+      }
+    },
+    "error": null,
+    "support_code": "SUP-STAT0001"
+  }
+}

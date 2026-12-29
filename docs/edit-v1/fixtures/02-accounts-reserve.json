@@ -1,0 +1,47 @@
+{
+  "request": {
+    "contract_version": 1,
+    "binding": null,
+    "idempotency_key": "idem_reserve_order_001",
+    "payload": {
+      "customer_ref": "cust_anon_9f2a1c",
+      "order_ref": "ord_payos_20261229_001",
+      "hold_until": 1798549200.0
+    }
+  },
+  "response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 2
+    },
+    "idempotency_key": "idem_reserve_order_001",
+    "state": "RESERVED",
+    "remote_id": "lease_8a1b2c3d",
+    "data": {
+      "binding": {
+        "account_ref": "edacc_01",
+        "lease_ref": "lease_8a1b2c3d",
+        "generation": 2
+      },
+      "hold_until": 1798549200.0,
+      "version": 1
+    },
+    "error": null,
+    "support_code": "SUP-RES00001"
+  },
+  "response_503_no_capacity": {
+    "contract_version": 1,
+    "binding": null,
+    "idempotency_key": "idem_reserve_order_001",
+    "state": null,
+    "remote_id": null,
+    "data": null,
+    "error": {
+      "code": "NO_CAPACITY",
+      "message": "No dedicated Edit accounts are currently AVAILABLE."
+    },
+    "support_code": "SUP-RESNOCAP"
+  }
+}

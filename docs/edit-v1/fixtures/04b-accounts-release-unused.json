@@ -1,0 +1,39 @@
+{
+  "release_unused_request": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_02",
+      "lease_ref": "lease_unused_01",
+      "generation": 2
+    },
+    "idempotency_key": "idem_release_unused_01",
+    "payload": {
+      "reason": "checkout_abandoned_before_bind",
+      "expected_version": 1
+    }
+  },
+  "release_unused_response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_02",
+      "lease_ref": "lease_unused_01",
+      "generation": 3
+    },
+    "idempotency_key": "idem_release_unused_01",
+    "state": "AVAILABLE",
+    "remote_id": "lease_unused_01",
+    "data": {
+      "binding": {
+        "account_ref": "edacc_02",
+        "lease_ref": "lease_unused_01",
+        "generation": 3
+      },
+      "version": 2,
+      "returned_to_available": true,
+      "quarantined": false,
+      "reason": "checkout_abandoned_before_bind"
+    },
+    "error": null,
+    "support_code": "SUP-RELUN001"
+  }
+}

@@ -417,10 +417,13 @@ class AccountPool:
                 and _kind_blocked_until(account, kind) <= now and self._eligible(account, now)
                 and self.readiness(account).probe_fresh())
 
+    def _shared_accounts(self) -> list[Account]:
+        return [a for a in self._accounts.values() if getattr(a, "pool", "shared") == "shared"]
+
     def media_available(self, model: str) -> bool:
         """Catalog visibility is not permission to use arbitrary combinations."""
         return any(self._media_eligible(a, model) and self.readiness(a).media.grants(model)
-                   for a in self.all())
+                   for a in self._shared_accounts())
 
     def supports_media(self, account: Account, req: ImageRequest | VideoRequest) -> bool:
         return self._media_eligible(account, req.model) and self.readiness(account).media.supports(req)
@@ -430,7 +433,7 @@ class AccountPool:
         """No outbound requests or reservation. Evidence must come from one eligible account."""
         matches: list[float] = []
         observed: list[float] = []
-        for account in self.all():
+        for account in self._shared_accounts():
             if not self._media_eligible(account, model):
                 continue
             row = self.readiness(account)
@@ -451,7 +454,7 @@ class AccountPool:
         return {"state": "unknown", "reason": "model_unverified"}
 
     def require_media_ready(self, req: ImageRequest | VideoRequest) -> None:
-        if not any(self.supports_media(a, req) for a in self.all()):
+        if not any(self.supports_media(a, req) for a in self._shared_accounts()):
             kind = "video" if req.model == VIDEO else "image"
             self.require_ready(kind)
             raise AccountUnavailable(category="model_unverified")
@@ -497,10 +500,11 @@ class AccountPool:
     def availability(self, kind: str | None = None) -> dict:
         now=self.wall_time()
         blocked=self._kind_blocked(kind, now)
-        eligible=[a for a in self.all() if a.id not in blocked and a.enabled and a.is_available(now) and self._eligible(a,now)]
+        shared=self._shared_accounts()
+        eligible=[a for a in shared if a.id not in blocked and a.enabled and a.is_available(now) and self._eligible(a,now)]
         if eligible or not self.readiness_enabled:
             return {"state":"ready"}
-        rows=[self.readiness(a) for a in self.all() if a.enabled]
+        rows=[self.readiness(a) for a in shared if a.enabled]
         fresh=[r for r in rows if r.fresh()]
         definitive=not rows or (len(rows)==len(fresh) and all(
             r.state in ("signed_out","challenge","profile_required") for r in fresh))
@@ -703,13 +707,15 @@ class AccountPool:
 
     def stats(self) -> dict[str, int]:
         now = self.wall_time()
+        shared = self._shared_accounts()
+        shared_ids = {a.id for a in shared}
         return {
-            "total": len(self._accounts),
-            "available":sum(1 for a in self._accounts.values() if a.is_available(now) and self._eligible(a,now)),
-            "configured_available":sum(1 for a in self._accounts.values() if a.is_available(now)),
-            "verified_available":sum(1 for a in self._accounts.values() if self.readiness_enabled and a.is_available(now) and self._eligible(a,now)),
-            "invalid": sum(1 for a in self._accounts.values() if a.status == AccountStatus.INVALID),
-            "inflight": sum(self._inflight.values()),
+            "total": len(shared),
+            "available":sum(1 for a in shared if a.is_available(now) and self._eligible(a,now)),
+            "configured_available":sum(1 for a in shared if a.is_available(now)),
+            "verified_available":sum(1 for a in shared if self.readiness_enabled and a.is_available(now) and self._eligible(a,now)),
+            "invalid": sum(1 for a in shared if a.status == AccountStatus.INVALID),
+            "inflight": sum(cnt for aid, cnt in self._inflight.items() if aid in shared_ids),
         }
 
     # ---- scheduling ----
@@ -719,7 +725,7 @@ class AccountPool:
         altogether, so then everyone gets tried again."""
         if kind is None:
             return set()
-        usable = [a for a in self._accounts.values()
+        usable = [a for a in self._shared_accounts()
                   if a.enabled and a.status != AccountStatus.INVALID]
         blocked = {a.id for a in usable if _kind_blocked_until(a, kind) > now}
         if kind == WAKE_BLOCK_KIND and len(blocked) == len(usable):
@@ -740,7 +746,7 @@ class AccountPool:
         free: list[Account] = []
         busy = False
         back_at: float | None = None
-        for acc in self._accounts.values():
+        for acc in self._shared_accounts():
             if acc.id in excluded or not acc.enabled or acc.status == AccountStatus.INVALID or not self._eligible(acc, now):
                 continue
             if media_request is not None and not self.supports_media(acc, media_request):
@@ -761,7 +767,7 @@ class AccountPool:
         excluded = set(exclude) | self._kind_blocked(kind, now)
         return any(a.id not in excluded and a.is_available(now) and self._eligible(a,now)
                    and (media_request is None or self.supports_media(a, media_request))
-                   for a in self._accounts.values())
+                   for a in self._shared_accounts())
 
     def _reserve(self, free: list[Account], hint: str | None) -> Account:
         top_priority = min(a.priority for a in free)

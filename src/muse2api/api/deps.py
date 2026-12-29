@@ -78,20 +78,69 @@ def require_api_key(
     if _matches(provided, s.admin_key):
         _identify(request, "admin", "admin")
         request.state.gemini_allowed = True
+        request.state.edit_v1_allowed = True
+        request.state.edit_v1_only = False
         svc.license.require_valid()
         return
     if _matches(provided, s.api_key):
         _identify(request, "legacy", "legacy")
+        request.state.edit_v1_allowed = False
+        request.state.edit_v1_only = False
         svc.license.require_valid()
         return
     key = svc.keys.verify(provided)
     if key is not None:
+        if key.edit_v1:
+            raise ModelForbidden("edit_v1 key is restricted to /v1/edit/* only")
         svc.keys.touch(key)
         _identify(request, key.id, key.name)
         request.state.gemini_allowed = key.gemini
+        request.state.edit_v1_allowed = False
+        request.state.edit_v1_only = False
         svc.license.require_valid()
         return
 
+    raise Unauthorized(_INVALID_OR_MISSING_API_KEY)
+
+
+def require_non_edit_v1_key(
+    request: Request,
+    _documented_bearer: HTTPAuthorizationCredentials | None = Security(_CUSTOMER_BEARER),
+    _documented_legacy_key: str | None = Security(_CUSTOMER_LEGACY_HEADER),
+) -> None:
+    """Reject edit_v1-scoped service keys on generative media routes (/v1/images/*, /v1/videos*)."""
+    require_api_key(request, _documented_bearer, _documented_legacy_key)
+    if getattr(request.state, "edit_v1_only", False):
+        message = "edit_v1-scoped API key cannot access generative image/video routes"
+        raise ModelForbidden(message)
+
+
+def require_edit_v1_key(
+    request: Request,
+    _documented_bearer: HTTPAuthorizationCredentials | None = Security(_CUSTOMER_BEARER),
+    _documented_legacy_key: str | None = Security(_CUSTOMER_LEGACY_HEADER),
+) -> None:
+    """Require an API key with the ``edit_v1`` service scope (or the admin key)."""
+    svc = get_services(request)
+    s = svc.settings
+    provided = _bearer(request)
+    if not provided:
+        raise Unauthorized(_INVALID_OR_MISSING_API_KEY)
+    if _matches(provided, s.effective_admin_key):
+        _identify(request, "admin", "admin")
+        request.state.edit_v1_allowed = True
+        request.state.edit_v1_only = False
+        return
+    key = svc.keys.verify(provided)
+    if key is not None and key.edit_v1:
+        svc.keys.touch(key)
+        _identify(request, key.id, key.name)
+        request.state.edit_v1_allowed = True
+        request.state.edit_v1_only = True
+        return
+    if key is not None:
+        message = "API key does not have edit_v1 scope"
+        raise ModelForbidden(message)
     raise Unauthorized(_INVALID_OR_MISSING_API_KEY)
 
 
@@ -136,7 +185,13 @@ def model_gateway(request: Request, svc: Services, model: str) -> Gateway:
 
 
 def require_admin_key(request: Request) -> None:
-    _check(_bearer(request), get_services(request).settings.effective_admin_key)
+    svc = get_services(request)
+    provided = _bearer(request)
+    if provided:
+        key = svc.keys.verify(provided)
+        if key is not None and key.edit_v1:
+            raise ModelForbidden("edit_v1 key is restricted to /v1/edit/* only")
+    _check(provided, svc.settings.effective_admin_key)
 
 
 def public_base(request: Request) -> str:

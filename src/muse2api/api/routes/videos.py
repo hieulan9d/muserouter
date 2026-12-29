@@ -21,7 +21,7 @@ from ..deps import (
     get_services,
     model_gateway,
     public_base,
-    require_api_key,
+    require_non_edit_v1_key,
     submission_key,
 )
 from ..media_inputs import (
@@ -47,7 +47,7 @@ from ..media_v2 import (
 from ..media_v2 import task_view as _task_view
 from ..schemas import VideoCreateRequest
 
-router = APIRouter(tags=["videos"], dependencies=[Depends(require_api_key)])
+router = APIRouter(tags=["videos"], dependencies=[Depends(require_non_edit_v1_key)])
 GEMINI_MAX_SECONDS = 10
 
 

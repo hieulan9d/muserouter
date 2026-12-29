@@ -13,6 +13,7 @@ from ..core.matting import Matting
 from ..core.media import MediaStore
 from ..drivers.base import MuseDriver
 from ..drivers.registry import create_driver
+from ..edit_v1 import EditV1Service, LocalVietnameseASRWorker, MockEditExecutor, MuseCloudEditExecutor
 from ..licensing import LicenseManager
 from ..updater import UpdateManager
 from .browser_login import BrowserLoginManager
@@ -46,6 +47,7 @@ class Services:
     events: EventBus
     resources: ResourceController
     errors: ErrorReport
+    edit_v1: EditV1Service
     gemini: GeminiService | None = None
 
     @classmethod
@@ -87,6 +89,51 @@ class Services:
 
         errors = ErrorReport(settings.data_dir / "error-report.json")
         pool.on_error = lambda acc, exc: errors.error("muse", acc, exc)
+        asr_worker = LocalVietnameseASRWorker()
+        dedicated_driver = None
+        if settings.edit_executor == "muse":
+            if settings.edit_cdp_port is not None or settings.edit_profile_dir is not None:
+                from ..drivers.browser.driver import BrowserDriver
+
+                edit_settings = settings.model_copy(update={
+                    "driver": "browser",
+                    "cdp_port": settings.edit_cdp_port or settings.cdp_port,
+                    "browser_profile_dir": settings.edit_profile_dir or settings.browser_profile_dir,
+                })
+                dedicated_driver = BrowserDriver(edit_settings)
+                dedicated_driver.resolve_proxy = proxies.resolve
+                edit_executor = MuseCloudEditExecutor(dedicated_driver, asr_worker=asr_worker)
+            else:
+                edit_executor = MuseCloudEditExecutor(driver, asr_worker=asr_worker)
+        else:
+            edit_executor = MockEditExecutor(asr_worker=asr_worker)
+
+        def _resolve_dedicated_account(account_ref: str):
+            acc = pool.get(account_ref)
+            if acc is not None:
+                return acc
+            if settings.accounts_file.is_file():
+                import json as _json
+                from ..accounts.model import Account as _Account
+
+                try:
+                    raw = _json.loads(settings.accounts_file.read_text(encoding="utf-8"))
+                    for item in raw:
+                        if isinstance(item, dict) and item.get("id") == account_ref:
+                            return _Account.model_validate(item)
+                except Exception:
+                    return None
+            return None
+
+        edit_v1 = EditV1Service(
+            settings.data_dir,
+            executor=edit_executor,
+            asr_worker=asr_worker,
+            account_resolver=_resolve_dedicated_account,
+            admin_test_only=settings.edit_admin_test_only,
+            public_customer_enabled=settings.edit_public_customer_enabled,
+            dedicated_driver=dedicated_driver,
+        )
         return cls(
             settings=settings,
             driver=driver,
@@ -108,5 +155,6 @@ class Services:
             updater=updater,
             events=events,
             errors=errors,
+            edit_v1=edit_v1,
             gemini=GeminiService(settings, events, errors) if settings.gemini_enabled else None,
         )

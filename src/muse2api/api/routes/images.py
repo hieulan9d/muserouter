@@ -21,13 +21,13 @@ from ...errors import Conflict, InvalidRequest, Muse2APIError, NotFound
 from ...services.container import Services
 from ...services.events import current_job_id
 from ...services.tasks import Task, note_media_phase
-from ..deps import get_services, model_gateway, public_base, require_api_key, submission_key
+from ..deps import get_services, model_gateway, public_base, require_non_edit_v1_key, submission_key
 from ..media_inputs import chat_prompt, chat_references, check_legacy, edit_sources, ratio
 from ..media_v2 import V2_PARAMETERS, check_task_scope, submit_v2
 from ..media_v2 import task_view as _task_view
 from ..schemas import ImageGenerationRequest
 
-router = APIRouter(tags=["images"], dependencies=[Depends(require_api_key)])
+router = APIRouter(tags=["images"], dependencies=[Depends(require_non_edit_v1_key)])
 
 # Reference images attached to one muse.ai message.
 MAX_REFERENCE_IMAGES = 4

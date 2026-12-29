@@ -57,6 +57,30 @@ class Settings(BaseSettings):
     # --- upstream driver ---
     driver: DriverName = "mock"
     site_url: str = "https://muse.ai"
+    edit_executor: Literal["mock", "muse"] = Field(
+        default="mock",
+        description="Muse Edit V1 executor backend: 'mock' (staging deterministic) or 'muse' (Muse Cloud).",
+    )
+    edit_cdp_port: int | None = Field(
+        default=None,
+        description="Optional dedicated Chromium CDP port for Muse Edit V1 when edit_executor='muse'.",
+    )
+    edit_profile_dir: Path | None = Field(
+        default=None,
+        description="Optional dedicated Chromium profile directory for Muse Edit V1 when edit_executor='muse'.",
+    )
+    edit_admin_test_only: bool = Field(
+        default=True,
+        description="Keep Muse Edit V1 marked admin_test_only until server-side generative lock is guaranteed.",
+    )
+    edit_public_customer_enabled: bool = Field(
+        default=False,
+        description="Whether public customer traffic is enabled on Muse Edit V1.",
+    )
+    edit_only_service: bool = Field(
+        default=False,
+        description="When True, expose ONLY /v1/edit/* and /healthz (block all Admin and Shared routes).",
+    )
 
     # --- Gemini web (chat models gemini-web*, admin key only), next to the driver above ---
     gemini_enabled: bool = False
@@ -146,7 +170,7 @@ class Settings(BaseSettings):
         description="Require an active license for /v1/* when not running the mock driver.",
     )
 
-    @field_validator("browser_profile_dir", mode="before")
+    @field_validator("browser_profile_dir", "edit_profile_dir", mode="before")
     @classmethod
     def _blank_profile_dir_is_unset(cls, value: object) -> object:
         """``.env.example`` ships ``MUSE2API_BROWSER_PROFILE_DIR=``; ``Path("")`` would be the

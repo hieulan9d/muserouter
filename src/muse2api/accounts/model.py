@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 import uuid
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -37,6 +37,10 @@ class Account(BaseModel):
     priority: int = Field(
         default=3, ge=1, le=5,
         description="Scheduling priority tier (1 = highest, 5 = lowest). Lower tiers are only used when all higher tiers are busy or unavailable.",
+    )
+    pool: Literal["shared", "dedicated"] = Field(
+        default="shared",
+        description="Pool isolation: 'shared' (default) or 'dedicated' (reserved for Muse Edit V1).",
     )
 
     created_at: float = Field(default_factory=_now)

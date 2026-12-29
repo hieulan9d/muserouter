@@ -1,0 +1,57 @@
+{
+  "contract_version": 1,
+  "binding": null,
+  "idempotency_key": null,
+  "state": "ready",
+  "remote_id": null,
+  "data": {
+    "contract_version": 1,
+    "edit_enabled": true,
+    "executor_mode": "muse",
+    "simulated": false,
+    "admin_test_only": true,
+    "public_customer_enabled": false,
+    "operations": [
+      "color",
+      "concat",
+      "crop",
+      "export",
+      "fade",
+      "mix",
+      "overlay",
+      "preview",
+      "resize",
+      "split",
+      "subtitle",
+      "transition",
+      "trim",
+      "volume"
+    ],
+    "export_heights": [720, 1080],
+    "preview_heights": [480],
+    "limits": {
+      "max_file_bytes": 262144000,
+      "storage_limit_bytes": 2000000000,
+      "storage_bytes_per_customer": 2000000000,
+      "edit_stream_max_bytes": 262144000,
+      "max_edit_stream_bytes": 262144000,
+      "max_active_jobs_per_customer": 1,
+      "storage_ttl_seconds": 604800,
+      "grace_days": 7,
+      "temp_file_limit_bytes": 500000000
+    },
+    "asr_vi": {
+      "enabled": true,
+      "engine": "faster-whisper",
+      "model": "small",
+      "device": "cpu",
+      "max_concurrency": 1,
+      "reason": null
+    },
+    "cancel_supported": false,
+    "storage_ttl_seconds": 604800,
+    "available_accounts": 1
+  },
+  "error": null,
+  "support_code": "SUP-CAP00001"
+}

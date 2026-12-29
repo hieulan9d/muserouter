@@ -1,0 +1,84 @@
+{
+  "create_request": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 3
+    },
+    "idempotency_key": "idem_proj_create_001",
+    "payload": {
+      "project_ref": "mv_proj_tiktok_ep01",
+      "title": "TikTok Review Episode 01"
+    }
+  },
+  "create_response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 3
+    },
+    "idempotency_key": "idem_proj_create_001",
+    "state": "ACTIVE",
+    "remote_id": "eproj_77441122",
+    "data": {
+      "project_id": "eproj_77441122",
+      "project_ref": "mv_proj_tiktok_ep01",
+      "revision": 1
+    },
+    "error": null,
+    "support_code": "SUP-PROJ0001"
+  },
+  "get_headers": {
+    "X-Edit-Account": "edacc_01",
+    "X-Edit-Lease": "lease_8a1b2c3d",
+    "X-Edit-Generation": "3"
+  },
+  "get_response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 3
+    },
+    "idempotency_key": null,
+    "state": "ACTIVE",
+    "remote_id": "eproj_77441122",
+    "data": {
+      "project_id": "eproj_77441122",
+      "project_ref": "mv_proj_tiktok_ep01",
+      "title": "TikTok Review Episode 01",
+      "revision": 1,
+      "has_thread": false,
+      "assets": [],
+      "latest_context": null
+    },
+    "error": null,
+    "support_code": "SUP-PROJ0002"
+  },
+  "delete_headers": {
+    "X-Edit-Account": "edacc_01",
+    "X-Edit-Lease": "lease_8a1b2c3d",
+    "X-Edit-Generation": "3",
+    "Idempotency-Key": "idem_proj_del_001"
+  },
+  "delete_response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 3
+    },
+    "idempotency_key": "idem_proj_del_001",
+    "state": "DELETED",
+    "remote_id": "eproj_77441122",
+    "data": {
+      "project_id": "eproj_77441122",
+      "deleted": true,
+      "released_assets": 0
+    },
+    "error": null,
+    "support_code": "SUP-PROJ0003"
+  }
+}

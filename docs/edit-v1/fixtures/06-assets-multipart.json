@@ -1,0 +1,51 @@
+{
+  "content_type": "multipart/form-data; boundary=----EditV1Boundary",
+  "parts": {
+    "metadata": {
+      "contract_version": 1,
+      "binding": {
+        "account_ref": "edacc_01",
+        "lease_ref": "lease_8a1b2c3d",
+        "generation": 3
+      },
+      "idempotency_key": "idem_asset_clip01",
+      "payload": {
+        "project_id": "eproj_77441122",
+        "kind": "video",
+        "filename": "clip_01.mp4",
+        "mime_type": "video/mp4",
+        "bytes": 4194304,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "file": "<binary stream of clip_01.mp4>"
+  },
+  "response_200": {
+    "contract_version": 1,
+    "binding": {
+      "account_ref": "edacc_01",
+      "lease_ref": "lease_8a1b2c3d",
+      "generation": 3
+    },
+    "idempotency_key": "idem_asset_clip01",
+    "state": "ACTIVE",
+    "remote_id": "easset_a1b2c3d4",
+    "data": {
+      "asset_id": "easset_a1b2c3d4",
+      "project_id": "eproj_77441122",
+      "kind": "video",
+      "bytes": 4194304,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "dedup_hit": false,
+      "expires_at": 1801137600.0,
+      "storage": {
+        "used_bytes": 4194304,
+        "reserved_bytes": 0,
+        "limit_bytes": 2000000000,
+        "free_bytes": 1995805696
+      }
+    },
+    "error": null,
+    "support_code": "SUP-AST00001"
+  }
+}

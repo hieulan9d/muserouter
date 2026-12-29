@@ -47,6 +47,8 @@ class ApiKey(BaseModel):
     note: str = ""
     gemini: bool = False
     """May use the Gemini models, which run on the owner's own Google accounts."""
+    edit_v1: bool = False
+    """Scoped service key for Muse Edit V1 (/v1/edit/*). Cannot call /v1/images/* or /v1/videos*."""
 
     def public(self) -> dict[str, Any]:
         """Serialisable view without the hash."""
@@ -92,10 +94,12 @@ class KeyStore:
             key.last_used_at = now
             self._dirty = True
 
-    async def create(self, name: str, note: str = "", *, gemini: bool = False) -> tuple[ApiKey, str]:
+    async def create(
+        self, name: str, note: str = "", *, gemini: bool = False, edit_v1: bool = False,
+    ) -> tuple[ApiKey, str]:
         plaintext = generate_key()
-        key = ApiKey(name=name, note=note, gemini=gemini, prefix=plaintext[:_DISPLAY_LEN],
-                     hash=hash_key(plaintext))
+        key = ApiKey(name=name, note=note, gemini=gemini, edit_v1=edit_v1,
+                     prefix=plaintext[:_DISPLAY_LEN], hash=hash_key(plaintext))
         self._keys[key.id] = key
         await self.save()
         return key, plaintext

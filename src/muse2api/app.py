@@ -24,6 +24,7 @@ from .api.middleware import MediaBodyLimit, MediaBodyTooLarge, RequestLogMiddlew
 from .api.routes import build_router
 from .config import Settings, get_settings
 from .drivers.base import MuseDriver
+from .edit_v1.models import EditV1Error
 from .errors import Muse2APIError
 from .security import is_protected_build, start_anti_debug_guard, verify_code_integrity
 from .services.container import Services
@@ -128,6 +129,8 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
         await services.requests.prune(settings.request_log_retention_days)
         await services.requests.backfill_tasks(services.tasks.list(limit=services.tasks.max_kept))
         await services.driver.startup()
+        services.edit_v1.startup()
+        await services.edit_v1.start_reaper()
         if services.gemini:
             await services.gemini.startup()
         for acc in services.pool.all():
@@ -156,6 +159,7 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
                     with contextlib.suppress(asyncio.CancelledError):
                         await bg
             await services.browser_login.shutdown()
+            await services.edit_v1.shutdown()
             await services.tasks.shutdown()
             if services.gemini:
                 await services.gemini.shutdown()
@@ -172,6 +176,10 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
         delay = getattr(exc, "retry_after", None)
         headers = {"Retry-After": str(delay)} if type(delay) is int and 1 <= delay <= 3600 else None
         return JSONResponse(exc.to_body(), status_code=exc.status_code, headers=headers)
+
+    @app.exception_handler(EditV1Error)
+    async def _edit_v1_error(_: Request, exc: EditV1Error) -> JSONResponse:
+        return JSONResponse(exc.to_envelope(), status_code=exc.status_code)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -202,7 +210,7 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
     async def _media_too_large(_: Request, exc: MediaBodyTooLarge) -> JSONResponse:
         return exc.response()
 
-    app.include_router(build_router())
+    app.include_router(build_router(edit_only_service=settings.edit_only_service))
     app.add_middleware(MediaBodyLimit)
     app.add_middleware(RequestLogMiddleware, request_log=services.requests)
     # The cookie-import extension calls /admin/accounts from chrome-extension://.
