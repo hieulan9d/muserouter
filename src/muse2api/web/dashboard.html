@@ -648,6 +648,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     </div>
     <nav>
       <a href="#accounts" data-page="accounts"><svg class="i"><use href="#i-accounts"/></svg>Account Pool<span class="count" id="nav-accounts"></span></a>
+      <a href="#edit-pool" data-page="edit-pool"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 10h4M17 10h4M3 14h4M17 14h4"/></svg>Kho Muse Edit<span class="count" id="nav-edit-pool"></span></a>
       <a href="#proxies" data-page="proxies"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>Quản lý Proxy<span class="count" id="nav-proxies"></span></a>
       <a href="#connect" data-page="connect"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></svg>Kết nối</a>
       <a href="#cookie" data-page="cookie"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9 9h.01M15 14h.01M9 15h.01M14 8h.01"/></svg>Lấy Cookie &amp; Import</a>
@@ -1015,6 +1016,73 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         </details>
       </section>
 
+      <!-- muse edit dedicated pool -->
+      <section class="page" id="page-edit-pool" hidden>
+        <div class="page-head">
+          <div class="grow">
+            <h1>Kho Muse Edit (Dedicated 1:1)</h1>
+            <div class="sub">Quản lý &amp; nạp tài khoản Muse riêng cho dịch vụ <b>Muse Edit</b> (<span class="mono">https://muse.lamsongnt.click/v1/edit</span>). Tách biệt hoàn toàn khỏi Shared Pool.</div>
+          </div>
+          <div class="tools">
+            <button class="btn" id="ep-reaper" type="button">Chạy Reaper</button>
+            <button class="btn primary" id="ep-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Làm mới</button>
+          </div>
+        </div>
+        <div class="kpis" id="ep-kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px">
+          <div class="panel pad"><div style="font-size:12px;color:var(--muted)">Tổng Dedicated</div><b id="ep-st-total" style="font-size:22px">–</b></div>
+          <div class="panel pad"><div style="font-size:12px;color:var(--muted)">Sẵn sàng (AVAILABLE)</div><b id="ep-st-avail" style="font-size:22px;color:#22c55e">–</b></div>
+          <div class="panel pad"><div style="font-size:12px;color:var(--muted)">Đang thuê (ACTIVE)</div><b id="ep-st-active" style="font-size:22px;color:#38bdf8">–</b></div>
+          <div class="panel pad"><div style="font-size:12px;color:var(--muted)">Ân hạn (GRACE)</div><b id="ep-st-grace" style="font-size:22px;color:#f59e0b">–</b></div>
+          <div class="panel pad"><div style="font-size:12px;color:var(--muted)">Cách ly (QUARANTINED)</div><b id="ep-st-quar" style="font-size:22px;color:#ef4444">–</b></div>
+        </div>
+        <div class="panel tablewrap block">
+          <table>
+            <thead><tr><th>Account Ref</th><th>Tên gợi nhớ</th><th>Vòng đời</th><th>Sức khỏe</th><th>Gen</th><th>Đã sạch</th><th>Khách / Hết hạn</th><th>Thao tác</th></tr></thead>
+            <tbody id="ep-rows"><tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px">Đang tải…</td></tr></tbody>
+          </table>
+        </div>
+        <form class="panel pad block" id="ep-transfer-form" autocomplete="off">
+          <h2 style="margin-top:0">🔁 Chuyển nhanh tài khoản từ Account Pool (Shared) sang Kho Edit</h2>
+          <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Chọn tài khoản Muse đang hoạt động từ Shared Pool để chuyển sang Kho Muse Edit. Hệ thống sẽ <b>tự động tắt tài khoản đó ở Shared Pool</b> để đảm bảo cách ly 1:1.</p>
+          <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+            <label class="f" style="flex:1;min-width:260px">Chọn tài khoản từ Account Pool
+              <select id="ep-shared-select"><option value="">Đang tải danh sách…</option></select>
+            </label>
+            <label class="f" style="min-width:180px">Tên gợi nhớ mới (tùy chọn)
+              <input type="text" id="ep-transfer-label" placeholder="Để trống giữ tên cũ">
+            </label>
+            <button class="btn primary" type="submit" id="ep-transfer-btn">Chuyển sang Kho Edit</button>
+          </div>
+          <div style="margin-top:8px"><span id="ep-transfer-msg" class="result" role="status" hidden></span></div>
+        </form>
+        <form class="panel pad block" id="ep-import-form" autocomplete="off">
+          <h2 style="margin-top:0">➕ Nạp tài khoản Muse vào Kho Edit</h2>
+          <p style="font-size:13px;color:var(--muted);margin:0 0 12px">Dán chuỗi <span class="mono">hatch_sess</span>, raw <span class="mono">Cookie</span> header, hoặc JSON cookies của tài khoản Muse. Tài khoản sẽ được lưu riêng vào kho Dedicated Edit (<span class="mono">pool=dedicated</span>), không đi vào Shared Pool.</p>
+          <div class="fields" style="margin-bottom:10px">
+            <label class="f">Tên gợi nhớ (Label)<input type="text" id="ep-label" required placeholder="VD: edit-acc-02"></label>
+            <label class="f">Proxy ID (tùy chọn)<input type="text" id="ep-proxy" placeholder="Để trống nếu không dùng proxy"></label>
+            <label class="f">Account Ref tùy chọn<input type="text" id="ep-ref" placeholder="Tự sinh nếu để trống"></label>
+          </div>
+          <div style="margin-bottom:10px">
+            <label for="ep-cookies" style="display:block;font-size:12.5px;color:var(--muted);margin-bottom:6px">Cookies / hatch_sess (bắt buộc)</label>
+            <textarea id="ep-cookies" rows="3" required spellcheck="false" style="width:100%;box-sizing:border-box;font-family:var(--mono)" placeholder='Dán hatch_sess=... hoặc {"hatch_sess":"..."} hoặc giá trị hatch_sess thuần'></textarea>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <button class="btn primary" type="submit" id="ep-import-btn">Nạp vào Kho Edit</button>
+            <span id="ep-import-msg" class="result" role="status" hidden></span>
+          </div>
+        </form>
+        <details class="block">
+          <summary style="cursor:pointer;font-weight:600;padding:6px 2px">Nhật ký Audit Kho Edit (đã che bí mật)</summary>
+          <div class="panel tablewrap" style="margin-top:8px">
+            <table>
+              <thead><tr><th>Thời gian</th><th>Hành động</th><th>Account</th><th>Chuyển trạng thái</th><th>Chi tiết</th></tr></thead>
+              <tbody id="ep-audit-rows"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
       <!-- keys -->
       <section class="page" id="page-chat" hidden>
         <div class="page-head">
@@ -1161,7 +1229,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   const STORE = "muse2api.adminKey";
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-  const PAGES = {overview: "Tổng quan", resources: "Hiệu suất", accounts: "Account Pool", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests", errors: "Báo cáo lỗi"};
+  const PAGES = {overview: "Tổng quan", resources: "Hiệu suất", accounts: "Account Pool", "edit-pool": "Kho Muse Edit", proxies: "Quản lý Proxy", connect: "Kết nối", cookie: "Lấy Cookie & Import", tasks: "Lịch sử Task", chat: "Test API", keys: "API Keys", requests: "Requests", errors: "Báo cáo lỗi"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
     accounts: [], gemini: null, videoTests: {}, chatTests: {}, proxies: [], proxyError: "", history: {}, keys: [], builtin: [], capabilities: {},
@@ -1393,7 +1461,9 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     poolView.meta = acc.probes || {};
     poolView.tick = performance.now();
     state.poolAvailability = acc.availability;
-    const gemini = st.features?.gemini_enabled ? (await api("/admin/gemini/accounts")).data || [] : null;
+    const gemini = st.features?.gemini_enabled
+      ? await api("/admin/gemini/accounts").then((r) => r.data || []).catch(() => state.gemini || [])
+      : null;
     if (request !== accountsRequest) return st;
     state.gemini = gemini;
     await loadProxies();
@@ -1758,7 +1828,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   });
 
   // ---- accounts ----
-  const isQuota = (a) => /quota|credit|out of (usage|messages)|limit reached|exhaust/i.test(a.last_error || "");
+  const isQuota = (a) => /quota|credit|out of (usage|messages|credits)|limit reached|weekly\s+(?:video\s+|usage\s+)?limit|video\s+limit|exhaust|giới\s+hạn|hạn\s+mức|hết\s+lượt/i.test(a.last_error || "");
   const readinessReasons = {
     account: "Có dấu hiệu lỗi riêng của tài khoản.",
     profile_required: "Hãy hoàn tất hồ sơ trên Muse. Không cần đổi cookie.",
@@ -1877,7 +1947,9 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     if (r.state === "signed_out" || a.status === "invalid") return status("login","Cần đăng nhập","b-err");
     if (r.busy) return status("busy","Đang dùng","b-info");
     if (r.probing) return status("waiting","Đang kiểm tra","b-verify");
-    if (r.video_blocked || (a.status === "cooling" && a.cooldown_until > t)) return status("rest","Tạm nghỉ","b-rest");
+    if (r.video_blocked || (a.status === "cooling" && a.cooldown_until > t)) {
+      return isQuota(a) ? status("rest","Hết hạn mức","b-warn") : status("rest","Tạm nghỉ","b-rest");
+    }
     if (r.state !== "eligible" || r.fresh === false) return status("waiting","Đang xác minh lại","b-verify");
     return status("ready","Sẵn sàng","b-ok");
   }
@@ -2240,8 +2312,9 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       </dl>
       ${cooling ? `<div class="cooldown">
           <span class="t" data-until="${esc(a.cooldown_until)}">${esc(countdown(a.cooldown_until - t))}</span>
-          <span class="w"><b>${s.key === "quota" ? "Out of quota" : "Cooling down"}</b>Hết thời gian nghỉ lúc ${esc(new Date(a.cooldown_until * 1000).toLocaleTimeString([], {hour12: false}))}</span>
+          <span class="w"><b>${s.key === "quota" ? "Hết hạn mức (tạm nghỉ)" : "Đang tạm nghỉ"}</b>Mở lại lúc ${esc((a.cooldown_until - t) > 18 * 3600 ? fullTime(a.cooldown_until) : new Date(a.cooldown_until * 1000).toLocaleTimeString([], {hour12: false}))}</span>
         </div>` : ""}
+      ${a.last_error ? `<div class="reason" title="${esc(a.last_error)}">${esc(a.last_error)}</div>` : ""}
       ${historySection(a)}
       ${infoSection(a)}
       ${a.meta && a.meta.vm_wake_ok != null && a.meta.vm_state_after !== "UNKNOWN" ? `<div class="cookie-exp" title="VM wake: ${esc(a.meta.vm_state_after || "")}">
@@ -3789,6 +3862,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     network: "Chưa kết nối được để xác minh.",
     license_required: "Cần kiểm tra bản quyền Router.",
     upstream_quota_exhausted: "Tài khoản đã hết hạn mức.",
+    upstream_overloaded: "Dịch vụ tạo media của Muse AI đang quá tải, chưa có tệp mới được tạo. Có thể thử lại ngay.",
     upstream_auth_failed: "Muse từ chối phiên đăng nhập.",
     reference_unverified: "Chưa xác minh tổ hợp tham chiếu.",
     selection_unverified: "Chưa xác nhận tùy chọn trên Muse.",
@@ -4467,6 +4541,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   // ---- error report ----
   const ERROR_KINDS = {
     quota: ["Hết hạn mức", "Tự ẩn và tự mở lại. Hay gặp thì thêm tài khoản."],
+    overloaded: ["Dịch vụ quá tải", "Máy chủ tạo media của Muse đang quá tải, không phải lỗi tài khoản. Có thể thử lại ngay hoặc chờ vài phút."],
     auth: ["Mất đăng nhập", "Mở cửa sổ tài khoản, đăng nhập lại rồi bấm Kiểm tra."],
     captcha: ["Cần xác minh", "Mở cửa sổ tài khoản và tự giải xác minh của Google."],
     proxy: ["Lỗi proxy", "Kiểm tra proxy của tài khoản ở Quản lý Proxy."],
@@ -4816,8 +4891,148 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   $("#req-prev").addEventListener("click", () => { state.offset = Math.max(0, state.offset - state.limit); guarded(loadRequests); });
   $("#req-next").addEventListener("click", () => { state.offset += state.limit; guarded(loadRequests); });
 
+  // ---- Kho Muse Edit (Dedicated 1:1) ----
+  async function loadEditPool() {
+    try {
+      const inv = await api("/admin/edit-pool/accounts");
+      $("#ep-st-total").textContent = inv.total ?? 0;
+      $("#ep-st-avail").textContent = inv.available_ready ?? 0;
+      $("#ep-st-active").textContent = inv.by_lifecycle?.ACTIVE ?? 0;
+      $("#ep-st-grace").textContent = inv.by_lifecycle?.EXPIRED_GRACE ?? 0;
+      $("#ep-st-quar").textContent = inv.by_lifecycle?.QUARANTINED ?? 0;
+      const navBadge = $("#nav-edit-pool");
+      if (navBadge) navBadge.textContent = String(inv.available_ready ?? 0);
+      const rows = (inv.accounts || []).map((a) => {
+        const leaseTxt = a.lease ? `${esc(a.lease.status)} · gen ${esc(a.lease.generation)}` : "–";
+        const acts = [];
+        if (a.lifecycle_state === "QUARANTINED") {
+          acts.push(`<button class="btn sm primary" data-ep-act="reset-clean" data-ref="${esc(a.account_ref)}">Reset Muse &amp; Clean</button>`);
+        }
+        if (a.lifecycle_state === "VERIFIED_CLEAN") {
+          acts.push(`<button class="btn sm" data-ep-act="promote" data-ref="${esc(a.account_ref)}">Mở AVAILABLE</button>`);
+        }
+        if (a.health_state !== "OK") {
+          acts.push(`<button class="btn sm" data-ep-act="mark-ok" data-ref="${esc(a.account_ref)}">Đặt OK</button>`);
+        }
+        if (!["RESERVED", "ACTIVE", "EXPIRED_GRACE", "CLEANING"].includes(a.lifecycle_state)) {
+          acts.push(`<button class="btn sm danger" data-ep-act="remove" data-ref="${esc(a.account_ref)}">Gỡ khỏi kho</button>`);
+        }
+        return `<tr>
+          <td class="mono">${esc(a.account_ref)}</td>
+          <td>${esc(a.label || "–")}</td>
+          <td><b>${esc(a.lifecycle_state)}</b></td>
+          <td>${esc(a.health_state)}</td>
+          <td class="mono">${esc(a.generation ?? 1)}</td>
+          <td>${a.clean_verified ? "✅" : "⚠️"}</td>
+          <td class="mono">${leaseTxt}</td>
+          <td>${acts.join(" ") || "–"}</td>
+        </tr>`;
+      }).join("");
+      $("#ep-rows").innerHTML = rows || `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:18px">Chưa có tài khoản nào trong Kho Edit.</td></tr>`;
+      try {
+        const sharedAccs = await api("/admin/accounts");
+        const existingRefs = new Set((inv.accounts || []).map((a) => a.account_ref));
+        const list = Array.isArray(sharedAccs) ? sharedAccs : (sharedAccs.data || sharedAccs.accounts || []);
+        const eligible = list.filter(
+          (a) => a.enabled && a.status !== "invalid" && !existingRefs.has(a.id)
+        );
+        const sel = $("#ep-shared-select");
+        if (sel) {
+          sel.innerHTML = eligible.length
+            ? `<option value="">-- Chọn 1 tài khoản Shared (${eligible.length} khả dụng) --</option>` + eligible.map((a) => {
+                const q = a.meta?.quota || a.quota;
+                const wk = q?.weekly_used_pct != null ? ` · wk ${q.weekly_used_pct}%` : "";
+                return `<option value="${esc(a.id)}">${esc(a.id)} — ${esc(a.label || "no-label")} [${esc(a.status)}]${esc(wk)}</option>`;
+              }).join("")
+            : `<option value="">Không còn tài khoản Shared nào để chuyển</option>`;
+        }
+      } catch {}
+      const aud = await api("/admin/edit-pool/audit-logs?limit=30");
+      $("#ep-audit-rows").innerHTML = (aud.data || aud.logs || []).map((l) => `<tr>
+        <td class="mono">${new Date((l.ts || 0) * 1000).toLocaleString("vi-VN")}</td>
+        <td class="mono">${esc(l.action)}</td>
+        <td class="mono">${esc(l.account_ref || "–")}</td>
+        <td class="mono">${esc((l.from_state || "–") + " → " + (l.to_state || "–"))}</td>
+        <td class="mono" style="max-width:340px;overflow:hidden;text-overflow:ellipsis">${esc(JSON.stringify(l.detail || {}))}</td>
+      </tr>`).join("") || `<tr><td colspan="5" style="text-align:center;color:var(--muted)">Chưa có nhật ký.</td></tr>`;
+    } catch (e) {
+      $("#ep-rows").innerHTML = `<tr><td colspan="8" style="color:var(--danger);padding:16px">Lỗi tải Kho Edit: ${esc(e.message)}</td></tr>`;
+    }
+  }
+  $("#ep-refresh")?.addEventListener("click", () => guarded(loadEditPool));
+  $("#ep-reaper")?.addEventListener("click", async () => {
+    try { await api("/admin/edit-pool/reaper", {method: "POST"}); await loadEditPool(); } catch (e) { alert("Lỗi Reaper: " + e.message); }
+  });
+  $("#ep-rows")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-ep-act]");
+    if (!btn) return;
+    const act = btn.dataset.epAct, ref = btn.dataset.ref;
+    btn.disabled = true;
+    try {
+      if (act === "reset-clean") {
+        if (!confirm(`Chạy Reset Muse & xác minh sạch trên ${ref}?`)) return;
+        await api(`/admin/edit-pool/accounts/${encodeURIComponent(ref)}/reset-clean`, {method: "POST"});
+      } else if (act === "promote") {
+        await api(`/admin/edit-pool/accounts/${encodeURIComponent(ref)}/cleanup`, {method: "POST", body: {target: "AVAILABLE"}});
+      } else if (act === "mark-ok") {
+        await api(`/admin/edit-pool/accounts/${encodeURIComponent(ref)}/health`, {method: "PATCH", body: {health_state: "OK"}});
+      } else if (act === "remove") {
+        if (!confirm(`Gỡ tài khoản ${ref} khỏi Kho Muse Edit (và bật lại ở Shared Pool nếu có)?`)) return;
+        await api("/admin/edit-pool/remove-account", {method: "POST", body: {account_ref: ref, reenable_in_shared: true}});
+      }
+      await loadEditPool();
+    } catch (err) {
+      alert("Thao tác thất bại: " + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $("#ep-transfer-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const sel = $("#ep-shared-select"), msg = $("#ep-transfer-msg"), btn = $("#ep-transfer-btn");
+    const accId = (sel?.value || "").trim();
+    if (!accId) { msg.hidden = false; msg.textContent = "⚠️ Vui lòng chọn 1 tài khoản từ Account Pool."; return; }
+    if (!confirm(`Chuyển tài khoản ${accId} sang Kho Muse Edit và TẮT ở Shared Pool?`)) return;
+    btn.disabled = true; msg.hidden = false; msg.textContent = "Đang chuyển tài khoản…";
+    try {
+      const res = await api("/admin/edit-pool/transfer-from-shared", {
+        method: "POST",
+        body: {account_id: accId, label: ($("#ep-transfer-label")?.value || "").trim(), disable_in_shared: true},
+      });
+      msg.textContent = `✅ Đã chuyển ${res.account_ref} sang Kho Edit (đã tắt ở Shared Pool).`;
+      if ($("#ep-transfer-label")) $("#ep-transfer-label").value = "";
+      await loadEditPool();
+    } catch (err) {
+      msg.textContent = `❌ Lỗi: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $("#ep-import-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("#ep-import-msg"), btn = $("#ep-import-btn");
+    btn.disabled = true; msg.hidden = false; msg.textContent = "Đang nạp tài khoản…";
+    try {
+      const payload = {
+        label: $("#ep-label").value.trim(),
+        cookies: $("#ep-cookies").value.trim(),
+        proxy_id: $("#ep-proxy").value.trim(),
+      };
+      const ref = $("#ep-ref").value.trim();
+      if (ref) payload.account_ref = ref;
+      const res = await api("/admin/edit-pool/accounts/import", {method: "POST", body: payload});
+      msg.textContent = `✅ Đã nạp ${res.account?.account_ref || ""} (${res.account?.lifecycle_state || "AVAILABLE"})`;
+      $("#ep-cookies").value = ""; $("#ep-label").value = ""; $("#ep-ref").value = "";
+      await loadEditPool();
+    } catch (err) {
+      msg.textContent = `❌ Lỗi: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   // ---- routing: #page or #requests?key=..&account=.. ----
-  const loaders = {overview: loadOverview, resources: loadResources, accounts: loadAccountsPage, proxies: loadProxiesPage, connect: loadConnect, cookie: loadAccounts, tasks: loadTasks, chat: loadTestApi, keys: loadKeys, requests: loadRequests, errors: loadErrors};
+  const loaders = {overview: loadOverview, resources: loadResources, accounts: loadAccountsPage, "edit-pool": loadEditPool, proxies: loadProxiesPage, connect: loadConnect, cookie: loadAccounts, tasks: loadTasks, chat: loadTestApi, keys: loadKeys, requests: loadRequests, errors: loadErrors};
   function parseHash() {
     const [page, query] = location.hash.replace(/^#/, "").split("?");
     return {page: loaders[page] ? page : "", params: new URLSearchParams(query || "")};

@@ -30,8 +30,10 @@ MAX_ENTRIES = 1000
 
 def category(error: BaseException) -> str:
     code = getattr(error, "code", "")
-    if isinstance(error, UpstreamQuotaError):
+    if isinstance(error, UpstreamQuotaError) or code == "upstream_quota_exhausted":
         return "quota"
+    if code == "upstream_overloaded":
+        return "overloaded"
     if code == "captcha_required":
         return "captcha"
     if isinstance(error, UpstreamAuthError):

@@ -37,7 +37,9 @@ from ...core.image_checks import (
     extract_muse_error,
     format_muse_error,
     is_quota_code,
+    is_service_overloaded,
     limit_reset,
+    overloaded_failure,
     page_limit,
     quota_failure,
     text_failure,
@@ -1555,7 +1557,7 @@ class BrowserDriver(MuseDriver):
     # before the media attachment's blob src is ready, so a reply that is "text
     # only" right now may still be finalising. Keep waiting this long for the
     # attachment to appear/load before treating the reply as a refusal.
-    _MEDIA_GRACE = MappingProxyType({"video": 90.0, "image": 8.0})
+    _MEDIA_GRACE = MappingProxyType({"video": 240.0, "image": 15.0})
     # The timeout is soft while muse.ai is visibly still working (stop button
     # shown or attachment loading): giving up then threw away images that landed
     # a minute later, and the failover started the whole generation over.
@@ -1599,13 +1601,19 @@ class BrowserDriver(MuseDriver):
         if is_quota_code(detail.get("code")):
             return quota_failure(raw, detail)
         if notice := page_limit(raw):
-            return quota_failure(notice, {})
-        if not detail.get("code"):
+            return quota_failure(notice, detail)
+        if is_service_overloaded(raw, detail):
+            if failure.code == "upstream_overloaded" and not detail.get("code") and not detail.get("message"):
+                return failure
+            kind = "image" if failure.code == "image_not_generated" else "video"
+            return overloaded_failure(raw, kind=kind, detail=detail)
+        if not detail.get("code") and not detail.get("message"):
             return failure
+        base_msg = failure.message.split(" — Muse: ", 1)[0]
         return UpstreamRefused(
-            format_muse_error(failure.message, detail),
+            format_muse_error(base_msg, detail),
             code=failure.code,
-            provider_code=detail["code"],
+            provider_code=detail.get("code"),
         )
 
     async def _settle_text_only(self, tab: Tab, st: dict[str, Any], kind: str,
@@ -1613,7 +1621,7 @@ class BrowserDriver(MuseDriver):
         """Wait out text-only replies; ask once, then probe links or refuse."""
         text = st.get("lastText", "")
         if not (st.get("agentCount", 0) > ctx["base_count"] and text
-                and not st.get("generating")):
+                and not st.get("generating") and not st.get("subagentWorking")):
             ctx["text_done_at"] = None
             return "continue", None
         if ctx["text_done_at"] is None:
@@ -1623,7 +1631,7 @@ class BrowserDriver(MuseDriver):
             # Fail fast once the error reply settles (no need to wait 90s or ask to attach).
             if settled < min(ctx["grace"], 3.0):
                 return "continue", None
-            if tab is not None and not failure.provider_code:
+            if tab is not None and failure.provider_code in (None, "weekly_limit", "quota_exceeded", "service_overloaded"):
                 failure = await self._enrich_muse_error(tab, failure)
             log.warning("%s failed with explicit upstream text error (%s%s)",
                         kind, failure.code,
@@ -1640,12 +1648,21 @@ class BrowserDriver(MuseDriver):
             return "continue", None
         if action == "link":
             return "link", {"src": payload, "kind": kind}
-        if kind == "image":
-            raise UpstreamRefused("Muse AI chỉ trả lời bằng chữ, chưa nhận được ảnh.",
-                                  code="image_not_generated")
-        if kind == "video":
-            raise UpstreamRefused("Muse AI chỉ trả lời bằng chữ, chưa nhận được video.",
-                                  code="video_not_generated")
+        if kind in ("image", "video"):
+            base_msg = (
+                "Muse AI chỉ trả lời bằng chữ, chưa nhận được ảnh."
+                if kind == "image"
+                else "Muse AI chỉ trả lời bằng chữ, chưa nhận được video."
+            )
+            detail = extract_muse_error(text)
+            failure = UpstreamRefused(
+                format_muse_error(base_msg, detail, raw_text=text),
+                code=f"{kind}_not_generated",
+                provider_code=detail.get("code"),
+            )
+            if tab is not None and failure.provider_code in (None, "weekly_limit", "quota_exceeded", "service_overloaded"):
+                failure = await self._enrich_muse_error(tab, failure)
+            raise failure
         message = "upstream replied with text only"
         raise UpstreamRefused(message)
 
@@ -1724,7 +1741,11 @@ class BrowserDriver(MuseDriver):
                     vid = await self._open_lazy_video(tab, att_idx)
                     if vid is not None:
                         return "fresh", vid
-        ctx["busy"] = bool(st.get("generating")) or self._has_pending_attachment(new_atts, kind)
+        ctx["busy"] = (
+            bool(st.get("generating"))
+            or bool(st.get("subagentWorking"))
+            or self._has_pending_attachment(new_atts, kind)
+        )
         # An attachment node for this kind is on the page but its (blob) src
         # has not loaded yet -> media is still finalising, keep waiting.
         if self._has_pending_attachment(new_atts, kind):
