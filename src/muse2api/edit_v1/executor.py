@@ -380,6 +380,7 @@ class EditExecutor(Protocol):
 
     async def execute(self, ctx: EditJobContext) -> EditExecutionResult: ...
     async def cancel(self, job_id: str) -> bool: ...
+    async def reset_and_verify_clean(self, account: Any) -> tuple[bool, dict[str, Any]]: ...
 
 
 class MockEditExecutor:
@@ -405,6 +406,17 @@ class MockEditExecutor:
     async def cancel(self, job_id: str) -> bool:
         self._cancelled.add(job_id)
         return True
+
+    async def reset_and_verify_clean(self, account: Any) -> tuple[bool, dict[str, Any]]:
+        account_ref = str(getattr(account, "id", account))
+        return True, {
+            "mode": "mock",
+            "account_ref": account_ref,
+            "sidebar_threads": 0,
+            "vm_media_library_gone": True,
+            "memory_clean": True,
+            "verified_at": int(time.time()),
+        }
 
     @staticmethod
     def _run_ffmpeg(args: list[str]) -> None:
@@ -768,6 +780,173 @@ class MuseCloudEditExecutor:
     async def cancel(self, job_id: str) -> bool:  # noqa: ARG002
         # Never fake a successful cancellation on Muse Cloud without confirmed stop.
         return False
+
+    async def reset_and_verify_clean(self, account: Any) -> tuple[bool, dict[str, Any]]:
+        """Execute verified Muse AI `Settings -> Data controls -> Reset Muse` flow and confirm wipe."""
+        from ..drivers.browser import dom
+
+        if account is None or not hasattr(account, "id"):
+            return False, {"mode": "muse_cloud", "error": "missing_muse_account"}
+
+        proof: dict[str, Any] = {
+            "mode": "muse_cloud",
+            "account_ref": str(account.id),
+            "steps": [],
+            "verified_at": int(time.time()),
+        }
+        try:
+            # 1. Guarantee full Settings hydration (proven requirement from live probe)
+            q_ok = False
+            for _ in range(3):
+                self.driver.forget_quota(account.id)
+                q = await self.driver.quota(account)
+                if isinstance(q, dict) and q.get("found"):
+                    q_ok = True
+                    break
+                await asyncio.sleep(2.5)
+            proof["steps"].append({"step": "hydrate_settings", "ok": q_ok})
+            if not q_ok:
+                return False, {**proof, "error": "settings_not_hydrated"}
+
+            tab = await self.driver._checkout(account)
+            try:
+                await self.driver._escape(tab)
+                await self.driver._click_js(tab, dom.QUOTA_SETTINGS_ENTRY)
+                await self.driver._click_js(tab, dom.QUOTA_MENU_ITEM)
+                for _ in range(20):
+                    await asyncio.sleep(0.5)
+                    txt = await tab.session.evaluate(dom.QUOTA_DIALOG_TEXT, timeout=5.0) or ""
+                    if "used" in txt.lower() or "plan" in txt.lower():
+                        break
+
+                # 2. Switch to Data controls
+                r_dc = await tab.session.evaluate("""(async () => {
+                  const vis = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+                  const dlg = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].find(vis);
+                  if (!dlg) return {ok: false};
+                  const b = [...dlg.querySelectorAll('button')].find(x => /data control/i.test(x.innerText || ''));
+                  if (!b) return {ok: false};
+                  b.click();
+                  for (let i = 0; i < 20; i++) {
+                    await new Promise(r => setTimeout(r, 300));
+                    if ((dlg.innerText || '').includes('Reset Muse')) return {ok: true};
+                  }
+                  return {ok: false};
+                })()""", await_promise=True, timeout=12.0)
+                proof["steps"].append({"step": "open_data_controls", "res": r_dc})
+                if not (isinstance(r_dc, dict) and r_dc.get("ok")):
+                    return False, {**proof, "error": "data_controls_failed"}
+
+                # 3. Click Reset Muse row
+                r_row = await tab.session.evaluate("""(async () => {
+                  const vis = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+                  const dlg = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].find(vis);
+                  if (!dlg) return {ok: false};
+                  const els = [...dlg.querySelectorAll('*')].filter(e => (e.innerText || '').trim() === 'Reset Muse');
+                  const leaf = els[els.length - 1];
+                  if (!leaf) return {ok: false};
+                  const row = leaf.closest('button,[role=button],a,[tabindex]') || leaf.parentElement || leaf;
+                  row.scrollIntoView({block: 'center'});
+                  row.click();
+                  await new Promise(r => setTimeout(r, 1200));
+                  const dlgs = [...document.querySelectorAll('[role=dialog],[role=alertdialog],[aria-modal=true]')].filter(vis);
+                  return {ok: dlgs.length >= 2};
+                })()""", await_promise=True, timeout=10.0)
+                proof["steps"].append({"step": "click_reset_muse", "res": r_row})
+                if not (isinstance(r_row, dict) and r_row.get("ok")):
+                    return False, {**proof, "error": "reset_dialog_not_opened"}
+
+                # 4. Fill Agent name & confirm Reset
+                r_conf = await tab.session.evaluate("""(async () => {
+                  const vis = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+                  const dlgs = [...document.querySelectorAll('[role=dialog],[role=alertdialog],[aria-modal=true]')].filter(vis);
+                  const top = dlgs[dlgs.length - 1];
+                  if (!top) return {ok: false};
+                  const inp = [...top.querySelectorAll('input')].find(vis);
+                  const getBtn = () => [...top.querySelectorAll('button,[role=button]')].filter(vis)
+                    .find(e => /^(reset muse|reset|confirm)$/i.test((e.innerText || '').trim()));
+                  const setVal = (el, val) => {
+                    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                    setter.call(el, val);
+                    el.dispatchEvent(new Event('input', {bubbles: true}));
+                    el.dispatchEvent(new Event('change', {bubbles: true}));
+                  };
+                  let matched = null;
+                  if (inp) {
+                    for (const w of ['Muse', 'muse', 'Hatch']) {
+                      setVal(inp, w);
+                      await new Promise(r => setTimeout(r, 250));
+                      const b = getBtn();
+                      if (b && !b.disabled) { matched = w; break; }
+                    }
+                  }
+                  const b = getBtn();
+                  if (!b || b.disabled) return {ok: false};
+                  b.click();
+                  return {ok: true, matched};
+                })()""", await_promise=True, timeout=12.0)
+                proof["steps"].append({"step": "confirm_reset_muse", "res": r_conf})
+                if not (isinstance(r_conf, dict) and r_conf.get("ok")):
+                    return False, {**proof, "error": "reset_confirm_failed"}
+
+                await asyncio.sleep(25.0)
+            finally:
+                await self.driver._checkin(tab)
+
+            # 5. Dispose BrowserContext & verify independently on a fresh context
+            for tb in list(self.driver._tabs.get(account.id, [])):
+                await self.driver._close_tab(tb)
+            self.driver._tabs.pop(account.id, None)
+            cid = self.driver._contexts.pop(account.id, None)
+            if cid:
+                await self.driver._dispose_context(cid)
+            self._uploaded_assets.clear()
+            await asyncio.sleep(4.0)
+
+            tab2 = await self.driver._checkout(account)
+            try:
+                await self.driver._new_thread(tab2)
+                await asyncio.sleep(2.0)
+                sb_count = await tab2.session.evaluate("""(() => {
+                  return [...document.querySelectorAll('a[href*="/thread/"]')]
+                    .filter(a => { const h = a.getAttribute('href') || ''; return h && !h.endsWith('/thread/new'); }).length;
+                })()""", timeout=5.0)
+                proof["sidebar_threads"] = int(sb_count or 0)
+                # Verify VM media_library & MEMORY.md are wiped
+                base = await self.driver._state(tab2)
+                base_count = base.get("agentCount", 0)
+                await self.driver._send(
+                    tab2,
+                    "Run `test ! -d /home/hatch/workspace/user/media_library && test ! -f /home/hatch/MEMORY.md && echo VM_CLEAN_VERIFIED || echo VM_DIRTY` and paste raw stdout.",
+                    wait=15.0,
+                )
+                last_text = ""
+                stable = 0
+                started = time.monotonic()
+                while time.monotonic() - started < 90.0:
+                    await asyncio.sleep(1.0)
+                    st = await self.driver._state(tab2)
+                    if st.get("agentCount", 0) <= base_count:
+                        continue
+                    txt = st.get("lastText", "")
+                    if txt != last_text:
+                        last_text = txt
+                        stable = 0
+                        continue
+                    if not st.get("generating") and not st.get("subagentWorking"):
+                        stable += 1
+                        if stable >= 5:
+                            break
+                vm_clean = "VM_CLEAN_VERIFIED" in last_text
+                proof["vm_clean"] = vm_clean
+                proof["vm_check_excerpt"] = last_text[:300]
+                verified = (proof["sidebar_threads"] == 0) and vm_clean
+                proof["verified_at"] = int(time.time())
+                return verified, proof
+            finally:
+                await self.driver._checkin(tab2)
+        except Exception as exc:
+            return False, {**proof, "error": f"{type(exc).__name__}: {exc}"}
 
     async def _download_stream(self, tab: Tab, url: str, dest: Path) -> None:
         res = await tab.session.evaluate(

@@ -2207,3 +2207,72 @@ class EditV1Service:
 
     def reaper_tick(self, *, now: float | None = None) -> dict[str, int]:
         return self.store.reaper_tick(now=now if now is not None else self._now())
+
+    async def reset_and_verify_clean_account(self, account_ref: str) -> dict[str, Any]:
+        """Run QUARANTINED -> CLEANING -> executor.reset_and_verify_clean -> VERIFIED_CLEAN -> AVAILABLE."""
+        acc = self.store.get_account(account_ref)
+        if acc is None:
+            raise EditV1Error(EditErrorCode.NOT_FOUND, f"Dedicated account '{account_ref}' not found.")
+        cur = acc["lifecycle_state"]
+        if cur == LifecycleState.QUARANTINED.value:
+            self.store.transition_cleanup(account_ref, LifecycleState.CLEANING, actor="admin")
+        elif cur != LifecycleState.CLEANING.value:
+            raise EditV1Error(
+                EditErrorCode.INVALID_REQUEST,
+                f"Account '{account_ref}' must be QUARANTINED or CLEANING to run reset-clean (current={cur}).",
+            )
+
+        reset_fn = getattr(self.executor, "reset_and_verify_clean", None)
+        if not callable(reset_fn):
+            self.store.transition_cleanup(
+                account_ref,
+                LifecycleState.QUARANTINED,
+                error_message="Active executor does not implement reset_and_verify_clean.",
+                actor="admin",
+            )
+            raise EditV1Error(
+                EditErrorCode.CLEANUP_FAILED,
+                "Active executor does not implement reset_and_verify_clean.",
+            )
+
+        muse_acc = self.account_resolver(account_ref) if self.account_resolver else None
+        target_arg = muse_acc if muse_acc is not None else account_ref
+        try:
+            verified, proof = await reset_fn(target_arg)
+        except Exception as exc:
+            self.store.transition_cleanup(
+                account_ref,
+                LifecycleState.QUARANTINED,
+                error_message=f"Reset Muse failed: {exc}",
+                actor="admin",
+            )
+            raise EditV1Error(
+                EditErrorCode.CLEANUP_FAILED,
+                f"Reset Muse & verification failed: {exc}",
+            ) from None
+
+        if not verified:
+            self.store.transition_cleanup(
+                account_ref,
+                LifecycleState.QUARANTINED,
+                error_message=str((proof or {}).get("reason") or "Independent clean verification returned False."),
+                actor="admin",
+            )
+            raise EditV1Error(
+                EditErrorCode.CLEANUP_FAILED,
+                "Account failed independent clean verification and remains QUARANTINED (CLEANUP_FAILED).",
+                details={"clean_proof": proof},
+            )
+
+        self.store.transition_cleanup(
+            account_ref,
+            LifecycleState.VERIFIED_CLEAN,
+            clean_proof=proof or {"verified": True},
+            actor="admin",
+        )
+        final_acc = self.store.transition_cleanup(
+            account_ref,
+            LifecycleState.AVAILABLE,
+            actor="admin",
+        )
+        return {"account": final_acc, "verified": True, "clean_proof": proof}

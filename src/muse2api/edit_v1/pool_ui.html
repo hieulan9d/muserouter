@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Muse Edit Pool — Quản trị Kho Tài khoản Dedicated (Local Only)</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131926;
+      --panel-2: #1a2234;
+      --border: #26314a;
+      --text: #e6edf7;
+      --muted: #8b9bb8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a855f7;
+      --cyan: #06b6d4;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 20px 24px 48px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 14px; padding-bottom: 16px; border-bottom: 1px solid var(--border);
+    }
+    .brand h1 { margin: 0; font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+    .pill-local {
+      font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
+      background: rgba(34, 197, 94, 0.14); color: var(--green); border: 1px solid rgba(34, 197, 94, 0.35);
+    }
+    .brand p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+    .auth-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    input, textarea, select {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 12px; font-size: 13px; outline: none;
+    }
+    input:focus, textarea:focus { border-color: var(--accent); }
+    button {
+      background: var(--accent); color: #fff; border: none; border-radius: 8px;
+      padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    button:hover { background: var(--accent-hover); }
+    button.secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
+    button.secondary:hover { border-color: var(--accent); }
+    button.warn { background: rgba(245, 158, 11, 0.16); color: var(--amber); border: 1px solid rgba(245, 158, 11, 0.35); }
+    button.ok { background: rgba(34, 197, 94, 0.16); color: var(--green); border: 1px solid rgba(34, 197, 94, 0.35); }
+    button.sm { padding: 5px 10px; font-size: 12px; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .cards {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px; margin: 18px 0;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+    }
+    .card .label { font-size: 12px; color: var(--muted); }
+    .card .val { font-size: 26px; font-weight: 700; margin-top: 4px; }
+    .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+    .tab-btn {
+      background: transparent; color: var(--muted); border: none; border-bottom: 2px solid transparent;
+      border-radius: 0; padding: 10px 16px; font-size: 14px; font-weight: 600;
+    }
+    .tab-btn.active { color: var(--text); border-bottom-color: var(--accent); }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .panel {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+      overflow-x: auto;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    }
+    .b-AVAILABLE, .b-OK, .b-VERIFIED_CLEAN { background: rgba(34, 197, 94, 0.16); color: var(--green); }
+    .b-ACTIVE, .b-RESERVED { background: rgba(59, 130, 246, 0.18); color: #60a5fa; }
+    .b-EXPIRED_GRACE, .b-CLEANING { background: rgba(245, 158, 11, 0.18); color: var(--amber); }
+    .b-QUARANTINED, .b-CLEANUP_FAILED, .b-AUTH_REQUIRED, .b-QUOTA_EXHAUSTED, .b-ACCOUNT_ERROR, .b-SUSPENDED {
+      background: rgba(239, 68, 68, 0.18); color: #f87171;
+    }
+    .form-grid { display: grid; gap: 14px; max-width: 720px; }
+    .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+    .field .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .field input, .field textarea { width: 100%; }
+    .toast {
+      margin-bottom: 14px; padding: 10px 14px; border-radius: 8px; font-size: 13px; display: none;
+    }
+    .toast.show { display: block; }
+    .toast.ok { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.35); color: #86efac; }
+    .toast.err { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <h1>Muse Edit Pool <span class="pill-local">LOCAL 127.0.0.1 ONLY</span></h1>
+        <p>Quản trị kho tài khoản Dedicated Edit V1 (tách biệt hoàn toàn khỏi Shared Pool &amp; chặn qua Cloudflare Tunnel)</p>
+      </div>
+      <div class="auth-bar">
+        <input id="adminKey" type="password" placeholder="Nhập Admin Key..." style="width:220px" />
+        <button class="secondary" onclick="saveKeyAndLoad()">Kết nối</button>
+        <button class="secondary" onclick="refreshAll()">Làm mới</button>
+        <button class="secondary" onclick="runReaper()">Chạy Reaper</button>
+      </div>
+    </header>
+
+    <div id="toast" class="toast"></div>
+
+    <div class="cards">
+      <div class="card"><div class="label">Tổng Dedicated</div><div class="val" id="c-total">-</div></div>
+      <div class="card"><div class="label">AVAILABLE (Sẵn sàng)</div><div class="val" style="color:var(--green)" id="c-avail">-</div></div>
+      <div class="card"><div class="label">ACTIVE (Đang thuê)</div><div class="val" style="color:#60a5fa" id="c-active">-</div></div>
+      <div class="card"><div class="label">EXPIRED_GRACE (7 ngày)</div><div class="val" style="color:var(--amber)" id="c-grace">-</div></div>
+      <div class="card"><div class="label">QUARANTINED (Cách ly)</div><div class="val" style="color:#f87171" id="c-quar">-</div></div>
+      <div class="card"><div class="label">CLEANUP_FAILED</div><div class="val" style="color:#f87171" id="c-fail">-</div></div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="list" onclick="switchTab('list')">1. Danh sách Kho Tài khoản Edit</button>
+      <button class="tab-btn" data-tab="import" onclick="switchTab('import')">2. Nạp Tài khoản Muse vào Kho Edit</button>
+      <button class="tab-btn" data-tab="audit" onclick="switchTab('audit')">3. Nhật ký Audit (đã che bí mật)</button>
+    </div>
+
+    <section id="tab-list" class="tab-panel active">
+      <div class="panel">
+        <table>
+          <thead>
+            <tr>
+              <th>Account Ref</th>
+              <th>Label</th>
+              <th>Lifecycle</th>
+              <th>Health</th>
+              <th>Gen</th>
+              <th>Clean</th>
+              <th>Lease hiện tại</th>
+              <th>Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="accRows">
+            <tr><td colspan="8" style="color:var(--muted)">Nhập Admin Key phía trên để tải danh sách kho Edit...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="tab-import" class="tab-panel">
+      <div class="panel">
+        <form id="importForm" class="form-grid" onsubmit="importAccount(event)">
+          <div class="field">
+            <label for="impLabel">Tên hiển thị (Label)</label>
+            <input id="impLabel" type="text" placeholder="VD: Dedicated Edit #02" required />
+          </div>
+          <div class="field">
+            <label for="impCookies">Cookies hoặc giá trị <code>hatch_sess</code></label>
+            <textarea id="impCookies" rows="5" placeholder='Dán JSON cookies (dict/list), chuỗi Cookie header "hatch_sess=...; ...", hoặc dán thẳng giá trị hatch_sess' required></textarea>
+            <div class="hint">Cookie được lưu cục bộ vào kho Dedicated của service này, không bao giờ hiển thị lại trên API hoặc log.</div>
+          </div>
+          <div class="field">
+            <label for="impProxy">Proxy ID (tùy chọn)</label>
+            <input id="impProxy" type="text" placeholder="Để trống nếu không gắn proxy cố định" />
+          </div>
+          <div class="field">
+            <label for="impRef">Account Ref cố định (tùy chọn)</label>
+            <input id="impRef" type="text" placeholder="Tự sinh acc_... nếu để trống" />
+          </div>
+          <div>
+            <button type="submit" id="impBtn">Nạp vào Kho Edit</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section id="tab-audit" class="tab-panel">
+      <div class="panel">
+        <table>
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>Actor</th>
+              <th>Action</th>
+              <th>Account</th>
+              <th>Transition</th>
+              <th>Support Code</th>
+              <th>Chi tiết (đã che)</th>
+            </tr>
+          </thead>
+          <tbody id="auditRows">
+            <tr><td colspan="7" style="color:var(--muted)">Chưa có dữ liệu audit...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const keyInput = document.getElementById('adminKey');
+    keyInput.value = sessionStorage.getItem('edit_pool_admin_key') || '';
+
+    function showToast(msg, isErr = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = 'toast show ' + (isErr ? 'err' : 'ok');
+    }
+
+    function authHeaders() {
+      const k = keyInput.value.trim();
+      return k ? { 'Authorization': 'Bearer ' + k, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
+    }
+
+    function saveKeyAndLoad() {
+      sessionStorage.setItem('edit_pool_admin_key', keyInput.value.trim());
+      refreshAll();
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
+      if (name === 'audit') loadAudit();
+    }
+
+    function fmtTs(ts) {
+      if (!ts) return '-';
+      try { return new Date(ts * 1000).toLocaleString('vi-VN'); } catch { return String(ts); }
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, { ...opts, headers: { ...authHeaders(), ...(opts.headers || {}) } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = (data.error && data.error.message) || data.detail || ('HTTP ' + res.status);
+        throw new Error(msg);
+      }
+      return data;
+    }
+
+    async function refreshAll() {
+      if (!keyInput.value.trim()) { showToast('Vui lòng nhập Admin Key trước.', true); return; }
+      try {
+        const inv = await api('/admin/edit/accounts');
+        document.getElementById('c-total').textContent = inv.total ?? 0;
+        document.getElementById('c-avail').textContent = (inv.by_lifecycle && inv.by_lifecycle.AVAILABLE) || 0;
+        document.getElementById('c-active').textContent = (inv.by_lifecycle && inv.by_lifecycle.ACTIVE) || 0;
+        document.getElementById('c-grace').textContent = (inv.by_lifecycle && inv.by_lifecycle.EXPIRED_GRACE) || 0;
+        document.getElementById('c-quar').textContent = (inv.by_lifecycle && inv.by_lifecycle.QUARANTINED) || 0;
+        document.getElementById('c-fail').textContent = (inv.by_health && inv.by_health.CLEANUP_FAILED) || 0;
+
+        const tbody = document.getElementById('accRows');
+        const list = inv.accounts || [];
+        if (!list.length) {
+          tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted)">Kho Dedicated Edit đang trống. Sang tab 2 để nạp tài khoản.</td></tr>';
+        } else {
+          tbody.innerHTML = list.map(a => {
+            const leaseHtml = a.lease
+              ? `<div class="mono">${a.lease.customer_ref_masked || '-'} · ${a.lease.status}</div><div style="color:var(--muted);font-size:11px">Hết hạn: ${fmtTs(a.lease.expires_at)}</div>`
+              : '<span style="color:var(--muted)">Trống</span>';
+            const btns = [];
+            if (a.lifecycle_state === 'QUARANTINED' || a.lifecycle_state === 'CLEANING') {
+              btns.push(`<button class="sm warn" onclick="resetClean('${a.account_ref}')">Reset Muse &amp; Verify Clean</button>`);
+            }
+            if (a.lifecycle_state === 'VERIFIED_CLEAN') {
+              btns.push(`<button class="sm ok" onclick="promoteAvailable('${a.account_ref}')">Promote Available</button>`);
+            }
+            if (a.health_state !== 'OK') {
+              btns.push(`<button class="sm secondary" onclick="markOk('${a.account_ref}')">Mark OK</button>`);
+            }
+            return `<tr>
+              <td class="mono">${a.account_ref}</td>
+              <td>${a.label || '-'}</td>
+              <td><span class="badge b-${a.lifecycle_state}">${a.lifecycle_state}</span></td>
+              <td><span class="badge b-${a.health_state}">${a.health_state}</span></td>
+              <td class="mono">${a.generation}</td>
+              <td>${a.clean_verified ? '<span style="color:var(--green)">✓ Sạch</span>' : '<span style="color:var(--muted)">Chưa</span>'}</td>
+              <td>${leaseHtml}</td>
+              <td><div class="actions">${btns.join('') || '<span style="color:var(--muted)">-</span>'}</div></td>
+            </tr>`;
+          }).join('');
+        }
+        await loadAudit();
+      } catch (e) {
+        showToast('Lỗi tải kho Edit: ' + e.message, true);
+      }
+    }
+
+    async function loadAudit() {
+      if (!keyInput.value.trim()) return;
+      try {
+        const res = await api('/admin/edit/audit-logs?limit=50');
+        const rows = res.data || [];
+        const tbody = document.getElementById('auditRows');
+        if (!rows.length) {
+          tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted)">Chưa có bản ghi audit.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map(r => `<tr>
+          <td class="mono">${fmtTs(r.ts)}</td>
+          <td>${r.actor}</td>
+          <td class="mono">${r.action}</td>
+          <td class="mono">${r.account_ref || '-'}</td>
+          <td class="mono">${r.from_state || '-'} → ${r.to_state || '-'}</td>
+          <td class="mono">${r.support_code}</td>
+          <td class="mono" style="max-width:300px;word-break:break-all">${r.detail ? JSON.stringify(r.detail) : '-'}</td>
+        </tr>`).join('');
+      } catch (e) {
+        showToast('Lỗi tải audit: ' + e.message, true);
+      }
+    }
+
+    async function importAccount(ev) {
+      ev.preventDefault();
+      const btn = document.getElementById('impBtn');
+      btn.disabled = true;
+      try {
+        const body = {
+          label: document.getElementById('impLabel').value.trim(),
+          cookies: document.getElementById('impCookies').value.trim(),
+          proxy_id: document.getElementById('impProxy').value.trim(),
+        };
+        const ref = document.getElementById('impRef').value.trim();
+        if (ref) body.account_ref = ref;
+        const res = await api('/admin/edit/accounts/import', { method: 'POST', body: JSON.stringify(body) });
+        showToast('Đã nạp tài khoản ' + res.account.account_ref + ' vào Kho Edit (AVAILABLE).');
+        document.getElementById('importForm').reset();
+        switchTab('list');
+        await refreshAll();
+      } catch (e) {
+        showToast('Nạp tài khoản thất bại: ' + e.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function resetClean(ref) {
+      if (!confirm('Xác nhận chạy Reset Muse & Verify Clean cho ' + ref + '?')) return;
+      try {
+        showToast('Đang chạy Reset Muse & Verify Clean cho ' + ref + '...');
+        const res = await api('/admin/edit/accounts/' + encodeURIComponent(ref) + '/reset-clean', { method: 'POST' });
+        showToast('Reset & Verify Clean THÀNH CÔNG cho ' + ref + ' → ' + res.account.lifecycle_state);
+        await refreshAll();
+      } catch (e) {
+        showToast('Reset Clean thất bại: ' + e.message, true);
+        await refreshAll();
+      }
+    }
+
+    async function promoteAvailable(ref) {
+      try {
+        await api('/admin/edit/accounts/' + encodeURIComponent(ref) + '/cleanup', {
+          method: 'POST', body: JSON.stringify({ target: 'AVAILABLE' }),
+        });
+        showToast('Đã chuyển ' + ref + ' sang AVAILABLE.');
+        await refreshAll();
+      } catch (e) {
+        showToast('Lỗi Promote: ' + e.message, true);
+      }
+    }
+
+    async function markOk(ref) {
+      try {
+        await api('/admin/edit/accounts/' + encodeURIComponent(ref) + '/health', {
+          method: 'PATCH', body: JSON.stringify({ health_state: 'OK', reason: 'operator_recovered' }),
+        });
+        showToast('Đã đặt health_state=OK cho ' + ref);
+        await refreshAll();
+      } catch (e) {
+        showToast('Lỗi Mark OK: ' + e.message, true);
+      }
+    }
+
+    async function runReaper() {
+      try {
+        const res = await api('/admin/edit/reaper', { method: 'POST' });
+        showToast('Reaper hoàn tất: ' + JSON.stringify(res.reaper));
+        await refreshAll();
+      } catch (e) {
+        showToast('Lỗi Reaper: ' + e.message, true);
+      }
+    }
+
+    if (keyInput.value.trim()) refreshAll();
+  </script>
+</body>
+</html>

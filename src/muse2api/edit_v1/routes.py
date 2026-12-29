@@ -7,12 +7,14 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
+from ..accounts.model import Account
 from ..api.deps import get_services, require_admin_key, require_edit_v1_key
 from ..services.container import Services
+from ..upstream.muse import missing_session_cookies
 from .models import (
     BindingRef,
     EditErrorCode,
@@ -23,6 +25,30 @@ from .models import (
 )
 from .service import EditV1Service
 
+_PROXY_HEADERS: tuple[str, ...] = (
+    "cf-connecting-ip",
+    "x-forwarded-for",
+    "x-real-ip",
+    "cf-ray",
+)
+_LOCAL_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+_POOL_UI_PATH = Path(__file__).resolve().with_name("pool_ui.html")
+
+
+def _require_local_loopback(request: Request) -> None:
+    """Strictly restrict local Edit Pool UI and Admin APIs to loopback (127.0.0.1).
+
+    Rejects with HTTP 404 if ANY reverse-proxy/Cloudflare Tunnel header is present
+    or if the peer IP is not loopback.
+    """
+    for header_name in _PROXY_HEADERS:
+        if request.headers.get(header_name):
+            raise HTTPException(status_code=404, detail="Not Found")
+    host = (request.client.host if request.client else "").strip().lower()
+    if host not in _LOCAL_HOSTS:
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 router = APIRouter(
     prefix="/v1/edit",
     tags=["edit-v1"],
@@ -32,7 +58,12 @@ router = APIRouter(
 admin_router = APIRouter(
     prefix="/admin/edit",
     tags=["admin-edit-v1"],
-    dependencies=[Depends(require_admin_key)],
+    dependencies=[Depends(_require_local_loopback), Depends(require_admin_key)],
+)
+
+ui_router = APIRouter(
+    tags=["admin-edit-v1-ui"],
+    dependencies=[Depends(_require_local_loopback)],
 )
 
 _STREAM_CHUNK_BYTES = 256 * 1024
@@ -495,6 +526,133 @@ class AdminCleanupTransition(BaseModel):
     target: LifecycleState
     clean_proof: dict[str, Any] | str | None = Field(default=None)
     error_message: str | None = Field(default=None, max_length=500)
+
+
+class AdminAccountImport(BaseModel):
+    label: str = Field(default="", max_length=200)
+    cookies: dict[str, str] | list[dict[str, Any]] | str
+    proxy_id: str = Field(default="", max_length=128)
+    account_ref: str | None = Field(default=None, max_length=128)
+
+
+def _parse_import_cookies(raw: dict[str, str] | list[dict[str, Any]] | str) -> tuple[dict[str, str], dict[str, int]]:
+    """Parse dict, cookie-export list, raw Cookie header string, or plain hatch_sess value."""
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            raise EditV1Error(EditErrorCode.INVALID_REQUEST, "cookies must not be empty.")
+        if text.startswith("{") or text.startswith("["):
+            try:
+                parsed_json = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise EditV1Error(EditErrorCode.INVALID_REQUEST, f"Invalid cookies JSON: {exc}") from None
+            if isinstance(parsed_json, (dict, list)):
+                return _parse_import_cookies(parsed_json)
+            raise EditV1Error(EditErrorCode.INVALID_REQUEST, "Invalid cookies JSON structure.")
+        if "=" in text:
+            cookies: dict[str, str] = {}
+            for part in text.split(";"):
+                item = part.strip()
+                if not item or "=" not in item:
+                    continue
+                k, _, v = item.partition("=")
+                k, v = k.strip(), v.strip()
+                if k and v:
+                    cookies[k] = v
+            return cookies, {}
+        return {"hatch_sess": text}, {}
+    if isinstance(raw, dict):
+        return {str(k).strip(): str(v).strip() for k, v in raw.items() if str(k).strip() and str(v).strip()}, {}
+    if isinstance(raw, list):
+        cookies_out: dict[str, str] = {}
+        expires_out: dict[str, int] = {}
+        for entry in raw:
+            if not isinstance(entry, dict) or not entry.get("name"):
+                raise EditV1Error(EditErrorCode.INVALID_REQUEST, "Each cookie list entry must have 'name' and 'value'.")
+            name = str(entry["name"]).strip()
+            val = str(entry.get("value", "")).strip()
+            if name and val:
+                cookies_out[name] = val
+                if entry.get("expirationDate") is not None:
+                    try:
+                        expires_out[name] = int(float(entry["expirationDate"]))
+                    except (TypeError, ValueError):
+                        pass
+        return cookies_out, expires_out
+    raise EditV1Error(EditErrorCode.INVALID_REQUEST, "Unsupported cookies format.")
+
+
+@ui_router.get("/edit-pool", response_class=HTMLResponse)
+async def edit_pool_ui() -> HTMLResponse:
+    html = _POOL_UI_PATH.read_text(encoding="utf-8")
+    return HTMLResponse(
+        html,
+        headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"},
+    )
+
+
+@admin_router.post("/accounts/import", status_code=201)
+async def admin_import_edit_account(
+    body: AdminAccountImport,
+    svc: Annotated[Services, Depends(get_services)],
+) -> JSONResponse:
+    """Import a dedicated Muse account into local accounts.json (pool='dedicated') + edit_v1.db."""
+    try:
+        cookies, cookie_expires = _parse_import_cookies(body.cookies)
+        missing = missing_session_cookies(cookies)
+        if missing:
+            raise EditV1Error(
+                EditErrorCode.INVALID_REQUEST,
+                f"Missing required session cookie(s): {', '.join(missing)}.",
+            )
+        acc_kwargs: dict[str, Any] = {
+            "label": body.label.strip(),
+            "cookies": cookies,
+            "cookie_expires": cookie_expires,
+            "enabled": True,
+            "proxy_id": body.proxy_id.strip(),
+            "pool": "dedicated",
+        }
+        if body.account_ref and body.account_ref.strip():
+            acc_kwargs["id"] = body.account_ref.strip()
+        acc = Account(**acc_kwargs)
+        await svc.pool.upsert(acc)
+        row = _edit_service(svc).store.register_account(
+            acc.id,
+            label=acc.label,
+            proxy_id=acc.proxy_id,
+            lifecycle_state=LifecycleState.AVAILABLE,
+            health_state=HealthState.OK,
+            clean_verified=True,
+        )
+        return JSONResponse(
+            {
+                "account": {
+                    "account_ref": row["account_ref"],
+                    "label": row["label"],
+                    "lifecycle_state": row["lifecycle_state"],
+                    "health_state": row["health_state"],
+                    "clean_verified": row["clean_verified_at"] is not None,
+                    "proxy_id": row["proxy_id"],
+                }
+            },
+            status_code=201,
+        )
+    except EditV1Error as exc:
+        return _error_response(exc)
+
+
+@admin_router.post("/accounts/{account_ref}/reset-clean")
+async def admin_reset_clean_edit_account(
+    account_ref: str,
+    svc: Annotated[Services, Depends(get_services)],
+) -> JSONResponse:
+    """Run QUARANTINED -> CLEANING -> Reset Muse & Verify Clean -> VERIFIED_CLEAN -> AVAILABLE."""
+    try:
+        res = await _edit_service(svc).reset_and_verify_clean_account(account_ref)
+        return JSONResponse(res, status_code=200)
+    except EditV1Error as exc:
+        return _error_response(exc)
 
 
 @admin_router.get("/accounts")

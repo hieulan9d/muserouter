@@ -1283,10 +1283,9 @@ def test_release_edit_only_service_mode_blocks_admin_and_shared(tmp_path: Path) 
         assert client.get("/healthz").status_code == 200
         assert client.get("/v1/edit/capabilities", headers=hdr).status_code == 200
 
-        # ALL admin and shared routes return 404 (not mounted)
+        # Shared admin & shared routes return 404; /admin/edit/* and /edit-pool return 404 via Cloudflare/proxy headers
         for method, path in [
             ("GET", "/admin/accounts"),
-            ("GET", "/admin/edit/accounts"),
             ("POST", "/v1/chat/completions"),
             ("POST", "/v1/images/generations"),
             ("POST", "/v1/videos"),
@@ -1294,6 +1293,11 @@ def test_release_edit_only_service_mode_blocks_admin_and_shared(tmp_path: Path) 
         ]:
             resp = client.request(method, path, headers=admin_hdr)
             assert resp.status_code == 404, f"Expected 404 on {method} {path} in edit_only_service mode, got {resp.status_code}"
+
+        # Through Cloudflare Tunnel / reverse proxy, /admin/edit/* and /edit-pool MUST return 404
+        for cf_hdr in ({"CF-Connecting-IP": "1.2.3.4"}, {"X-Forwarded-For": "1.2.3.4"}):
+            assert client.get("/edit-pool", headers=cf_hdr).status_code == 404
+            assert client.get("/admin/edit/accounts", headers={**admin_hdr, **cf_hdr}).status_code == 404
 
         # Admin-test-only gate rejects public_customer=True with 403 OPERATION_FORBIDDEN
         r_pub = client.post("/v1/edit/accounts/reserve", headers=hdr, json={
@@ -1558,3 +1562,68 @@ def test_pre_exec_blocks_skill_mutation_external_url_and_shell(tmp_path: Path) -
 
         # Executor MUST NEVER have been invoked!
         assert exec_calls[0] == 0
+
+
+# ------------------------------------------------------------------ 23. Local /edit-pool UI, Import & Reset-Clean APIs
+def test_edit_pool_ui_loopback_guard_import_and_reset_clean(tmp_path: Path) -> None:
+    app, svc = _create_staging_app(tmp_path)
+    with TestClient(app) as client:
+        admin_hdr = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
+        edit_key, _ = _setup_keys_and_accounts(client, [])
+        edit_hdr = {"Authorization": f"Bearer {edit_key}"}
+
+        # 1. GET /edit-pool returns 200 HTML locally, 404 with CF-Connecting-IP or X-Forwarded-For
+        r_ui = client.get("/edit-pool")
+        assert r_ui.status_code == 200
+        assert "text/html" in r_ui.headers.get("content-type", "")
+        assert "Muse Edit Pool" in r_ui.text
+
+        for bad_hdr in (
+            {"CF-Connecting-IP": "203.0.113.10"},
+            {"X-Forwarded-For": "203.0.113.10"},
+            {"X-Real-IP": "203.0.113.10"},
+            {"CF-Ray": "8abcdef123456789-SGN"},
+        ):
+            assert client.get("/edit-pool", headers=bad_hdr).status_code == 404
+            assert client.get("/admin/edit/accounts", headers={**admin_hdr, **bad_hdr}).status_code == 404
+
+        # 2. POST /admin/edit/accounts/import adds dedicated account -> accounts.json + edit_v1.db, never echoes cookies
+        cap_before = client.get("/v1/edit/capabilities", headers=edit_hdr).json()["data"]["available_accounts"]
+        secret_sess = "super_secret_hatch_sess_token_9999"
+        r_imp = client.post(
+            "/admin/edit/accounts/import",
+            headers=admin_hdr,
+            json={
+                "label": "Dedicated Import 01",
+                "cookies": f"hatch_sess={secret_sess}; hatch_gw=abc",
+                "proxy_id": "",
+            },
+        )
+        assert r_imp.status_code == 201, r_imp.text
+        assert secret_sess not in r_imp.text  # NEVER echoes raw cookies
+        acc_ref = r_imp.json()["account"]["account_ref"]
+        assert r_imp.json()["account"]["lifecycle_state"] == "AVAILABLE"
+
+        # Verify pool="dedicated" saved in isolated data_dir/accounts.json and available_accounts incremented by +1
+        saved_accounts = json.loads((tmp_path / "data" / "accounts.json").read_text(encoding="utf-8"))
+        matched = [a for a in saved_accounts if a["id"] == acc_ref]
+        assert len(matched) == 1 and matched[0]["pool"] == "dedicated"
+        cap_after = client.get("/v1/edit/capabilities", headers=edit_hdr).json()["data"]["available_accounts"]
+        assert cap_after == cap_before + 1
+
+        # 3. Lifecycle to QUARANTINED, then POST /admin/edit/accounts/{ref}/reset-clean -> CLEANING -> VERIFIED_CLEAN -> AVAILABLE
+        bind = _reserve_and_bind(client, edit_key, customer_ref="cus_rc_1", order_ref="ord_rc_1", expires_at=time.time() + 86400)
+        assert bind["account_ref"] == acc_ref
+        st_v = client.get("/v1/edit/accounts/status", headers=_binding_headers(bind, api_key=edit_key)).json()["data"]["version"]
+        r_rel = client.post("/v1/edit/accounts/release", headers=edit_hdr, json={
+            "contract_version": 1, "binding": bind, "idempotency_key": "rc-rel-1",
+            "payload": {"reason": "test_quarantine", "expected_version": st_v},
+        })
+        assert r_rel.status_code == 200 and r_rel.json()["state"] == "QUARANTINED"
+
+        r_clean = client.post(f"/admin/edit/accounts/{acc_ref}/reset-clean", headers=admin_hdr)
+        assert r_clean.status_code == 200, r_clean.text
+        cleaned = r_clean.json()
+        assert cleaned["verified"] is True
+        assert cleaned["account"]["lifecycle_state"] == "AVAILABLE"
+        assert cleaned["clean_proof"] is not None
