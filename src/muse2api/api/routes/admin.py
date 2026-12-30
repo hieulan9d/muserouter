@@ -26,6 +26,7 @@ from ...accounts.keepalive import renew_account
 from ...accounts.model import Account, AccountStatus
 from ...accounts.pool import AccountPool
 from ...accounts.proxy_store import ProxyEntry
+from ...accounts.video_recovery import check_account_video_recovery, is_quota_limited
 from ...auth.keys import ApiKey
 from ...core.image_checks import DEFAULT_WEEKLY_COOLDOWN_S, parse_reset_timestamp
 from ...core.models import resolve_model
@@ -462,6 +463,62 @@ async def account_quota(account_id: str,
                 acc.last_error = None
         await svc.pool.persist()
         return {"account_id": acc.id, "quota": acc.meta["quota"]}
+
+
+@router.post("/accounts/video-recovery")
+async def bulk_video_recovery(
+    svc: Annotated[Services, Depends(get_services)],
+    *,
+    only_limited: bool = True,
+) -> dict[str, Any]:
+    """Ask Muse for the rolling 7-day video recovery time across quota-limited accounts."""
+    now = time.time()
+    targets = [
+        acc for acc in svc.pool.all()
+        if acc.enabled and acc.status != AccountStatus.INVALID
+        and (not only_limited or is_quota_limited(acc, now=now))
+    ]
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    for acc in targets:
+        try:
+            rec = await check_account_video_recovery(svc.pool, svc.driver, acc, automatic=False)
+            results.append({
+                "account_id": acc.id,
+                "label": acc.label or acc.id,
+                "video_recovery": rec,
+                "cooldown_until": acc.cooldown_until,
+                "status": acc.status.value,
+            })
+        except Exception as exc:
+            errors.append({
+                "account_id": acc.id,
+                "label": acc.label or acc.id,
+                "error": str(exc),
+            })
+    return {
+        "total": len(targets),
+        "checked": len(results),
+        "found": sum(1 for r in results if r["video_recovery"].get("found")),
+        "results": results,
+        "errors": errors,
+    }
+
+
+@router.post("/accounts/{account_id}/video-recovery")
+async def account_video_recovery(
+    account_id: str,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    """Ask Muse when the first video in the rolling 7-day window drops off and sync cooldown."""
+    acc = _get(svc, account_id)
+    rec = await check_account_video_recovery(svc.pool, svc.driver, acc, automatic=False)
+    return {
+        "account_id": acc.id,
+        "video_recovery": rec,
+        "cooldown_until": acc.cooldown_until,
+        "status": acc.status.value,
+    }
 
 
 # ---- 1-click browser login ----

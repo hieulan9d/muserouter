@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from . import __version__
 from .accounts import AccountStatus
 from .accounts.keepalive import keepalive_loop
+from .accounts.video_recovery import video_recovery_loop
 from .api.middleware import MediaBodyLimit, MediaBodyTooLarge, RequestLogMiddleware
 from .api.routes import build_router
 from .config import Settings, get_settings
@@ -144,13 +145,18 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
             keepalive = asyncio.create_task(
                 keepalive_loop(services.pool, services.driver, settings.keepalive_interval),
             )
+        video_recovery = None
+        if services.driver.name != "mock":
+            video_recovery = asyncio.create_task(
+                video_recovery_loop(services.pool, services.driver),
+            )
         await services.license.start_loop()
         log.info("muse2api %s ready (driver=%s)", __version__, services.driver.name)
         try:
             yield
         finally:
             await services.license.stop_loop()
-            for bg in (probes, keepalive, housekeeping):
+            for bg in (probes, keepalive, video_recovery, housekeeping):
                 if bg:
                     bg.cancel()
                     with contextlib.suppress(asyncio.CancelledError):

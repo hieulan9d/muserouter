@@ -241,6 +241,16 @@ tr.builtin td:first-child b { font-family: var(--mono); font-size: 12.5px; }
 .reason.session-off { background: var(--panel-2); color: var(--muted); }
 .acc-actions { display: flex; gap: 6px; padding: 9px 14px 10px 16px; border-top: 1px solid var(--border); margin-top: auto; flex-wrap: wrap; }
 .acc-actions .spacer { flex: 1; }
+.acc.is-compact .acc-extra { display: none; }
+.acc:not(.is-compact) .acc-compact-meta { display: none; }
+.acc-compact-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 14px 10px 16px; font-size: 12px; color: var(--muted); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.acc-compact-meta .f { color: var(--err); }
+.acc-collapse-btn { border: 1px solid var(--border); background: transparent; color: var(--muted); border-radius: 6px; width: 22px; height: 22px; padding: 0; line-height: 20px; text-align: center; cursor: pointer; font-size: 11px; flex: none; }
+.acc-collapse-btn:hover { background: var(--panel-2); color: var(--text); }
+.video-recovery { margin: 0 14px 10px 16px; border-radius: 8px; padding: 7px 10px; font-size: 12px; line-height: 1.4; background: var(--panel-2); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 3px; }
+.video-recovery .vr-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.video-recovery .vr-time { font-family: var(--mono); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--warn); }
+.video-recovery .vr-note { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Session health belongs to the existing pool, not a second dashboard. */
 #pool-accounts { grid-template-columns: repeat(6,minmax(0,1fr)); }
 .pool-tab { text-align: left; cursor: pointer; line-height: 1.3; }
@@ -828,6 +838,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
             <button class="btn primary" id="acc-browser-login" type="button">+ Đăng nhập Muse</button>
             <button class="btn primary" id="gem-add" type="button" hidden>+ Đăng nhập Gemini</button>
             <a class="btn" href="#cookie" style="text-decoration:none;color:inherit">Thêm tài khoản</a>
+            <button class="btn" id="acc-video-recovery-all" type="button" title="Hỏi Muse mốc video đầu tiên trong cửa sổ 7 ngày trượt cho tất cả tài khoản đang hết hạn mức và đồng bộ cooldown">⏱ Kiểm tra giờ hồi video</button>
             <button class="btn primary" id="acc-keepalive" type="button">Keep-alive tất cả</button>
           </div>
         </div>
@@ -862,6 +873,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           <div class="summary" id="acc-summary"></div>
           <label><input type="search" id="acc-search" placeholder="Tìm theo tên hoặc mã tài khoản" aria-label="Tìm tên tài khoản" maxlength="120" autocomplete="off" aria-controls="accounts"></label>
           <span id="acc-shown" role="status"></span>
+          <button type="button" class="btn sm" id="acc-compact-toggle" aria-pressed="false" title="Thu gọn hoặc mở rộng toàn bộ thẻ tài khoản">Thu gọn thẻ</button>
           <button type="button" class="btn sm" id="acc-clear" hidden>Xóa bộ lọc</button>
         </div>
         <div class="cards" id="accounts"></div>
@@ -2288,12 +2300,90 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     }
   }
 
+  const ACC_COMPACT_KEY = "muserouter_acc_compact";
+  let accCompact = false;
+  try { accCompact = localStorage.getItem(ACC_COMPACT_KEY) === "1"; } catch {}
+  const accCardFlip = new Set();
+  function isCardCompact(id) {
+    return accCompact ? !accCardFlip.has(id) : accCardFlip.has(id);
+  }
+  function syncCompactButton() {
+    const btn = $("#acc-compact-toggle");
+    if (!btn) return;
+    btn.setAttribute("aria-pressed", String(accCompact));
+    btn.textContent = accCompact ? "Mở rộng thẻ" : "Thu gọn thẻ";
+  }
+  syncCompactButton();
+  $("#acc-compact-toggle").addEventListener("click", () => {
+    accCompact = !accCompact;
+    accCardFlip.clear();
+    try { localStorage.setItem(ACC_COMPACT_KEY, accCompact ? "1" : "0"); } catch {}
+    syncCompactButton();
+    renderAccounts();
+  });
+
+  function compactSummary(a) {
+    const q = (a.meta && a.meta.quota) || {};
+    const weekly = q.weekly_used_pct != null ? q.weekly_used_pct
+      : q.messages_limit ? Math.round(q.messages_used / q.messages_limit * 100) : null;
+    const ts = cookieExpiry(a);
+    let cookieBadge = "";
+    if (ts != null) {
+      const days = (ts - now()) / 86400;
+      const cls = days <= 1 ? "b-err" : days < 3 ? "b-warn" : "b-mute";
+      const left = days <= 0 ? "cookie hết hạn" : days < 1 ? `cookie ${Math.max(1, Math.floor(days * 24))}g` : `cookie ${days.toFixed(1)}d`;
+      cookieBadge = `<span class="badge plain ${cls}">${left}</span>`;
+    }
+    const failPart = a.fail_count ? `<span class="f">Lỗi ${fmtNum(a.fail_count)}</span>` : `Lỗi 0`;
+    const qPart = weekly != null ? `<span>Tuần ${esc(weekly)}%</span>` : "";
+    return `<div class="acc-compact-meta">
+      <span>OK ${fmtNum(a.success_count)} · ${failPart}</span>
+      ${qPart}
+      ${cookieBadge}
+    </div>`;
+  }
+
+  function videoRecoveryLine(a, t) {
+    const vr = a.meta && a.meta.video_recovery;
+    if (!vr || typeof vr !== "object") return "";
+    const tip = vr.reply ? `${vr.reply}${vr.checked_at ? ` (Kiểm tra ${ago(vr.checked_at)})` : ""}` : "";
+    if (vr.found && Number.isFinite(vr.recover_at)) {
+      if (vr.recover_at > t) {
+        return `<div class="video-recovery" title="${esc(tip)}">
+          <div class="vr-top">
+            <span class="badge plain b-warn">Hồi video (7 ngày)</span>
+            <span class="vr-time" data-until="${esc(vr.recover_at)}">${esc(countdown(vr.recover_at - t))}</span>
+          </div>
+          <div class="vr-note">Dự kiến sau ${esc(whenVi(vr.recover_at))}${vr.first_video_at ? ` · video đầu ${esc(whenVi(vr.first_video_at))}` : ""}</div>
+        </div>`;
+      }
+      return `<div class="video-recovery" title="${esc(tip)}">
+        <div class="vr-top">
+          <span class="badge plain b-ok">Đã qua mốc 7 ngày</span>
+          <span class="muted" style="font-size:11.5px">${esc(whenVi(vr.recover_at))}</span>
+        </div>
+        <div class="vr-note">Có thể đã có lại lượt tạo video${vr.checked_at ? ` · kiểm tra ${esc(ago(vr.checked_at))}` : ""}</div>
+      </div>`;
+    }
+    if (vr.no_videos) {
+      return `<div class="video-recovery" title="${esc(tip)}">
+        <div class="vr-top"><span class="badge plain b-mute">Chưa có video 7 ngày</span></div>
+        <div class="vr-note">${esc(vr.reply || "Không thấy video nào trong cửa sổ 7 ngày")}</div>
+      </div>`;
+    }
+    return `<div class="video-recovery" title="${esc(tip)}">
+      <div class="vr-top"><span class="badge plain b-mute">Chưa rõ giờ hồi video</span></div>
+      <div class="vr-note">${esc(vr.reply || "Không trích xuất được mốc thời gian")}</div>
+    </div>`;
+  }
+
   function accountCard(a) {
     const t = poolClock(), s = accState(a, t);
     const phase = a.readiness && Object.hasOwn(a.readiness,"video_ready") ? probePhase(a,t) : null;
     const cooling = s.key === "quota" || s.key === "cooling";
     const name = a.label || a.id;
-    return `<article class="panel acc s-${s.key}" data-id="${esc(a.id)}" data-phase="${phase?.phase || ""}">
+    const compact = isCardCompact(a.id);
+    return `<article class="panel acc s-${s.key}${compact ? " is-compact" : ""}" data-id="${esc(a.id)}" data-phase="${phase?.phase || ""}">
       <div class="acc-top">
         <div class="grow">
           <div class="name" title="${esc(name)}">${esc(name)}</div>
@@ -2302,36 +2392,42 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <div class="acc-badges">
           ${priorityBadge(a)}
           <span class="badge ${phase?.badge || s.badge}">${esc(phase?.label || s.label)}</span>
+          <button type="button" class="acc-collapse-btn" data-act="card-collapse" aria-expanded="${String(!compact)}" title="${compact ? "Mở rộng chi tiết" : "Thu gọn thẻ"}">${compact ? "▸" : "▾"}</button>
         </div>
       </div>
-      ${phase ? probePanel(a,t,poolView.open.has(a.id),poolView.pending.has(a.id)) : ""}
-      <dl class="metrics">
-        <div><dt>Succeeded</dt><dd>${fmtNum(a.success_count)}</dd></div>
-        <div><dt>Failed</dt><dd>${a.fail_count ? `<span class="f">${fmtNum(a.fail_count)}</span>` : "0"}</dd></div>
-        <div><dt>Last used</dt><dd title="${esc(fullTime(a.last_used_at))}" data-ago="${esc(a.last_used_at || 0)}">${esc(ago(a.last_used_at))}</dd></div>
-      </dl>
+      ${compactSummary(a)}
       ${cooling ? `<div class="cooldown">
           <span class="t" data-until="${esc(a.cooldown_until)}">${esc(countdown(a.cooldown_until - t))}</span>
           <span class="w"><b>${s.key === "quota" ? "Hết hạn mức (tạm nghỉ)" : "Đang tạm nghỉ"}</b>Mở lại lúc ${esc((a.cooldown_until - t) > 18 * 3600 ? fullTime(a.cooldown_until) : new Date(a.cooldown_until * 1000).toLocaleTimeString([], {hour12: false}))}</span>
         </div>` : ""}
-      ${a.last_error ? `<div class="reason" title="${esc(a.last_error)}">${esc(a.last_error)}</div>` : ""}
-      ${historySection(a)}
-      ${infoSection(a)}
-      ${a.meta && a.meta.vm_wake_ok != null && a.meta.vm_state_after !== "UNKNOWN" ? `<div class="cookie-exp" title="VM wake: ${esc(a.meta.vm_state_after || "")}">
-        <span class="badge plain ${a.meta.vm_wake_ok ? "b-ok" : "b-err"}">${a.meta.vm_wake_ok ? "VM running" : "VM chưa sẵn sàng"}</span>
-        ${a.meta.vm_state_after ? `<span>${esc(a.meta.vm_state_after)}</span>` : ""}
-      </div>` : ""}
-      ${a.readiness ? "" : sessionLine(a)}
-      ${priorityRow(a)}
-      ${proxyRow(a)}
-      ${videoTestLine(a)}
-      ${phase ? "" : accountReadiness(a)}
-      ${accountMedia(a)}
-      ${s.key !== "disabled" && (a.last_error || ["invalid","quota","cooling"].includes(s.key)) ? `<div class="acc-reset"><button class="btn sm ghost" type="button" data-act="reset" title="Xóa trạng thái lỗi và thời gian nghỉ; không xác minh được phiên bằng thao tác này">Bỏ trạng thái lỗi</button></div>` : ""}
+      ${videoRecoveryLine(a, t)}
+      <div class="acc-extra">
+        ${phase ? probePanel(a,t,poolView.open.has(a.id),poolView.pending.has(a.id)) : ""}
+        <dl class="metrics">
+          <div><dt>Succeeded</dt><dd>${fmtNum(a.success_count)}</dd></div>
+          <div><dt>Failed</dt><dd>${a.fail_count ? `<span class="f">${fmtNum(a.fail_count)}</span>` : "0"}</dd></div>
+          <div><dt>Last used</dt><dd title="${esc(fullTime(a.last_used_at))}" data-ago="${esc(a.last_used_at || 0)}">${esc(ago(a.last_used_at))}</dd></div>
+        </dl>
+        ${a.last_error ? `<div class="reason" title="${esc(a.last_error)}">${esc(a.last_error)}</div>` : ""}
+        ${historySection(a)}
+        ${infoSection(a)}
+        ${a.meta && a.meta.vm_wake_ok != null && a.meta.vm_state_after !== "UNKNOWN" ? `<div class="cookie-exp" title="VM wake: ${esc(a.meta.vm_state_after || "")}">
+          <span class="badge plain ${a.meta.vm_wake_ok ? "b-ok" : "b-err"}">${a.meta.vm_wake_ok ? "VM running" : "VM chưa sẵn sàng"}</span>
+          ${a.meta.vm_state_after ? `<span>${esc(a.meta.vm_state_after)}</span>` : ""}
+        </div>` : ""}
+        ${a.readiness ? "" : sessionLine(a)}
+        ${priorityRow(a)}
+        ${proxyRow(a)}
+        ${videoTestLine(a)}
+        ${phase ? "" : accountReadiness(a)}
+        ${accountMedia(a)}
+        ${s.key !== "disabled" && (a.last_error || ["invalid","quota","cooling"].includes(s.key)) ? `<div class="acc-reset"><button class="btn sm ghost" type="button" data-act="reset" title="Xóa trạng thái lỗi và thời gian nghỉ; không xác minh được phiên bằng thao tác này">Bỏ trạng thái lỗi</button></div>` : ""}
+      </div>
       <div class="acc-actions">
         ${accButton("check", "↻", "Gia hạn phiên và cập nhật quota")}
         ${accButton("relogin", "🔑", "Đăng nhập lại bằng trình duyệt", "hot")}
         ${accButton("testvideo", "▶", "Test tạo video (3s)", "hot", state.videoTests[a.id]?.status === "running")}
+        ${accButton("videorecovery", "⏱", "Kiểm tra giờ khôi phục tạo video (cửa sổ 7 ngày)", "hot")}
         ${accButton("renew", "⟳", "Keep-alive", "hot", !state.capabilities.renew_session)}
         ${accButton("quota", "%", "Quota")}
         ${accButton("cookies", "⚙", "Cập nhật cookie")}
@@ -2628,6 +2724,38 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const id = btn.closest("[data-id]").dataset.id;
     const a = state.accounts.find((x) => x.id === id);
     const act = btn.dataset.act;
+    if (act === "card-collapse") {
+      if (accCardFlip.has(id)) accCardFlip.delete(id); else accCardFlip.add(id);
+      const compact = isCardCompact(id);
+      const card = btn.closest("[data-id]");
+      if (card) card.classList.toggle("is-compact", compact);
+      btn.setAttribute("aria-expanded", String(!compact));
+      btn.title = compact ? "Mở rộng chi tiết" : "Thu gọn thẻ";
+      btn.textContent = compact ? "▸" : "▾";
+      return;
+    }
+    if (act === "videorecovery") {
+      btn.disabled = true;
+      const origText = btn.textContent;
+      btn.textContent = "…";
+      toast("Đang hỏi Muse mốc khôi phục video 7 ngày…");
+      guarded(async () => {
+        try {
+          const res = await api(`/admin/accounts/${encodeURIComponent(id)}/video-recovery`, {method: "POST"});
+          const vr = res.video_recovery || {};
+          if (vr.found && Number.isFinite(vr.recover_at)) {
+            const left = vr.recover_at - now();
+            toast(left > 0
+              ? `Hồi video sau ${countdown(left)} (${whenVi(vr.recover_at)}) — đã đồng bộ cooldown`
+              : `Mốc 7 ngày đã qua (${whenVi(vr.recover_at)}) — có thể tạo lại`);
+          } else {
+            toast(vr.no_videos ? "Không thấy video nào trong 7 ngày qua" : "Muse trả lời nhưng chưa rõ mốc giờ hồi video");
+          }
+          await loadAccountsPage();
+        } finally { btn.disabled = false; btn.textContent = origText; }
+      });
+      return;
+    }
     if (act === "probe-details") {
       const open = !poolView.open.has(id);
       if (open) poolView.open.add(id); else poolView.open.delete(id);
@@ -3164,6 +3292,26 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     const vid = e.target.closest("[data-preview-vid]");
     if (vid) { openMediaPreview(vid.dataset.previewVid, true, "Xem nhanh Video"); }
   });
+  $("#acc-video-recovery-all").addEventListener("click", () => guarded(async () => {
+    const btn = $("#acc-video-recovery-all");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏱ Đang kiểm tra…";
+    toast("Đang hỏi Muse giờ hồi video cho các tài khoản hết hạn mức…");
+    try {
+      const res = await api("/admin/accounts/video-recovery", {method: "POST"});
+      if (!res.total) {
+        toast("Không có tài khoản nào đang bị hết hạn mức");
+      } else {
+        const errPart = res.errors && res.errors.length ? `, ${res.errors.length} lỗi` : "";
+        toast(`Đã kiểm tra ${res.checked}/${res.total} TK: tìm thấy mốc hồi ${res.found} TK${errPart}`);
+      }
+      await loadAccountsPage();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }));
   $("#acc-keepalive").addEventListener("click", () => guarded(async () => {
     const btn = $("#acc-keepalive");
     const list = state.accounts.filter((a) => a.enabled);
