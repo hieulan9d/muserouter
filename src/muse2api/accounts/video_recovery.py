@@ -10,19 +10,21 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from ..drivers.base import ChatRequest
-from ..errors import Conflict
+from ..errors import Conflict, UpstreamError, UpstreamQuotaError
 from .model import Account, AccountStatus
 
 if TYPE_CHECKING:
     from ..drivers.base import MuseDriver
+    from ..services.events import EventBus
     from .pool import AccountPool
 
 log = logging.getLogger(__name__)
 
 VIDEO_RECOVERY_PROMPT = (
-    "Video đầu tiên tính hạn mức tạo video tuần này (cửa sổ 7 ngày trượt) là video nào? "
-    "Trả lời ngắn gọn kèm ngày giờ tạo theo giờ Việt Nam (UTC+7, định dạng YYYY-MM-DD HH:MM) "
-    "và thời điểm dự kiến ra khỏi cửa sổ 7×24 giờ (YYYY-MM-DD HH:MM)."
+    "Trong cửa sổ hạn mức 7 ngày trượt hiện tại, tài khoản đã tạo bao nhiêu video thành công "
+    "và video đầu tiên là video nào? Trả lời ngắn gọn gồm: "
+    "Số video 7 ngày (ví dụ: 4 video), ngày giờ tạo video đầu tiên theo giờ Việt Nam "
+    "(UTC+7, định dạng YYYY-MM-DD HH:MM) và thời điểm dự kiến ra khỏi cửa sổ 7×24 giờ (YYYY-MM-DD HH:MM)."
 )
 VIDEO_RECOVERY_BUFFER_S = 300.0
 VIDEO_RECOVERY_INTERVAL_S = 86400.0
@@ -37,6 +39,13 @@ _NO_VIDEOS_RE = re.compile(
     r"không\s+có\s+video\s+nào|chưa\s+(?:có|tạo)\s+video\s+nào|"
     r"no\s+videos?\s+(?:were\s+)?(?:created|generated|found)|haven['’]t\s+(?:created|generated)\s+any\s+video",
     re.IGNORECASE,
+)
+_VIDEO_COUNT_PATTERNS = (
+    re.compile(r"số\s+video(?:\s+7\s+ngày)?\s*[:=]\s*\*?\*?(\d{1,3})\b", re.IGNORECASE),
+    re.compile(r"(?:đã\s+tạo|tổng(?:\s+cộng)?|trong)\s+(?:được\s+)?\*?\*?(\d{1,3})\*?\*?\s+video(?:\s+tạo)?(?:\s+thành\s+công)?\b", re.IGNORECASE),
+    re.compile(r"\b(\d{1,3})\s+video\s+(?:tạo\s+)?thành\s+công\b", re.IGNORECASE),
+    re.compile(r"(?:total\s+videos?|videos?\s+(?:in\s+(?:the\s+)?(?:last|past)\s+7\s+days|created|generated))\s*[:=]?\s*\*?\*?(\d{1,3})\b", re.IGNORECASE),
+    re.compile(r"\b(\d{1,3})\s+(?:successful\s+)?videos?\s+(?:created|generated|produced)\b", re.IGNORECASE),
 )
 _RECOVERY_CTX_RE = re.compile(
     r"ra\s+khỏi\s+cửa\s+sổ|khôi\s+phục|mở\s+lại|có\s+lại|đặt\s+lại|hết\s+hạn\s+chặn|"
@@ -181,17 +190,31 @@ def _extract_candidates(text: str, now_local: datetime, tz: timezone) -> list[tu
     return deduped
 
 
+def _extract_video_count(text: str, *, no_videos: bool = False) -> int | None:
+    if no_videos:
+        return 0
+    for pattern in _VIDEO_COUNT_PATTERNS:
+        if m := pattern.search(text):
+            val = int(m.group(1))
+            if 0 <= val <= 500:
+                return val
+    return None
+
+
 def parse_video_recovery_reply(text: str, now: float | None = None,
                                tz_offset_hours: int = 7) -> dict[str, Any]:
-    """Parse Muse's reply about the first video in the rolling 7-day window."""
+    """Parse Muse's reply about the rolling 7-day video count and first video."""
     base = time.time() if now is None else now
     tz = timezone(timedelta(hours=tz_offset_hours))
     now_local = datetime.fromtimestamp(base, tz=tz)
 
     if not text or not text.strip():
         return {"found": False, "first_video_at": None, "recover_at": None,
-                "remaining_seconds": None, "already_recovered": False, "no_videos": False}
+                "remaining_seconds": None, "already_recovered": False,
+                "no_videos": False, "video_count": None}
 
+    no_videos = bool(_NO_VIDEOS_RE.search(text))
+    video_count = _extract_video_count(text, no_videos=no_videos)
     candidates = _extract_candidates(text, now_local, tz)
     if not candidates:
         return {
@@ -200,7 +223,8 @@ def parse_video_recovery_reply(text: str, now: float | None = None,
             "recover_at": None,
             "remaining_seconds": None,
             "already_recovered": False,
-            "no_videos": bool(_NO_VIDEOS_RE.search(text)),
+            "no_videos": no_videos,
+            "video_count": video_count,
         }
 
     created_ts: float | None = None
@@ -237,7 +261,8 @@ def parse_video_recovery_reply(text: str, now: float | None = None,
 
     if recover_at is None:
         return {"found": False, "first_video_at": None, "recover_at": None,
-                "remaining_seconds": None, "already_recovered": False, "no_videos": False}
+                "remaining_seconds": None, "already_recovered": False,
+                "no_videos": no_videos, "video_count": video_count}
 
     return {
         "found": True,
@@ -246,6 +271,7 @@ def parse_video_recovery_reply(text: str, now: float | None = None,
         "remaining_seconds": max(0, int(round(recover_at - base))),
         "already_recovered": recover_at <= base,
         "no_videos": False,
+        "video_count": video_count,
     }
 
 
@@ -269,9 +295,27 @@ def is_quota_limited(acc: Account, now: float | None = None) -> bool:
 def apply_video_recovery(acc: Account, parsed: dict[str, Any], reply: str,
                          *, now: float | None = None,
                          buffer_s: float = VIDEO_RECOVERY_BUFFER_S) -> dict[str, Any]:
-    """Persist recovery info on ``acc.meta`` and sync ``cooldown_until``."""
+    """Persist recovery info on ``acc.meta`` and sync ``cooldown_until`` only if already quota-limited."""
     t = time.time() if now is None else now
     compact_reply = " ".join((reply or "").split())[:600]
+    limited = is_quota_limited(acc, now=t)
+    cooldown_synced = False
+
+    recover_at = parsed.get("recover_at")
+    if parsed.get("found") and isinstance(recover_at, (int, float)):
+        if recover_at > t and limited:
+            acc.status = AccountStatus.COOLING
+            acc.cooldown_until = recover_at + buffer_s
+            cooldown_synced = True
+        elif recover_at <= t and acc.status == AccountStatus.COOLING and (
+            acc.cooldown_until <= t
+            or any(hint in (acc.last_error or "").lower() for hint in _QUOTA_ERR_HINTS)
+        ):
+            acc.status = AccountStatus.ACTIVE
+            acc.cooldown_until = 0.0
+            acc.last_error = None
+            cooldown_synced = True
+
     record: dict[str, Any] = {
         "checked_at": t,
         "found": bool(parsed.get("found")),
@@ -279,25 +323,12 @@ def apply_video_recovery(acc: Account, parsed: dict[str, Any], reply: str,
         "recover_at": parsed.get("recover_at"),
         "already_recovered": bool(parsed.get("already_recovered")),
         "no_videos": bool(parsed.get("no_videos")),
+        "video_count": parsed.get("video_count"),
+        "cooldown_synced": cooldown_synced,
         "reply": compact_reply,
         "error": None,
     }
     acc.meta["video_recovery"] = record
-
-    recover_at = parsed.get("recover_at")
-    if parsed.get("found") and isinstance(recover_at, (int, float)):
-        if recover_at > t:
-            acc.status = AccountStatus.COOLING
-            acc.cooldown_until = recover_at + buffer_s
-            if not acc.last_error:
-                acc.last_error = "Tài khoản Muse AI chạm hạn mức video 7 ngày (đã đồng bộ giờ khôi phục từ lịch sử)."
-        elif acc.status == AccountStatus.COOLING and (
-            acc.cooldown_until <= t
-            or any(hint in (acc.last_error or "").lower() for hint in _QUOTA_ERR_HINTS)
-        ):
-            acc.status = AccountStatus.ACTIVE
-            acc.cooldown_until = 0.0
-            acc.last_error = None
     return record
 
 
@@ -307,29 +338,66 @@ async def check_account_video_recovery(
     acc: Account,
     *,
     automatic: bool = False,
+    events: EventBus | None = None,
 ) -> dict[str, Any]:
     """Ask Muse for the first video in the rolling 7-day window and sync cooldown."""
     async with pool.reserve_renewal(acc, automatic=automatic) as allowed:
         if not allowed:
             raise Conflict("Tài khoản đang bận; hãy kiểm tra giờ hồi video khi rảnh.")
-        req = ChatRequest(
-            prompt=VIDEO_RECOVERY_PROMPT,
-            model="muse-spark",
-            timeout=90.0,
-        )
-        reply = await driver.chat_complete(acc.model_copy(deep=True), req)
-        if pool.get(acc.id) is not acc:
-            raise Conflict("Tài khoản đã thay đổi trong lúc kiểm tra.")
-        parsed = parse_video_recovery_reply(reply)
-        record = apply_video_recovery(acc, parsed, reply)
-        await pool.persist()
-        return record
+        job_id = f"vr_{acc.id}_{int(time.time() * 1000)}"
+        label = acc.label or acc.id
+        if events is not None:
+            events.start_job(
+                job_id,
+                kind="chat",
+                model="muse-spark",
+                prompt="Kiểm tra giờ hồi video (cửa sổ 7 ngày)",
+                key_name="auto" if automatic else "admin",
+                account_id=acc.id,
+                account_label=label,
+            )
+            events.update_job(job_id, stage="generating", account_id=acc.id, account_label=label)
+        try:
+            vm_state = str((acc.meta or {}).get("vm_state") or "").upper()
+            if vm_state == "DISABLED":
+                raise UpstreamError(
+                    "Tài khoản Muse AI đang ở trạng thái VM DISABLED nên không thể gửi chat kiểm tra giờ hồi video."
+                )
+            req = ChatRequest(
+                prompt=VIDEO_RECOVERY_PROMPT,
+                model="muse-spark",
+                timeout=150.0,
+                first_token_timeout=90.0,
+            )
+            reply = await driver.chat_complete(acc.model_copy(deep=True), req)
+            if pool.get(acc.id) is not acc:
+                raise Conflict("Tài khoản đã thay đổi trong lúc kiểm tra.")
+            parsed = parse_video_recovery_reply(reply)
+            record = apply_video_recovery(acc, parsed, reply)
+            await pool.persist()
+            if events is not None:
+                events.update_job(job_id, preview=record.get("reply") or "")
+                events.finish_job(job_id, status="succeeded")
+            return record
+        except Exception as exc:
+            if isinstance(exc, UpstreamQuotaError):
+                acc.status = AccountStatus.COOLING
+                if exc.cooldown_until:
+                    acc.cooldown_until = max(acc.cooldown_until, exc.cooldown_until)
+                else:
+                    acc.cooldown_until = max(acc.cooldown_until, time.time() + 6 * 3600)
+                acc.last_error = str(exc)[:500]
+                await pool.persist()
+            if events is not None:
+                events.finish_job(job_id, status="failed", error=str(exc))
+            raise
 
 
 async def video_recovery_loop(
     pool: AccountPool,
     driver: MuseDriver,
     *,
+    events: EventBus | None = None,
     interval_s: float = VIDEO_RECOVERY_INTERVAL_S,
     poll_s: float = 3600.0,
     initial_delay_s: float = 120.0,
@@ -351,7 +419,9 @@ async def video_recovery_loop(
                 if not is_quota_limited(acc):
                     continue
                 try:
-                    rec = await check_account_video_recovery(pool, driver, acc, automatic=True)
+                    rec = await check_account_video_recovery(
+                        pool, driver, acc, automatic=True, events=events,
+                    )
                     log.info(
                         "video_recovery auto-check %s: found=%s recover_at=%s",
                         acc.id, rec.get("found"), rec.get("recover_at"),

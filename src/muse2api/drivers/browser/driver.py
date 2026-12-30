@@ -1292,12 +1292,12 @@ class BrowserDriver(MuseDriver):
             return tab, base
 
     def _enforce_stream_deadlines(self, req: ChatRequest, elapsed: float,
-                                  *, got_first: bool) -> None:
+                                  *, got_first: bool, working: bool = False) -> None:
         """Raise when the stream exceeds the overall or first-token deadlines."""
         if elapsed > req.timeout:
             message = "assistant reply timed out"
             raise UpstreamTimeout(message)
-        if not got_first and elapsed > req.first_token_timeout:
+        if not got_first and not working and elapsed > req.first_token_timeout:
             message = "no first token from assistant"
             raise UpstreamTimeout(message)
 
@@ -1357,14 +1357,15 @@ class BrowserDriver(MuseDriver):
         base_count = base.get("agentCount", 0)
         started = time.monotonic()
         last: str | None = None
-        stable, got_first = 0, False
+        stable, got_first, working = 0, False, False
         while True:
             if req.cancel and req.cancel.is_set():
                 return
             elapsed = time.monotonic() - started
-            self._enforce_stream_deadlines(req, elapsed, got_first=got_first)
+            self._enforce_stream_deadlines(req, elapsed, got_first=got_first, working=working)
             await asyncio.sleep(POLL_INTERVAL)
             st = await self._state(tab)
+            working = bool(st.get("generating") or st.get("subagentWorking"))
             if st.get("approval"):
                 await self._deny_approvals(tab)
                 continue
@@ -1375,6 +1376,20 @@ class BrowserDriver(MuseDriver):
             if is_new and not got_first:
                 await self._reject_previous_thread(tab, base)
             if not is_new or not text:
+                if not got_first and not working and elapsed > 12.0:
+                    tail = st.get("tail", "")
+                    if notice := page_limit(tail):
+                        log.warning("page-level quota notice blocked chat reply: %s", notice)
+                        raise UpstreamQuotaError(
+                            f"Tài khoản Muse AI đã hết hạn mức: {notice}",
+                            cooldown_until=limit_reset(notice),
+                        )
+                    if tab.quota_note and st.get("threadId") is None:
+                        log.warning("chat stayed on /thread/new with quota hint: %s", tab.quota_note[:200])
+                        raise UpstreamQuotaError(
+                            f"Tài khoản Muse AI bị chặn gửi tin nhắn (hết hạn mức / limit reached): {tab.quota_note[:160]}",
+                            cooldown_until=limit_reset(tab.quota_note),
+                        )
                 self._raise_if_stalled(elapsed, st)
                 continue
             got_first = True

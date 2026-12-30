@@ -2346,20 +2346,31 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   function videoRecoveryLine(a, t) {
     const vr = a.meta && a.meta.video_recovery;
     if (!vr || typeof vr !== "object") return "";
+    const limited = accState(a, t).key === "quota";
+    const countPart = Number.isInteger(vr.video_count) ? `7 ngày: ${vr.video_count} video` : "";
     const tip = vr.reply ? `${vr.reply}${vr.checked_at ? ` (Kiểm tra ${ago(vr.checked_at)})` : ""}` : "";
     if (vr.found && Number.isFinite(vr.recover_at)) {
       if (vr.recover_at > t) {
+        if (limited) {
+          return `<div class="video-recovery" title="${esc(tip)}">
+            <div class="vr-top">
+              <span class="badge plain b-warn">${esc(countPart ? `Hồi video · ${countPart}` : "Hồi video (7 ngày)")}</span>
+              <span class="vr-time" data-until="${esc(vr.recover_at)}">${esc(countdown(vr.recover_at - t))}</span>
+            </div>
+            <div class="vr-note">Dự kiến sau ${esc(whenVi(vr.recover_at))}${vr.first_video_at ? ` · video đầu ${esc(whenVi(vr.first_video_at))}` : ""}</div>
+          </div>`;
+        }
         return `<div class="video-recovery" title="${esc(tip)}">
           <div class="vr-top">
-            <span class="badge plain b-warn">Hồi video (7 ngày)</span>
-            <span class="vr-time" data-until="${esc(vr.recover_at)}">${esc(countdown(vr.recover_at - t))}</span>
+            <span class="badge plain b-mute">${esc(countPart || "Cửa sổ 7 ngày")}</span>
+            <span class="muted mono" style="font-size:11.5px" data-until="${esc(vr.recover_at)}">${esc(countdown(vr.recover_at - t))}</span>
           </div>
-          <div class="vr-note">Dự kiến sau ${esc(whenVi(vr.recover_at))}${vr.first_video_at ? ` · video đầu ${esc(whenVi(vr.first_video_at))}` : ""}</div>
+          <div class="vr-note">Video đầu hết cửa sổ lúc ${esc(whenVi(vr.recover_at))}${vr.first_video_at ? ` (tạo ${esc(whenVi(vr.first_video_at))})` : ""}</div>
         </div>`;
       }
       return `<div class="video-recovery" title="${esc(tip)}">
         <div class="vr-top">
-          <span class="badge plain b-ok">Đã qua mốc 7 ngày</span>
+          <span class="badge plain b-ok">${esc(countPart ? `Đã qua mốc 7 ngày · ${countPart}` : "Đã qua mốc 7 ngày")}</span>
           <span class="muted" style="font-size:11.5px">${esc(whenVi(vr.recover_at))}</span>
         </div>
         <div class="vr-note">Có thể đã có lại lượt tạo video${vr.checked_at ? ` · kiểm tra ${esc(ago(vr.checked_at))}` : ""}</div>
@@ -2367,12 +2378,12 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     }
     if (vr.no_videos) {
       return `<div class="video-recovery" title="${esc(tip)}">
-        <div class="vr-top"><span class="badge plain b-mute">Chưa có video 7 ngày</span></div>
-        <div class="vr-note">${esc(vr.reply || "Không thấy video nào trong cửa sổ 7 ngày")}</div>
+        <div class="vr-top"><span class="badge plain b-ok">7 ngày: 0 video</span></div>
+        <div class="vr-note">${esc(vr.reply || "Chưa có video nào trong cửa sổ 7 ngày")}</div>
       </div>`;
     }
     return `<div class="video-recovery" title="${esc(tip)}">
-      <div class="vr-top"><span class="badge plain b-mute">Chưa rõ giờ hồi video</span></div>
+      <div class="vr-top"><span class="badge plain b-mute">${esc(countPart || "Chưa rõ mốc 7 ngày")}</span></div>
       <div class="vr-note">${esc(vr.reply || "Không trích xuất được mốc thời gian")}</div>
     </div>`;
   }
@@ -2743,13 +2754,18 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         try {
           const res = await api(`/admin/accounts/${encodeURIComponent(id)}/video-recovery`, {method: "POST"});
           const vr = res.video_recovery || {};
+          const cnt = Number.isInteger(vr.video_count) ? `${vr.video_count} video/7 ngày · ` : "";
           if (vr.found && Number.isFinite(vr.recover_at)) {
             const left = vr.recover_at - now();
-            toast(left > 0
-              ? `Hồi video sau ${countdown(left)} (${whenVi(vr.recover_at)}) — đã đồng bộ cooldown`
-              : `Mốc 7 ngày đã qua (${whenVi(vr.recover_at)}) — có thể tạo lại`);
+            if (left > 0) {
+              toast(vr.cooldown_synced
+                ? `${cnt}Hồi video sau ${countdown(left)} (${whenVi(vr.recover_at)}) — đã đồng bộ cooldown`
+                : `${cnt}Video đầu hết cửa sổ sau ${countdown(left)} (${whenVi(vr.recover_at)}) — tài khoản vẫn sẵn sàng`);
+            } else {
+              toast(`${cnt}Mốc 7 ngày đã qua (${whenVi(vr.recover_at)}) — có thể tạo lại`);
+            }
           } else {
-            toast(vr.no_videos ? "Không thấy video nào trong 7 ngày qua" : "Muse trả lời nhưng chưa rõ mốc giờ hồi video");
+            toast(vr.no_videos ? "7 ngày: 0 video — tài khoản còn trống hạn mức" : "Muse trả lời nhưng chưa rõ mốc giờ hồi video");
           }
           await loadAccountsPage();
         } finally { btn.disabled = false; btn.textContent = origText; }
@@ -3295,18 +3311,26 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   $("#acc-video-recovery-all").addEventListener("click", () => guarded(async () => {
     const btn = $("#acc-video-recovery-all");
     const orig = btn.textContent;
+    const t = poolClock();
+    const list = state.accounts.filter((a) => a.enabled && accState(a, t).key === "quota");
+    if (!list.length) return toast("Không có tài khoản nào đang bị hết hạn mức");
     btn.disabled = true;
-    btn.textContent = "⏱ Đang kiểm tra…";
-    toast("Đang hỏi Muse giờ hồi video cho các tài khoản hết hạn mức…");
+    let ok = 0, found = 0, fail = 0;
     try {
-      const res = await api("/admin/accounts/video-recovery", {method: "POST"});
-      if (!res.total) {
-        toast("Không có tài khoản nào đang bị hết hạn mức");
-      } else {
-        const errPart = res.errors && res.errors.length ? `, ${res.errors.length} lỗi` : "";
-        toast(`Đã kiểm tra ${res.checked}/${res.total} TK: tìm thấy mốc hồi ${res.found} TK${errPart}`);
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        btn.textContent = `⏱ Đang kiểm tra (${i + 1}/${list.length})…`;
+        try {
+          const res = await api(`/admin/accounts/${encodeURIComponent(a.id)}/video-recovery`, {method: "POST"});
+          ok++;
+          if (res.video_recovery && res.video_recovery.found) found++;
+        } catch {
+          fail++;
+        }
+        await loadAccountsPage();
       }
-      await loadAccountsPage();
+      const errPart = fail ? `, ${fail} lỗi` : "";
+      toast(`Đã kiểm tra ${ok}/${list.length} TK hết hạn mức: tìm thấy mốc hồi ${found} TK${errPart}`);
     } finally {
       btn.disabled = false;
       btn.textContent = orig;

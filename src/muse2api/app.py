@@ -148,7 +148,7 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
         video_recovery = None
         if services.driver.name != "mock":
             video_recovery = asyncio.create_task(
-                video_recovery_loop(services.pool, services.driver),
+                video_recovery_loop(services.pool, services.driver, events=services.events),
             )
         await services.license.start_loop()
         log.info("muse2api %s ready (driver=%s)", __version__, services.driver.name)

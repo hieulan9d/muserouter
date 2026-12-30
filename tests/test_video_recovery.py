@@ -35,6 +35,7 @@ def test_parse_real_vietnamese_muse_reply():
     assert parsed["recover_at"] == pytest.approx(expected_recover, abs=1)
     assert parsed["remaining_seconds"] == 4 * 3600 + 29 * 60
     assert parsed["already_recovered"] is False
+    assert parsed["video_count"] == 15
 
 
 def test_parse_iso_and_english_replies():
@@ -59,6 +60,14 @@ def test_parse_iso_and_english_replies():
     no_vid = parse_video_recovery_reply("Không có video nào được tạo trong 7 ngày qua.", now=now)
     assert no_vid["found"] is False
     assert no_vid["no_videos"] is True
+    assert no_vid["video_count"] == 0
+
+    structured = parse_video_recovery_reply(
+        "Số video 7 ngày: 4 video. Video đầu tiên tạo lúc 2026-12-26 09:15 (UTC+7).",
+        now=now,
+    )
+    assert structured["found"] is True
+    assert structured["video_count"] == 4
 
 
 def test_apply_video_recovery_syncs_cooldown_and_clears_expired():
@@ -96,6 +105,30 @@ def test_apply_video_recovery_syncs_cooldown_and_clears_expired():
     assert acc.last_error is None
 
 
+def test_apply_video_recovery_does_not_cooldown_active_account():
+    now = datetime(2026, 12, 30, 8, 0, tzinfo=VN_TZ).timestamp()
+    acc = Account(id="acc-active", label="Muse Active", status=AccountStatus.ACTIVE)
+    recover_ts = datetime(2026, 12, 31, 10, 0, tzinfo=VN_TZ).timestamp()
+    rec = apply_video_recovery(
+        acc,
+        {
+            "found": True,
+            "first_video_at": recover_ts - 7 * 86400,
+            "recover_at": recover_ts,
+            "already_recovered": False,
+            "video_count": 3,
+        },
+        "Số video 7 ngày: 3 video. Video đầu tạo lúc 2026-12-24 10:00.",
+        now=now,
+    )
+    assert rec["found"] is True
+    assert rec["video_count"] == 3
+    assert rec["cooldown_synced"] is False
+    assert acc.status == AccountStatus.ACTIVE
+    assert acc.cooldown_until == 0.0
+    assert acc.last_error is None
+
+
 def test_admin_video_recovery_single_and_bulk(client, admin, monkeypatch):
     services = client.app.state.services
     created = client.post(
@@ -127,6 +160,10 @@ def test_admin_video_recovery_single_and_bulk(client, admin, monkeypatch):
     assert body["video_recovery"]["found"] is True
     assert body["status"] == "cooling"
     assert abs(body["cooldown_until"] - (expected_recover.timestamp() + VIDEO_RECOVERY_BUFFER_S)) < 120
+    # Verify Live Monitor (Swarm) EventBus recorded the stream
+    snap = services.events.snapshot()
+    assert any(ev["account_id"] == acc.id and ev["type"] == "finished" and ev["status"] == "succeeded"
+               for ev in snap["recent_events"])
 
     bulk = client.post("/admin/accounts/video-recovery", headers=admin)
     assert bulk.status_code == 200
@@ -142,3 +179,20 @@ def test_dashboard_contains_compact_and_video_recovery_controls(client):
     assert 'id="acc-video-recovery-all"' in html
     assert 'data-act="card-collapse"' in html
     assert 'videorecovery' in html
+
+
+def test_first_token_timeout_respects_active_generation():
+    from muse2api.drivers.base import ChatRequest
+    from muse2api.drivers.browser.driver import BrowserDriver
+    from muse2api.errors import UpstreamTimeout
+
+    driver = BrowserDriver.__new__(BrowserDriver)
+    req = ChatRequest(prompt="test", model="muse-spark", timeout=150.0, first_token_timeout=75.0)
+    # While Muse is visibly generating/running tools, do not fail at first_token_timeout.
+    driver._enforce_stream_deadlines(req, 90.0, got_first=False, working=True)
+    # When not working, first_token_timeout still fires.
+    with pytest.raises(UpstreamTimeout, match="no first token"):
+        driver._enforce_stream_deadlines(req, 90.0, got_first=False, working=False)
+    # Overall timeout still fires even when working.
+    with pytest.raises(UpstreamTimeout, match="assistant reply timed out"):
+        driver._enforce_stream_deadlines(req, 151.0, got_first=False, working=True)

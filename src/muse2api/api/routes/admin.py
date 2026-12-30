@@ -482,7 +482,9 @@ async def bulk_video_recovery(
     errors: list[dict[str, Any]] = []
     for acc in targets:
         try:
-            rec = await check_account_video_recovery(svc.pool, svc.driver, acc, automatic=False)
+            rec = await check_account_video_recovery(
+                svc.pool, svc.driver, acc, automatic=False, events=svc.events,
+            )
             results.append({
                 "account_id": acc.id,
                 "label": acc.label or acc.id,
@@ -512,7 +514,9 @@ async def account_video_recovery(
 ) -> dict[str, Any]:
     """Ask Muse when the first video in the rolling 7-day window drops off and sync cooldown."""
     acc = _get(svc, account_id)
-    rec = await check_account_video_recovery(svc.pool, svc.driver, acc, automatic=False)
+    rec = await check_account_video_recovery(
+        svc.pool, svc.driver, acc, automatic=False, events=svc.events,
+    )
     return {
         "account_id": acc.id,
         "video_recovery": rec,
