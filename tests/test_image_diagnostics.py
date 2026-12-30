@@ -443,6 +443,26 @@ def test_async_image_reports_progress_before_done(client, auth, monkeypatch):
         "model_overloaded",
     ),
     (
+        "Failed to generate single video\n"
+        "Attempted to generate a single video via media.generate_single_video for the "
+        "pick-and-return rally. The generation failed with error code model_overloaded "
+        '(status 500): "Video generation is busy right now. Try again in a few minutes." '
+        "No video output was returned.",
+        "video",
+        "model_overloaded",
+    ),
+    (
+        "Video generation is busy right now. Try again in a few minutes — "
+        "please send the reference image again if you start a new thread.",
+        "video",
+        "service_overloaded",
+    ),
+    (
+        "The generation just failed with the video service unavailable, so nothing was created.",
+        "video",
+        "service_overloaded",
+    ),
+    (
         "The image service is temporarily overloaded, so no new image was produced.",
         "image",
         "service_overloaded",

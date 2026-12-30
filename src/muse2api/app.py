@@ -129,6 +129,8 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
         await services.requests.prune(settings.request_log_retention_days)
         await services.requests.backfill_tasks(services.tasks.list(limit=services.tasks.max_kept))
         await services.driver.startup()
+        if services.edit_v2:
+            services.edit_v2.startup()
         if services.gemini:
             await services.gemini.startup()
         for acc in services.pool.all():
@@ -163,6 +165,8 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
                         await bg
             await services.browser_login.shutdown()
             await services.tasks.shutdown()
+            if services.edit_v2:
+                await services.edit_v2.shutdown()
             if services.gemini:
                 await services.gemini.shutdown()
             await services.driver.shutdown()

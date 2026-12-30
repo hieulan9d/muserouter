@@ -60,11 +60,13 @@ _SERVICE_OVERLOADED = re.compile(
     r"\b(?:video|image|media|generation|render|model|backend|upstream)?\s*"
     r"(?:service|server|servers|system|backend|worker|workers|model|engine)\s+"
     r"(?:is|was|are|were|appears\s+to\s+be|seems\s+to\s+be)?\s*"
-    r"(?:currently\s+|temporarily\s+)?overloaded\b"
-    r"|\btemporarily\s+overloaded\b"
+    r"(?:currently\s+|temporarily\s+)?(?:overloaded|busy|unavailable)\b"
+    r"|\b(?:video|image|media)\s+generation\s+(?:is|was)\s+(?:currently\s+|temporarily\s+)?(?:busy|overloaded|unavailable)\b"
+    r"|\b(?:temporarily\s+)?(?:overloaded|unavailable)\b"
     r"|\boverloaded\s+(?:right\s+now|at\s+the\s+moment|temporarily)\b"
-    r"|\b(?:dịch\s+vụ(?:\s+tạo\s+(?:video|ảnh))?|máy\s+chủ|hệ\s+thống)\s+"
-    r"(?:hiện\s+)?(?:đang\s+|bị\s+)?(?:tạm\s+thời\s+)?quá\s+tải\b",
+    r"|\bmodel_overloaded\b"
+    r"|\b(?:dịch\s+vụ(?:\s+tạo\s+(?:video|ảnh))?|máy\s+chủ|hệ\s+thống(?:\s+tạo\s+(?:video|ảnh))?)\s+"
+    r"(?:hiện\s+)?(?:đang\s+|bị\s+)?(?:tạm\s+thời\s+)?(?:quá\s+tải|bận|không\s+khả\s+dụng)\b",
     re.IGNORECASE,
 )
 _ERROR_CODE_PATTERNS = (
@@ -74,7 +76,7 @@ _ERROR_CODE_PATTERNS = (
 )
 _ERROR_STATUS_RE = re.compile(r"\b(?:status|mã)\s*[:=]?\s*(\d{3})\b", re.IGNORECASE)
 _ERROR_MESSAGE_RE = re.compile(
-    r"(?:error_message|message|output reported|thông báo)\s*[:=]?\s*[\"“]([^\"”\n]{3,200})[\"”]",
+    r"(?:error_message|message|output reported|thông báo|\(status\s*\d{3}\))\s*[:=]?\s*[\"“]([^\"”\n]{3,200})[\"”]",
     re.IGNORECASE,
 )
 _IGNORED_ERROR_CODES = frozenset({

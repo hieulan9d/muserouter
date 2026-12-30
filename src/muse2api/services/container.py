@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 
 from ..accounts.pool import AccountPool
 from ..accounts.proxy_store import ProxyStore
@@ -13,6 +14,9 @@ from ..core.matting import Matting
 from ..core.media import MediaStore
 from ..drivers.base import MuseDriver
 from ..drivers.registry import create_driver
+from ..edit_v2.auth import default_payos_secret
+from ..edit_v2.executor import EditV2Executor, MuseCloudV2Executor, SandboxDeterministicExecutor
+from ..edit_v2.service import EditV2Service
 from ..licensing import LicenseManager
 from ..updater import UpdateManager
 from .browser_login import BrowserLoginManager
@@ -47,6 +51,7 @@ class Services:
     resources: ResourceController
     errors: ErrorReport
     gemini: GeminiService | None = None
+    edit_v2: EditV2Service | None = None
 
     @classmethod
     def build(cls, settings: Settings, driver: MuseDriver | None = None) -> Services:
@@ -87,6 +92,24 @@ class Services:
 
         errors = ErrorReport(settings.data_dir / "error-report.json")
         pool.on_error = lambda acc, exc: errors.error("muse", acc, exc)
+
+        edit_mode = os.environ.get("MUSE2API_EDIT_V2_EXECUTOR", "sandbox").strip().lower()
+        edit_executor: EditV2Executor
+        if edit_mode == "muse":
+            edit_executor = MuseCloudV2Executor(
+                environment=os.environ.get("MUSE2API_EDIT_V2_ENVIRONMENT", "staging").strip() or "staging",
+                multilayer_enabled=os.environ.get("MUSE2API_EDIT_V2_MUSE_MULTILAYER_ENABLED", "false").lower() == "true",
+                skills_enabled=os.environ.get("MUSE2API_EDIT_V2_MUSE_SKILLS_ENABLED", "false").lower() == "true",
+                cleanup_enabled=os.environ.get("MUSE2API_EDIT_V2_MUSE_CLEANUP_ENABLED", "false").lower() == "true",
+            )
+        else:
+            edit_executor = SandboxDeterministicExecutor(settings.data_dir / "edit_v2_exec")
+        edit_v2 = EditV2Service(
+            settings.data_dir,
+            executor=edit_executor,
+            revision=os.environ.get("MUSE2API_EDIT_V2_REVISION", "v3.1-sandbox").strip() or "v3.1-sandbox",
+            payos_secret=default_payos_secret(settings.effective_admin_key),
+        )
         return cls(
             settings=settings,
             driver=driver,
@@ -109,4 +132,5 @@ class Services:
             events=events,
             errors=errors,
             gemini=GeminiService(settings, events, errors) if settings.gemini_enabled else None,
+            edit_v2=edit_v2,
         )

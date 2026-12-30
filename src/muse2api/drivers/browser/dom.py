@@ -465,8 +465,8 @@ READ_MUSE_ERROR_DETAIL = """(async () => {
   try {
     const visible = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
     const sleep = ms => new Promise(r => setTimeout(r, ms));
-    const hasStructuredCode = t => /error\\s*code|mã\\s*lỗi|kind\\s*[:=]|integrity_check_failed|outcome_unknown|video_daily_budget_exhausted|video_limit_reached|quota_exceeded|service_overloaded|overloaded_error/i.test(t || '');
-    const hasCode = t => hasStructuredCode(t) || /media\\.generate_|weekly\\s*(?:video\\s*)?limit|video\\s*limit|last\\s+7\\s+days|out\\s*of\\s*(?:credits|quota)|service\\s+(?:is|was)\\s+overloaded|overloaded|quá\\s*tải|giới\\s*hạn|hạn\\s*mức|hết\\s*lượt/i.test(t || '');
+    const hasStructuredCode = t => /error\\s*code|mã\\s*lỗi|kind\\s*[:=]|integrity_check_failed|outcome_unknown|video_daily_budget_exhausted|video_limit_reached|quota_exceeded|service_overloaded|model_overloaded|overloaded_error/i.test(t || '');
+    const hasCode = t => hasStructuredCode(t) || /media\\.generate_|weekly\\s*(?:video\\s*)?limit|video\\s*limit|last\\s+7\\s+days|out\\s*of\\s*(?:credits|quota)|service\\s+(?:is|was)\\s+(?:overloaded|busy|unavailable)|generation\\s+(?:is|was)\\s+(?:busy|overloaded|unavailable)|overloaded|quá\\s*tải|đang\\s*bận|giới\\s*hạn|hạn\\s*mức|hết\\s*lượt/i.test(t || '');
     const getDialog = () => [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].find(visible);
 
     const bodyText = document.body ? (document.body.innerText || '') : '';
