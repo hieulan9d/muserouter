@@ -173,7 +173,36 @@ CREATE TABLE IF NOT EXISTS mfa_nonces (
     nonce TEXT PRIMARY KEY,
     expires_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS edit_v2_security_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    event TEXT NOT NULL,
+    request_id TEXT,
+    job_id TEXT,
+    project_id TEXT,
+    account_ref TEXT,
+    lease_ref TEXT,
+    generation INTEGER,
+    detail TEXT NOT NULL
+);
 """
+
+_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("idempotency_receipts", "payload_digest", "TEXT"),
+    ("idempotency_receipts", "envelope_digest", "TEXT"),
+    ("edit_skills", "lease_ref", "TEXT"),
+    ("edit_skills", "skill_markdown", "TEXT"),
+    ("edit_skills", "bundle_digest", "TEXT"),
+    ("edit_projects", "remote_thread_url", "TEXT"),
+    ("edit_projects", "attached_asset_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("edit_jobs", "edit_mode", "TEXT NOT NULL DEFAULT 'multilayer'"),
+    ("edit_jobs", "turn_index", "INTEGER NOT NULL DEFAULT 1"),
+    ("edit_jobs", "instruction", "TEXT"),
+    ("edit_jobs", "skill_bundle_json", "TEXT"),
+    ("edit_jobs", "srt_asset_id", "TEXT"),
+    ("edit_jobs", "logo_asset_id", "TEXT"),
+)
 
 
 class EditV2Store:
@@ -190,6 +219,10 @@ class EditV2Store:
             conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             conn.executescript(_SCHEMA)
+            for table, col, ddl in _MIGRATIONS:
+                existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                if col not in existing:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
             self._conn = conn
 
     def close(self) -> None:
@@ -248,6 +281,8 @@ class EditV2Store:
         operation: str,
         idempotency_key: str,
         request_digest: str,
+        payload_digest: str | None = None,
+        envelope_digest: str | None = None,
         binding: dict[str, Any] | None,
         account_ref: str | None,
         customer_ref: str | None,
@@ -260,15 +295,17 @@ class EditV2Store:
     ) -> None:
         c.execute(
             """INSERT OR REPLACE INTO idempotency_receipts
-               (tenant, operation, idempotency_key, request_digest, binding_json,
-                account_ref, customer_ref, order_ref, grant_ref, remote_id,
+               (tenant, operation, idempotency_key, request_digest, payload_digest, envelope_digest,
+                binding_json, account_ref, customer_ref, order_ref, grant_ref, remote_id,
                 status_code, response_json, created_at, retain_until)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 tenant,
                 operation,
                 idempotency_key,
                 request_digest,
+                payload_digest,
+                envelope_digest,
                 json.dumps(binding, sort_keys=True) if binding is not None else None,
                 account_ref,
                 customer_ref,
@@ -281,6 +318,28 @@ class EditV2Store:
                 now + RECEIPT_RETENTION_SECONDS,
             ),
         )
+
+    def record_security_audit(
+        self,
+        *,
+        event: str,
+        detail: str,
+        request_id: str | None = None,
+        job_id: str | None = None,
+        project_id: str | None = None,
+        account_ref: str | None = None,
+        lease_ref: str | None = None,
+        generation: int | None = None,
+        now: float | None = None,
+    ) -> None:
+        t = time.time() if now is None else now
+        with self.tx() as c:
+            c.execute(
+                """INSERT INTO edit_v2_security_audit
+                   (ts, event, request_id, job_id, project_id, account_ref, lease_ref, generation, detail)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (t, event, request_id, job_id, project_id, account_ref, lease_ref, generation, detail[:500]),
+            )
 
     def seed_sandbox_accounts(self, count: int = 10, *, reset: bool = True, now: float | None = None) -> list[str]:
         """Reset and seed deterministic sandbox fixture accounts (never touches production accounts)."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+from pathlib import Path
 
 from ..accounts.pool import AccountPool
 from ..accounts.proxy_store import ProxyStore
@@ -15,6 +16,7 @@ from ..core.media import MediaStore
 from ..drivers.base import MuseDriver
 from ..drivers.registry import create_driver
 from ..edit_v2.auth import default_payos_secret
+from ..edit_v2.browser_pool import EditSandboxBrowserPool, RealCDPBackend
 from ..edit_v2.executor import EditV2Executor, MuseCloudV2Executor, SandboxDeterministicExecutor
 from ..edit_v2.service import EditV2Service
 from ..licensing import LicenseManager
@@ -96,18 +98,36 @@ class Services:
         edit_mode = os.environ.get("MUSE2API_EDIT_V2_EXECUTOR", "sandbox").strip().lower()
         edit_executor: EditV2Executor
         if edit_mode == "muse":
+            skill_agent_on = os.environ.get("MUSE2API_EDIT_SKILL_AGENT_ENABLED", "0").strip().lower() in ("1", "true", "yes")
+            browser_pool = None
+            if skill_agent_on:
+                cdp_port = int(os.environ.get("MUSE2API_EDIT_CDP_PORT", "19225"))
+                prof_dir = Path(os.environ.get("MUSE2API_EDIT_BROWSER_PROFILE_DIR", str(settings.data_dir / "edit-browser-profile")))
+                backend = RealCDPBackend(
+                    cdp_port=cdp_port,
+                    profile_dir=prof_dir,
+                    headless=os.environ.get("MUSE2API_EDIT_HEADLESS", "true").lower() != "false",
+                )
+                browser_pool = EditSandboxBrowserPool(
+                    backend=backend,
+                    max_tabs=int(os.environ.get("MUSE2API_EDIT_MAX_TABS", "6")),
+                    idle_ttl_sec=float(os.environ.get("MUSE2API_EDIT_IDLE_TTL_SEC", "240")),
+                    reaper_interval_sec=float(os.environ.get("MUSE2API_EDIT_REAPER_INTERVAL_SEC", "15")),
+                )
             edit_executor = MuseCloudV2Executor(
                 environment=os.environ.get("MUSE2API_EDIT_V2_ENVIRONMENT", "staging").strip() or "staging",
                 multilayer_enabled=os.environ.get("MUSE2API_EDIT_V2_MUSE_MULTILAYER_ENABLED", "false").lower() == "true",
-                skills_enabled=os.environ.get("MUSE2API_EDIT_V2_MUSE_SKILLS_ENABLED", "false").lower() == "true",
+                skills_enabled=os.environ.get("MUSE2API_EDIT_V2_MUSE_SKILLS_ENABLED", "true").lower() != "false",
                 cleanup_enabled=os.environ.get("MUSE2API_EDIT_V2_MUSE_CLEANUP_ENABLED", "false").lower() == "true",
+                skill_agent_enabled=skill_agent_on,
+                browser_pool=browser_pool,
             )
         else:
             edit_executor = SandboxDeterministicExecutor(settings.data_dir / "edit_v2_exec")
         edit_v2 = EditV2Service(
             settings.data_dir,
             executor=edit_executor,
-            revision=os.environ.get("MUSE2API_EDIT_V2_REVISION", "v3.1-sandbox").strip() or "v3.1-sandbox",
+            revision=os.environ.get("MUSE2API_EDIT_V2_REVISION", "v3.2-skill-agent").strip() or "v3.2-skill-agent",
             payos_secret=default_payos_secret(settings.effective_admin_key),
         )
         return cls(

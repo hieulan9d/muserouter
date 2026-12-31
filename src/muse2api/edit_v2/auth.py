@@ -40,11 +40,7 @@ class AuthPrincipal:
 
 
 def parse_token_registry(raw: str, fallback_admin_key: str) -> dict[str, AuthPrincipal]:
-    """Build scoped token registry from JSON env ``MUSE2API_EDIT_V2_TOKENS`` plus admin fallback.
-
-    Expected JSON format (never logged):
-    ``{"<token>": {"tenant": "museviral", "scopes": ["inventory.read", ...], "owner": true, "key_id": "k1"}}``
-    """
+    """Build scoped token registry from JSON env ``MUSE2API_EDIT_V2_TOKENS``, single ``MUSE2API_EDIT_V2_TOKEN``, plus admin fallback."""
     registry: dict[str, AuthPrincipal] = {}
     if raw.strip():
         try:
@@ -63,6 +59,14 @@ def parse_token_registry(raw: str, fallback_admin_key: str) -> dict[str, AuthPri
                     is_owner_token=bool(info.get("owner", False)),
                     key_id=str(info.get("key_id") or "scoped"),
                 )
+    single_tok = os.environ.get("MUSE2API_EDIT_V2_TOKEN", "").strip()
+    if single_tok and single_tok not in registry:
+        registry[single_tok] = AuthPrincipal(
+            tenant="museviral",
+            scopes=ALL_SCOPES,
+            is_owner_token=True,
+            key_id="edit_v2_token",
+        )
     if fallback_admin_key and fallback_admin_key not in registry:
         registry[fallback_admin_key] = AuthPrincipal(
             tenant="default",
@@ -199,8 +203,16 @@ def extract_scoped_binding_headers(request: Request) -> BindingModel:
 
 
 def default_mfa_secret(admin_key: str) -> str:
-    return os.environ.get("MUSE2API_EDIT_V2_MFA_SECRET", "").strip() or admin_key
+    return (
+        os.environ.get("MUSE2API_EDIT_V2_MFA_SECRET", "").strip()
+        or os.environ.get("MUSE2API_EDIT_MFA_SECRET", "").strip()
+        or admin_key
+    )
 
 
 def default_payos_secret(admin_key: str) -> str:
-    return os.environ.get("MUSE2API_EDIT_V2_PAYOS_SECRET", "").strip() or admin_key
+    return (
+        os.environ.get("MUSE2API_EDIT_V2_PAYOS_SECRET", "").strip()
+        or os.environ.get("MUSE2API_EDIT_PAYOS_SECRET", "").strip()
+        or admin_key
+    )

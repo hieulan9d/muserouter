@@ -99,7 +99,7 @@ async def edit_v2_capabilities(
     try:
         _auth(request, svc, "inventory.read")
         edit = _svc(svc)
-        return _ok(edit.get_capabilities(), 200, rid)
+        return _ok(await edit.get_capabilities(), 200, rid)
     except EditV2Error as exc:
         return _error_response(exc, rid)
 
@@ -270,7 +270,7 @@ async def edit_v2_suspend_account(
         env = _parse_envelope(await request.json())
         edit = _svc(svc)
         _require_mfa(request, svc, edit, "accounts.suspend", str(env.payload.get("reason") or ""))
-        code, body = edit.suspend_account(principal, account_ref, env)
+        code, body = await edit.suspend_account(principal, account_ref, env)
         return _ok(body, code, rid)
     except EditV2Error as exc:
         return _error_response(exc, rid)
@@ -308,7 +308,7 @@ async def edit_v2_revoke_account(
         env = _parse_envelope(await request.json())
         edit = _svc(svc)
         _require_mfa(request, svc, edit, "accounts.revoke", str(env.payload.get("reason") or ""))
-        code, body = edit.revoke_account(principal, account_ref, env)
+        code, body = await edit.revoke_account(principal, account_ref, env)
         return _ok(body, code, rid)
     except EditV2Error as exc:
         return _error_response(exc, rid)
@@ -469,7 +469,7 @@ async def edit_v2_submit_job(
         principal = _auth(request, svc, "jobs.write")
         env = _parse_envelope(await request.json())
         edit = _svc(svc)
-        code, body = await edit.submit_job(principal, env)
+        code, body = await edit.submit_job(principal, env, request_id=rid)
         return _ok(body, code, rid)
     except EditV2Error as exc:
         return _error_response(exc, rid)
@@ -530,7 +530,7 @@ async def edit_v2_job_result(
         mime = str(meta["mime_type"])
         base_headers = {
             "ETag": f'"sha256:{sha256}"',
-            "X-Content-SHA256": sha256,
+            "X-Content-SHA256": f"sha256:{sha256}",
             "Accept-Ranges": "bytes",
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",

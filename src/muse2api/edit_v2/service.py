@@ -25,8 +25,12 @@ from .models import (
     EXPIRY_NOTICE_SECONDS,
     EXPORT_HEIGHTS,
     GRACE_SECONDS,
+    GUARDRAIL_VERSION,
     MAX_ACTIVE_JOBS_PER_CUSTOMER,
     MAX_FILE_BYTES,
+    MAX_SKILL_MARKDOWN_BYTES,
+    MAX_SKILL_PACK_BYTES,
+    MAX_SRT_BYTES,
     PREVIEW_HEIGHTS,
     SCHEMA_REVISION,
     STORAGE_LIMIT_BYTES,
@@ -39,6 +43,8 @@ from .models import (
     normalize_sha256,
     validate_multilayer_timeline,
     validate_opaque_ref,
+    validate_skill_agent_instruction,
+    validate_skill_pack_zip,
 )
 from .store import EditV2Store
 
@@ -64,7 +70,13 @@ def _sniff_mime(data: bytes, kind: str) -> str:
         return "audio/mpeg"
     if head.startswith(b"OggS"):
         return "audio/ogg"
-    if kind == "subtitle":
+    if kind == "skill_pack":
+        if head.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+            return "application/zip"
+        raise EditV2Error(422, "INVALID_ASSET", "skill_pack must be a valid ZIP archive.")
+    if kind in ("subtitle", "srt"):
+        if b"\x00" in data:
+            raise EditV2Error(422, "INVALID_ASSET", "Subtitle asset contains null bytes.")
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -80,6 +92,8 @@ _KIND_MIMES: dict[str, set[str]] = {
     "image": {"image/png", "image/jpeg", "image/webp"},
     "audio": {"audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg"},
     "subtitle": {"application/x-subrip", "text/plain"},
+    "srt": {"application/x-subrip", "text/plain"},
+    "skill_pack": {"application/zip"},
 }
 
 
@@ -106,6 +120,7 @@ class EditV2Service:
         self.revision = revision
         self.payos_secret = payos_secret
         self.clock = clock
+        self.on_account_claim: Callable[[str, bool], None] | None = None
         self._tasks: dict[str, asyncio.Task[None]] = {}
 
     def startup(self) -> None:
@@ -119,6 +134,9 @@ class EditV2Service:
                    WHERE state IN ('queued','accepted','running','cancel_requested')""",
                 (now,),
             )
+        pool = getattr(self.executor, "browser_pool", None)
+        if pool is not None:
+            pool.start_reaper()
 
     async def shutdown(self) -> None:
         for task in list(self._tasks.values()):
@@ -126,6 +144,9 @@ class EditV2Service:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         self._tasks.clear()
+        pool = getattr(self.executor, "browser_pool", None)
+        if pool is not None:
+            await pool.shutdown()
         self.store.close()
 
     # ---------------------------------------------------------------- helpers
@@ -219,9 +240,23 @@ class EditV2Service:
             return digest, (int(existing["status_code"]), json.loads(existing["response_json"]))
         return digest, None
 
+    def _dual_digests(self, env: RequestEnvelope) -> tuple[str, str]:
+        """Compute both V3.2 lookup digest variants: payload-only (_v2_wire) and binding+payload (execute_v2_operation)."""
+        payload_digest = canonical_digest(env.payload)
+        envelope_digest = canonical_digest({
+            "binding": env.binding.model_dump() if env.binding else None,
+            "payload": env.payload,
+        })
+        return payload_digest, envelope_digest
+
+    async def _dispose_browser_context(self, account_ref: str, lease_ref: str, generation: int) -> None:
+        pool = getattr(self.executor, "browser_pool", None)
+        if pool is not None:
+            await pool.dispose_lease_context(account_ref, lease_ref, generation)
+
     # ---------------------------------------------------------------- capabilities
-    def get_capabilities(self) -> dict[str, Any]:
-        cap = self._cap()
+    async def get_capabilities(self) -> dict[str, Any]:
+        cap = await self.executor.async_capabilities()
         return make_response_envelope(
             state="ready",
             data={
@@ -230,6 +265,7 @@ class EditV2Service:
                 "environment": cap["environment"],
                 "revision": self.revision,
                 "schema_revision": SCHEMA_REVISION,
+                "guardrail_version": GUARDRAIL_VERSION,
                 "capability_ttl_seconds": CAPABILITY_TTL_SECONDS,
                 "operations": cap["operations"],
                 "timeline_schemas": cap["timeline_schemas"],
@@ -238,6 +274,7 @@ class EditV2Service:
                     "storage_limit_bytes": STORAGE_LIMIT_BYTES,
                     "max_active_jobs_per_customer": MAX_ACTIVE_JOBS_PER_CUSTOMER,
                     "max_file_bytes": MAX_FILE_BYTES,
+                    "max_skill_pack_bytes": MAX_SKILL_PACK_BYTES,
                     "storage_ttl_seconds": STORAGE_TTL_SECONDS,
                     "preview_heights": PREVIEW_HEIGHTS,
                     "export_heights": EXPORT_HEIGHTS,
@@ -424,6 +461,8 @@ class EditV2Service:
                 operation="accounts.grant",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=acc["account_ref"],
                 customer_ref=customer_ref,
@@ -434,6 +473,8 @@ class EditV2Service:
                 response=resp,
                 now=now,
             )
+            if self.on_account_claim:
+                self.on_account_claim(acc["account_ref"], True)
             return 201, resp
 
     def reserve_account(self, principal: AuthPrincipal, env: RequestEnvelope) -> tuple[int, dict[str, Any]]:
@@ -499,6 +540,8 @@ class EditV2Service:
                 operation="accounts.reserve",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=acc["account_ref"],
                 customer_ref=customer_ref,
@@ -509,6 +552,8 @@ class EditV2Service:
                 response=resp,
                 now=now,
             )
+            if self.on_account_claim:
+                self.on_account_claim(acc["account_ref"], True)
             return 201, resp
 
     def bind_account(self, principal: AuthPrincipal, env: RequestEnvelope) -> tuple[int, dict[str, Any]]:
@@ -574,6 +619,8 @@ class EditV2Service:
                 operation="accounts.bind",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=row["account_ref"],
                 customer_ref=row["customer_ref"],
@@ -657,6 +704,8 @@ class EditV2Service:
                 operation="accounts.renew",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=row["account_ref"],
                 customer_ref=row["customer_ref"],
@@ -670,7 +719,7 @@ class EditV2Service:
             return 200, resp
 
     # ---------------------------------------------------------------- 5. Suspend
-    def suspend_account(self, principal: AuthPrincipal, account_ref: str, env: RequestEnvelope) -> tuple[int, dict[str, Any]]:
+    async def suspend_account(self, principal: AuthPrincipal, account_ref: str, env: RequestEnvelope) -> tuple[int, dict[str, Any]]:
         self._require_op("accounts.suspend")
         if env.binding is None:
             raise EditV2Error(422, "INVALID_SCHEMA", "accounts.suspend requires scoped binding.")
@@ -718,6 +767,8 @@ class EditV2Service:
                 operation="accounts.suspend",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=row["account_ref"],
                 customer_ref=row["customer_ref"],
@@ -728,7 +779,9 @@ class EditV2Service:
                 response=resp,
                 now=now,
             )
-            return status_code, resp
+        if not active_job:
+            await self._dispose_browser_context(row["account_ref"], row["lease_ref"], int(row["generation"]))
+        return status_code, resp
 
     # ---------------------------------------------------------------- 6. Restore
     def restore_account(self, principal: AuthPrincipal, account_ref: str, env: RequestEnvelope) -> tuple[int, dict[str, Any]]:
@@ -780,6 +833,8 @@ class EditV2Service:
                 operation="accounts.restore",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=row["account_ref"],
                 customer_ref=row["customer_ref"],
@@ -793,7 +848,7 @@ class EditV2Service:
             return 200, resp
 
     # ---------------------------------------------------------------- 7. Revoke
-    def revoke_account(self, principal: AuthPrincipal, account_ref: str, env: RequestEnvelope) -> tuple[int, dict[str, Any]]:
+    async def revoke_account(self, principal: AuthPrincipal, account_ref: str, env: RequestEnvelope) -> tuple[int, dict[str, Any]]:
         self._require_op("accounts.revoke")
         if env.binding is None:
             raise EditV2Error(422, "INVALID_SCHEMA", "accounts.revoke requires scoped binding.")
@@ -838,6 +893,8 @@ class EditV2Service:
                 operation="accounts.revoke",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=row["account_ref"],
                 customer_ref=row["customer_ref"],
@@ -848,7 +905,8 @@ class EditV2Service:
                 response=resp,
                 now=now,
             )
-            return 202, resp
+        await self._dispose_browser_context(row["account_ref"], row["lease_ref"], int(row["generation"]))
+        return 202, resp
 
     # ---------------------------------------------------------------- 8. Cleanup request, verify, finalize
     async def request_cleanup(self, principal: AuthPrincipal, account_ref: str, env: RequestEnvelope) -> tuple[int, dict[str, Any]]:
@@ -902,6 +960,8 @@ class EditV2Service:
                 operation="accounts.cleanup.request",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=row["account_ref"],
                 customer_ref=row["customer_ref"],
@@ -913,7 +973,8 @@ class EditV2Service:
                 now=now,
             )
 
-        # Execute cleanup & independent verification
+        # Immediately dispose browser context & execute cleanup + independent verification
+        await self._dispose_browser_context(row["account_ref"], row["lease_ref"], int(row["generation"]))
         await self._execute_cleanup(cleanup_id, row["account_ref"], int(row["generation"]))
         return 202, resp
 
@@ -954,6 +1015,10 @@ class EditV2Service:
                 "customer_assets_remaining": c.execute(
                     "SELECT COUNT(*) FROM edit_assets WHERE account_ref=? AND generation=?",
                     (account_ref, generation),
+                ).fetchone()[0],
+                "private_context_remaining": c.execute(
+                    "SELECT COUNT(*) FROM edit_skills WHERE account_ref=?",
+                    (account_ref,),
                 ).fetchone()[0],
             }
 
@@ -1096,6 +1161,8 @@ class EditV2Service:
                 operation="accounts.cleanup.finalize",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=account_ref,
                 customer_ref=acc["customer_ref"],
@@ -1106,6 +1173,8 @@ class EditV2Service:
                 response=resp,
                 now=now,
             )
+            if self.on_account_claim:
+                self.on_account_claim(account_ref, False)
             return 200, resp
 
     # ---------------------------------------------------------------- 9 & 10. Skills sync & readback
@@ -1122,8 +1191,20 @@ class EditV2Service:
         manifest = p.get("manifest")
         manifest_digest = p.get("manifest_digest")
         approved_context = p.get("approved_context") or {}
+        skill_markdown = p.get("skill_markdown")
+        raw_bundle_digest = p.get("bundle_digest")
         if not isinstance(manifest, dict) or not isinstance(manifest_digest, str) or not isinstance(approved_context, dict):
             raise EditV2Error(422, "INVALID_SCHEMA", "payload.manifest, manifest_digest, and approved_context are required.")
+        if skill_markdown is not None:
+            if not isinstance(skill_markdown, str) or len(skill_markdown.encode("utf-8")) > MAX_SKILL_MARKDOWN_BYTES:
+                raise EditV2Error(422, "INVALID_SCHEMA", "payload.skill_markdown must be UTF-8 <= 64 KB.")
+            if any(tok in skill_markdown.lower() for tok in ("hatch_sess=", "bearer mev2_", "mfa_secret")):
+                raise EditV2Error(422, "INVALID_SCHEMA", "payload.skill_markdown must not contain secrets or cookies.")
+        bundle_digest: str | None = None
+        if raw_bundle_digest is not None:
+            if not isinstance(raw_bundle_digest, str):
+                raise EditV2Error(422, "INVALID_SCHEMA", "payload.bundle_digest must be a 64-hex SHA-256 string.")
+            bundle_digest = normalize_sha256(raw_bundle_digest)
         # Reject forbidden raw chats / unapproved memories / executable ZIP / secrets
         for bad_k in ("raw_chats", "unapproved_memories", "zip_bytes", "executable", "cookies", "password", "api_key"):
             if bad_k in p or bad_k in approved_context:
@@ -1158,6 +1239,8 @@ class EditV2Service:
             manifest_digest=computed_digest,
             manifest=manifest,
             approved_context=approved_context,
+            skill_markdown=skill_markdown,
+            bundle_digest=bundle_digest,
         )
         # Independent readback before declaring APPLIED (Received != Applied!)
         readback = await self.executor.readback_skills(account_ref=account_ref, generation=env.binding.generation)
@@ -1167,26 +1250,31 @@ class EditV2Service:
         with self.store.tx() as c:
             c.execute(
                 """INSERT OR REPLACE INTO edit_skills
-                   (account_ref, generation, tenant, sync_id, state, skill_revision, preferences_revision,
-                    manifest_digest, manifest_json, approved_context_json, active_entries_json, applied_at, updated_at)
-                   VALUES (?, ?, ?, ?, 'APPLIED', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (account_ref, generation, lease_ref, tenant, sync_id, state, skill_revision, preferences_revision,
+                    manifest_digest, manifest_json, approved_context_json, active_entries_json,
+                    skill_markdown, bundle_digest, applied_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, 'APPLIED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    account_ref, env.binding.generation, principal.tenant, sync_id, skill_rev, pref_rev,
+                    account_ref, env.binding.generation, env.binding.lease_ref, principal.tenant, sync_id, skill_rev, pref_rev,
                     computed_digest, json.dumps(manifest, sort_keys=True), json.dumps(approved_context, sort_keys=True),
-                    json.dumps(readback.get("active_entries") or []), applied["applied_at"], now,
+                    json.dumps(readback.get("active_entries") or []), skill_markdown, bundle_digest, applied["applied_at"], now,
                 ),
             )
             binding_dict = env.binding.model_dump()
+            eff_bundle = bundle_digest or normalize_sha256(computed_digest)
             resp = make_response_envelope(
                 binding=binding_dict,
                 idempotency_key=env.idempotency_key,
-                remote_id=sync_id,
+                remote_id=account_ref,
                 state="APPLIED",
                 data={
+                    "state": "APPLIED",
                     "sync_id": sync_id,
                     "skill_revision": skill_rev,
                     "preferences_revision": pref_rev,
                     "manifest_digest": computed_digest,
+                    "bundle_digest": eff_bundle,
+                    "digest": f"sha256:{eff_bundle}",
                     "applied_at": int(applied["applied_at"]),
                 },
             )
@@ -1196,6 +1284,8 @@ class EditV2Service:
                 operation="skills.sync",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=account_ref,
                 customer_ref=acc["customer_ref"],
@@ -1247,6 +1337,8 @@ class EditV2Service:
                     "active_entries": remote.get("active_entries", []) if remote else [],
                 },
             )
+        eff_bundle = stored["bundle_digest"] or normalize_sha256(stored["manifest_digest"])
+        cfg = json.loads(stored["approved_context_json"]) if stored["approved_context_json"] else {}
         return make_response_envelope(
             binding=binding.model_dump(),
             remote_id=stored["sync_id"],
@@ -1257,6 +1349,10 @@ class EditV2Service:
                 "skill_revision": stored["skill_revision"],
                 "preferences_revision": stored["preferences_revision"],
                 "manifest_digest": stored["manifest_digest"],
+                "bundle_digest": eff_bundle,
+                "digest": f"sha256:{eff_bundle}",
+                "has_skill_markdown": bool(stored["skill_markdown"]),
+                "config": cfg,
                 "applied_at": int(stored["applied_at"]) if stored["applied_at"] else None,
                 "active_entries": remote.get("active_entries") or [],
             },
@@ -1300,6 +1396,8 @@ class EditV2Service:
                 operation="projects.create",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=acc["account_ref"],
                 customer_ref=acc["customer_ref"],
@@ -1353,8 +1451,9 @@ class EditV2Service:
             raise EditV2Error(422, "INVALID_ASSET", "Invalid filename.")
         declared_bytes = p.get("bytes")
         declared_sha = p.get("sha256")
-        if type(declared_bytes) is not int or declared_bytes <= 0 or declared_bytes > MAX_FILE_BYTES:
-            raise EditV2Error(422, "INVALID_ASSET", f"Asset size must be in 1..{MAX_FILE_BYTES} bytes.")
+        max_for_kind = MAX_SKILL_PACK_BYTES if kind == "skill_pack" else (MAX_SRT_BYTES if kind in ("srt", "subtitle") else MAX_FILE_BYTES)
+        if type(declared_bytes) is not int or declared_bytes <= 0 or declared_bytes > max_for_kind:
+            raise EditV2Error(422, "INVALID_ASSET", f"Asset size must be in 1..{max_for_kind} bytes for kind '{kind}'.")
         if not isinstance(declared_sha, str):
             raise EditV2Error(422, "INVALID_ASSET", "payload.sha256 is required.")
         expected_sha = normalize_sha256(declared_sha)
@@ -1367,6 +1466,8 @@ class EditV2Service:
         sniffed_mime = _sniff_mime(file_bytes, kind)
         if sniffed_mime not in _KIND_MIMES[kind]:
             raise EditV2Error(422, "INVALID_ASSET", f"Sniffed MIME '{sniffed_mime}' does not match kind '{kind}'.")
+        if kind == "skill_pack":
+            validate_skill_pack_zip(file_bytes)
 
         now = self.clock()
         with self.store.tx() as c:
@@ -1433,6 +1534,8 @@ class EditV2Service:
                 operation="assets.upload",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=acc["account_ref"],
                 customer_ref=acc["customer_ref"],
@@ -1445,11 +1548,22 @@ class EditV2Service:
             )
             return 201, resp
 
-    async def submit_job(self, principal: AuthPrincipal, env: RequestEnvelope) -> tuple[int, dict[str, Any]]:
-        self._require_op("render.multilayer")
+    async def submit_job(self, principal: AuthPrincipal, env: RequestEnvelope, *, request_id: str = "") -> tuple[int, dict[str, Any]]:
         if env.binding is None:
             raise EditV2Error(422, "INVALID_SCHEMA", "jobs.submit requires scoped binding.")
         p = env.payload
+        edit_mode = str(p.get("edit_mode") or "multilayer").strip().lower()
+        if edit_mode not in ("multilayer", "skill_agent"):
+            raise EditV2Error(422, "UNSUPPORTED_FEATURE", f"Unsupported edit_mode '{edit_mode}'.", details={"fields": ["payload.edit_mode"]})
+
+        cap = await self.executor.async_capabilities()
+        ops = cap.get("operations") or {}
+        if edit_mode == "skill_agent":
+            if not ops.get("agent.skill_edit", False):
+                raise EditV2Error(422, "UNSUPPORTED_FEATURE", "Operation 'agent.skill_edit' is not enabled/ready.", details={"fields": ["agent.skill_edit"]})
+        elif not ops.get("render.multilayer", False):
+            raise EditV2Error(422, "UNSUPPORTED_FEATURE", "Operation 'render.multilayer' is not supported/enabled.", details={"fields": ["render.multilayer"]})
+
         project_id = validate_opaque_ref(p.get("project_id"), "payload.project_id")
         base_rev = p.get("base_revision")
         if type(base_rev) is not int or base_rev < 1:
@@ -1458,8 +1572,35 @@ class EditV2Service:
         output = p.get("output")
         skill_rev = p.get("skill_revision")
         skill_digest = p.get("skill_digest")
+        turn_index = int(p.get("turn_index") or 1)
+        instruction = ""
+        skill_bundle: dict[str, Any] | None = None
+        srt_asset_id = p.get("srt_asset_id")
+        logo_asset_id = p.get("logo_asset_id")
+        if edit_mode == "skill_agent":
+            if type(p.get("turn_index", 1)) is not int or turn_index < 1:
+                raise EditV2Error(422, "INVALID_SCHEMA", "payload.turn_index must be an integer >= 1.")
+            try:
+                instruction = validate_skill_agent_instruction(p.get("instruction"))
+            except EditV2Error as exc:
+                if exc.code == "GENERATIVE_TOOL_BLOCKED":
+                    self.store.record_security_audit(
+                        event="GENERATIVE_TOOL_BLOCKED",
+                        detail="pre_admission_instruction_blocked",
+                        request_id=request_id,
+                        project_id=project_id,
+                        account_ref=env.binding.account_ref,
+                        lease_ref=env.binding.lease_ref,
+                        generation=env.binding.generation,
+                        now=self.clock(),
+                    )
+                raise
+            sb = p.get("skill_bundle")
+            if not isinstance(sb, dict) or not sb.get("skill_pack_asset_id"):
+                raise EditV2Error(422, "INVALID_SCHEMA", "payload.skill_bundle with skill_pack_asset_id is required for skill_agent.")
+            skill_bundle = dict(sb)
+
         now = self.clock()
-        cap = self._cap()
         supported_features = set(cap.get("features") or [])
 
         with self.store.tx() as c:
@@ -1472,6 +1613,8 @@ class EditV2Service:
             if acc["state"] != "ACTIVE":
                 raise EditV2Error(409, "ACCOUNT_BUSY", f"New jobs are blocked in account state '{acc['state']}'.")
             if acc["active_job_id"]:
+                if edit_mode == "skill_agent":
+                    raise EditV2Error(409, "ACCOUNT_BUSY", "Account already has an active job.", details={"active_job_id": acc["active_job_id"]})
                 raise EditV2Error(429, "JOB_LIMIT", "Account already has an active or uncertain job.")
             proj = c.execute(
                 "SELECT * FROM edit_projects WHERE project_id=? AND account_ref=? AND generation=? AND tenant=?",
@@ -1504,19 +1647,34 @@ class EditV2Service:
                 }
                 for r in asset_rows
             }
+            if edit_mode == "skill_agent":
+                assert skill_bundle is not None
+                for req_aid, label in (
+                    (skill_bundle.get("skill_pack_asset_id"), "skill_bundle.skill_pack_asset_id"),
+                    (srt_asset_id, "srt_asset_id"),
+                    (logo_asset_id, "logo_asset_id"),
+                ):
+                    if req_aid is not None and str(req_aid) not in owned_assets:
+                        raise EditV2Error(422, "INVALID_ASSET", f"Referenced {label} '{req_aid}' not found or expired in scoped project.")
             validate_multilayer_timeline(timeline, output, owned_assets, supported_features=supported_features)
 
             job_id = f"job_{secrets.token_hex(8)}"
             tl_digest = canonical_digest(timeline)
+            remote_thread_url = proj["remote_thread_url"]
+            acc_cookies = json.loads(acc["cookies_json"] or "{}")
             c.execute(
                 """INSERT INTO edit_jobs
                    (job_id, project_id, account_ref, lease_ref, generation, tenant, base_revision,
+                    edit_mode, turn_index, instruction, skill_bundle_json, srt_asset_id, logo_asset_id,
                     state, stage, progress, sequence, timeline_json, timeline_digest, output_json,
                     skill_revision, skill_digest, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, 'accepted', 'queued', 0, 1, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepted', 'queued', 0, 1, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     job_id, project_id, acc["account_ref"], acc["lease_ref"], int(acc["generation"]),
-                    principal.tenant, base_rev, json.dumps(timeline, ensure_ascii=False), tl_digest,
+                    principal.tenant, base_rev, edit_mode, turn_index, instruction or None,
+                    json.dumps(skill_bundle, ensure_ascii=False) if skill_bundle else None,
+                    srt_asset_id, logo_asset_id,
+                    json.dumps(timeline, ensure_ascii=False), tl_digest,
                     json.dumps(output, ensure_ascii=False), skill_rev, skill_digest, now, now,
                 ),
             )
@@ -1525,21 +1683,25 @@ class EditV2Service:
                 (job_id, now, acc["account_ref"]),
             )
             binding_dict = env.binding.model_dump()
+            resp_data: dict[str, Any] = {
+                "job_id": job_id,
+                "project_id": project_id,
+                "execution_account_ref": acc["account_ref"],
+                "generation": int(acc["generation"]),
+                "timeline_digest": tl_digest,
+                "edit_mode": edit_mode,
+                "turn_index": turn_index,
+                "state": "accepted",
+                "stage": "queued",
+                "progress": 0,
+                "sequence": 1,
+            }
             resp = make_response_envelope(
                 binding=binding_dict,
                 idempotency_key=env.idempotency_key,
                 remote_id=job_id,
                 state="accepted",
-                data={
-                    "job_id": job_id,
-                    "project_id": project_id,
-                    "execution_account_ref": acc["account_ref"],
-                    "generation": int(acc["generation"]),
-                    "timeline_digest": tl_digest,
-                    "state": "accepted",
-                    "stage": "queued",
-                    "progress": 0,
-                },
+                data=resp_data,
             )
             self.store.save_receipt(
                 c,
@@ -1547,6 +1709,8 @@ class EditV2Service:
                 operation="jobs.submit",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=acc["account_ref"],
                 customer_ref=acc["customer_ref"],
@@ -1568,6 +1732,13 @@ class EditV2Service:
                 timeline=timeline,
                 output=output,
                 asset_map=owned_assets,
+                edit_mode=edit_mode,
+                turn_index=turn_index,
+                instruction=instruction,
+                skill_bundle=skill_bundle,
+                remote_thread_url=remote_thread_url,
+                account_cookies=acc_cookies,
+                request_id=request_id,
             ),
         )
         self._tasks[job_id] = task
@@ -1584,6 +1755,13 @@ class EditV2Service:
         timeline: dict[str, Any],
         output: dict[str, Any],
         asset_map: dict[str, dict[str, Any]],
+        edit_mode: str = "multilayer",
+        turn_index: int = 1,
+        instruction: str = "",
+        skill_bundle: dict[str, Any] | None = None,
+        remote_thread_url: str | None = None,
+        account_cookies: dict[str, str] | None = None,
+        request_id: str = "",
     ) -> None:
         def on_progress(stage: str, pct: int) -> None:
             now = self.clock()
@@ -1597,6 +1775,26 @@ class EditV2Service:
                     "UPDATE edit_jobs SET state=?, stage=?, progress=?, sequence=sequence+1, updated_at=? WHERE job_id=?",
                     (new_state, stage, new_pct, now, job_id),
                 )
+
+        def on_thread_url(url: str) -> None:
+            with self.store.tx() as c:
+                c.execute(
+                    "UPDATE edit_projects SET remote_thread_url=?, updated_at=? WHERE project_id=?",
+                    (url, self.clock(), project_id),
+                )
+
+        def on_audit(event: str, detail: str) -> None:
+            self.store.record_security_audit(
+                event=event,
+                detail=detail,
+                request_id=request_id,
+                job_id=job_id,
+                project_id=project_id,
+                account_ref=account_ref,
+                lease_ref=lease_ref,
+                generation=generation,
+                now=self.clock(),
+            )
 
         def assert_active() -> None:
             with self.store.read() as c:
@@ -1623,14 +1821,26 @@ class EditV2Service:
                 output_path=out_path,
                 on_progress=on_progress,
                 assert_active=assert_active,
+                edit_mode=edit_mode,
+                turn_index=turn_index,
+                instruction=instruction,
+                skill_bundle=skill_bundle,
+                remote_thread_url=remote_thread_url,
+                account_cookies=account_cookies or {},
+                on_thread_url=on_thread_url,
+                on_audit=on_audit,
             )
-            verified = await self.executor.render_multilayer(spec)
+            if edit_mode == "skill_agent":
+                verified = await self.executor.render_skill_agent(spec)
+            else:
+                verified = await self.executor.render_multilayer(spec)
             now = self.clock()
             result_meta = {
                 "asset_id": verified.asset_id,
                 "bytes": verified.bytes,
-                "sha256": verified.sha256,
+                "sha256": verified.sha256.lower(),
                 "mime_type": verified.mime_type,
+                "duration_sec": round(verified.duration_ms / 1000.0, 3),
                 "duration_ms": verified.duration_ms,
                 "width": verified.width,
                 "height": verified.height,
@@ -1639,13 +1849,14 @@ class EditV2Service:
                 "expires_at": int(now + STORAGE_TTL_SECONDS),
                 "_path": str(verified.path),
             }
+            done_stage = "succeeded" if edit_mode == "skill_agent" else "finalized"
             with self.store.tx() as c:
                 c.execute(
                     """UPDATE edit_jobs
-                       SET state='succeeded', stage='finalized', progress=100, sequence=sequence+1,
+                       SET state='succeeded', stage=?, progress=100, sequence=sequence+1,
                            result_json=?, updated_at=?
                        WHERE job_id=? AND state NOT IN ('succeeded','failed','cancelled')""",
-                    (json.dumps(result_meta), now, job_id),
+                    (done_stage, json.dumps(result_meta), now, job_id),
                 )
                 self._clear_active_job_tx(c, account_ref, job_id, now)
         except asyncio.CancelledError:
@@ -1660,7 +1871,11 @@ class EditV2Service:
                 self._clear_active_job_tx(c, account_ref, job_id, now)
         except Exception as exc:
             now = self.clock()
-            err = {"code": getattr(exc, "code", "EXECUTOR_UNAVAILABLE"), "message": str(exc)[:300]}
+            err = {
+                "code": getattr(exc, "code", "EXECUTOR_UNAVAILABLE"),
+                "message": str(exc)[:300],
+                "retryable": bool(getattr(exc, "retryable", False)),
+            }
             with self.store.tx() as c:
                 c.execute(
                     """UPDATE edit_jobs
@@ -1703,22 +1918,27 @@ class EditV2Service:
             data: dict[str, Any] = {
                 "job_id": job["job_id"],
                 "project_id": job["project_id"],
+                "edit_mode": job["edit_mode"] or "multilayer",
+                "turn_index": int(job["turn_index"] or 1),
                 "state": job["state"],
                 "stage": job["stage"],
                 "progress": int(job["progress"]),
                 "sequence": int(job["sequence"]),
                 "updated_at": int(job["updated_at"]),
             }
+            top_err = None
             if job["result_json"]:
                 res = json.loads(job["result_json"])
                 data["result"] = {k: v for k, v in res.items() if not k.startswith("_")}
             if job["error_json"]:
-                data["error"] = json.loads(job["error_json"])
+                top_err = json.loads(job["error_json"])
+                data["error"] = top_err
             return make_response_envelope(
                 binding=binding.model_dump(),
                 remote_id=job_id,
                 state=job["state"],
                 data=data,
+                error=top_err,
             )
 
     # ---------------------------------------------------------------- 13. Cancel
@@ -1771,6 +1991,8 @@ class EditV2Service:
                 operation="jobs.cancel",
                 idempotency_key=env.idempotency_key,
                 request_digest=digest,
+                payload_digest=self._dual_digests(env)[0],
+                envelope_digest=self._dual_digests(env)[1],
                 binding=binding_dict,
                 account_ref=acc["account_ref"],
                 customer_ref=acc["customer_ref"],
@@ -1833,8 +2055,10 @@ class EditV2Service:
             rec = self.store.get_receipt(c, principal.tenant, operation, orig_key)
             if rec is None:
                 raise EditV2Error(404, "NOT_FOUND_UNPROVEN", "Original receipt not found; absence is not proof of non-execution.")
-            if req_digest and rec["request_digest"] != req_digest:
-                raise EditV2Error(409, "REVIEW_REQUIRED", "Original receipt request_digest mismatch.")
+            if req_digest:
+                known_digests = {d for d in (rec["request_digest"], rec.get("payload_digest"), rec.get("envelope_digest")) if d}
+                if req_digest not in known_digests:
+                    raise EditV2Error(409, "IDEMPOTENCY_CONFLICT", "Original receipt request_digest mismatch.")
             if env.binding is not None:
                 stored_b = json.loads(rec["binding_json"]) if rec["binding_json"] else None
                 if stored_b and stored_b.get("account_ref") != env.binding.account_ref:

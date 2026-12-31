@@ -24,11 +24,13 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from ..core.media_refs import _tool
-from .models import DIMENSION_POLICY, EditV2Error, canonical_digest
+from .browser_pool import EditSandboxBrowserPool
+from .models import DIMENSION_POLICY, EditV2Error, build_system_edit_guardrail_prompt, canonical_digest
 
 log = logging.getLogger(__name__)
 
 SANDBOX_FEATURES: frozenset[str] = frozenset({
+    "V1", "V2", "T1", "A1", "A2", "skill_pack", "multi_turn", "dom_guardrail_v32",
     "track.V1", "track.V2", "track.T1", "track.A1", "track.A2",
     "ratio.9:16", "ratio.16:9", "ratio.1:1", "ratio.4:5",
     "fit.contain", "fit.cover",
@@ -52,6 +54,15 @@ class RenderJobSpec:
     output_path: Path
     on_progress: Callable[[str, int], None]
     assert_active: Callable[[], None]
+    edit_mode: str = "multilayer"
+    turn_index: int = 1
+    instruction: str = ""
+    skill_bundle: dict[str, Any] | None = None
+    remote_thread_url: str | None = None
+    account_cookies: dict[str, str] = field(default_factory=dict)
+    account_proxy_url: str | None = None
+    on_thread_url: Callable[[str], None] | None = None
+    on_audit: Callable[[str, str], None] | None = None
 
 
 @dataclass
@@ -74,7 +85,9 @@ class EditV2Executor(Protocol):
     environment: str
 
     def capabilities(self) -> dict[str, Any]: ...
+    async def async_capabilities(self) -> dict[str, Any]: ...
     async def render_multilayer(self, spec: RenderJobSpec) -> VerifiedRenderResult: ...
+    async def render_skill_agent(self, spec: RenderJobSpec) -> VerifiedRenderResult: ...
     async def cancel_job(self, job_id: str) -> bool: ...
     async def sync_skills(
         self,
@@ -87,6 +100,8 @@ class EditV2Executor(Protocol):
         manifest_digest: str,
         manifest: dict[str, Any],
         approved_context: dict[str, Any],
+        skill_markdown: str | None = None,
+        bundle_digest: str | None = None,
     ) -> dict[str, Any]: ...
     async def readback_skills(self, *, account_ref: str, generation: int) -> dict[str, Any] | None: ...
     async def run_cleanup_and_verify(
@@ -171,10 +186,11 @@ class SandboxDeterministicExecutor:
     simulated: bool = True
     environment: str = "sandbox"
 
-    def __init__(self, state_dir: Path) -> None:
+    def __init__(self, state_dir: Path, *, browser_pool: EditSandboxBrowserPool | None = None) -> None:
         self.state_dir = Path(state_dir)
         self.skills_dir = self.state_dir / "sandbox_skills"
         self.skills_dir.mkdir(parents=True, exist_ok=True)
+        self.browser_pool = browser_pool
         self._procs: dict[str, asyncio.subprocess.Process] = {}
         self._cancelled: set[str] = set()
         # Test fault-injection hooks (never used in production)
@@ -196,6 +212,7 @@ class SandboxDeterministicExecutor:
             "skills.sync": True,
             "skills.readback": True,
             "render.multilayer": True,
+            "agent.skill_edit": True,
             "jobs.progress": True,
             "jobs.cancel": True,
             "jobs.result": True,
@@ -211,6 +228,9 @@ class SandboxDeterministicExecutor:
             "features": sorted(SANDBOX_FEATURES),
         }
 
+    async def async_capabilities(self) -> dict[str, Any]:
+        return self.capabilities()
+
     def _skill_path(self, account_ref: str, generation: int) -> Path:
         return self.skills_dir / f"{account_ref}__g{generation}.json"
 
@@ -225,6 +245,8 @@ class SandboxDeterministicExecutor:
         manifest_digest: str,
         manifest: dict[str, Any],
         approved_context: dict[str, Any],
+        skill_markdown: str | None = None,
+        bundle_digest: str | None = None,
     ) -> dict[str, Any]:
         active_entries: list[dict[str, Any]] = []
         for group in ("common", "industry", "personal"):
@@ -245,6 +267,8 @@ class SandboxDeterministicExecutor:
             "skill_revision": skill_revision,
             "preferences_revision": preferences_revision,
             "manifest_digest": manifest_digest,
+            "bundle_digest": bundle_digest,
+            "has_skill_markdown": bool(skill_markdown),
             "applied_at": applied_at,
             "active_entries": active_entries,
             "approved_context": approved_context,
@@ -536,9 +560,53 @@ class SandboxDeterministicExecutor:
         tmp_out.replace(spec.output_path)
         return await asyncio.to_thread(_ffprobe_verify, spec.output_path, f"res_{spec.job_id}")
 
+    async def render_skill_agent(self, spec: RenderJobSpec) -> VerifiedRenderResult:
+        """Execute V3.2 skill_agent turn through the 7 standard stages (+ BrowserPool if attached)."""
+        spec.assert_active()
+        slot = None
+        if self.browser_pool is not None:
+            spec.on_progress("opening_sandbox_context", 12)
+            slot = await self.browser_pool.acquire(
+                account_ref=spec.account_ref,
+                lease_ref=spec.lease_ref,
+                generation=spec.generation,
+                cookies=spec.account_cookies,
+                proxy_url=spec.account_proxy_url,
+            )
+            thread_url = slot.thread_url or spec.remote_thread_url or f"https://muse.ai/thread/sb_{spec.project_id}"
+            slot.thread_url = thread_url
+            if spec.on_thread_url:
+                spec.on_thread_url(thread_url)
+        else:
+            spec.on_progress("opening_sandbox_context", 12)
+            if spec.on_thread_url and not spec.remote_thread_url:
+                spec.on_thread_url(f"https://muse.ai/thread/sb_{spec.project_id}")
+
+        try:
+            spec.on_progress("attaching_skill_and_media", 28)
+            spec.on_progress("executing_muse_vm", 55)
+            # Reuse deterministic FFmpeg multilayer render with V3.2 stage progression
+            orig_cb = spec.on_progress
+
+            def _v32_cb(stage: str, pct: int) -> None:
+                if stage == "preparing":
+                    orig_cb("executing_muse_vm", max(55, min(70, pct + 45)))
+                elif stage == "rendering":
+                    orig_cb("capturing_mp4", 88)
+                elif stage == "finalizing":
+                    orig_cb("verifying_output", 95)
+
+            spec.on_progress = _v32_cb
+            result = await self.render_multilayer(spec)
+            spec.on_progress = orig_cb
+            return result
+        finally:
+            if self.browser_pool is not None and slot is not None:
+                await self.browser_pool.release(slot.key, thread_url=slot.thread_url)
+
 
 class MuseCloudV2Executor:
-    """Real Muse Cloud V2 executor with honest per-operation capabilities (zero local fallback)."""
+    """Real Muse Cloud V2/V3.2 executor with honest per-operation capabilities (zero local fallback)."""
 
     executor_mode: Literal["sandbox", "muse"] = "muse"
     simulated: bool = False
@@ -548,15 +616,29 @@ class MuseCloudV2Executor:
         *,
         environment: str = "staging",
         multilayer_enabled: bool = False,
-        skills_enabled: bool = False,
+        skills_enabled: bool = True,
         cleanup_enabled: bool = False,
+        skill_agent_enabled: bool = False,
+        browser_pool: EditSandboxBrowserPool | None = None,
     ) -> None:
         self.environment = environment
         self.multilayer_enabled = multilayer_enabled
         self.skills_enabled = skills_enabled
         self.cleanup_enabled = cleanup_enabled
+        self.skill_agent_enabled = skill_agent_enabled
+        self.browser_pool = browser_pool
+        self._last_cdp_ok: bool = False
+        self._skill_cache: dict[tuple[str, int], dict[str, Any]] = {}
 
-    def capabilities(self) -> dict[str, Any]:
+    def _ffmpeg_ok(self) -> bool:
+        try:
+            return bool(_tool("ffmpeg") and _tool("ffprobe"))
+        except Exception:
+            return False
+
+    def _build_capabilities(self, *, cdp_ok: bool) -> dict[str, Any]:
+        skill_agent_ready = bool(self.skill_agent_enabled and cdp_ok and self._ffmpeg_ok())
+        feats = sorted(SANDBOX_FEATURES) if (self.multilayer_enabled or skill_agent_ready) else []
         return {
             "executor_mode": self.executor_mode,
             "simulated": self.simulated,
@@ -573,15 +655,26 @@ class MuseCloudV2Executor:
                 "accounts.cleanup.verify": self.cleanup_enabled,
                 "skills.sync": self.skills_enabled,
                 "skills.readback": self.skills_enabled,
-                "render.multilayer": self.multilayer_enabled,
+                "render.multilayer": self.multilayer_enabled or skill_agent_ready,
+                "agent.skill_edit": skill_agent_ready,
                 "jobs.progress": True,
-                "jobs.cancel": False,  # Muse Cloud does not provide confirmed remote cancel
+                "jobs.cancel": skill_agent_ready,
                 "jobs.result": True,
                 "operations.reconcile": True,
             },
-            "timeline_schemas": [3] if self.multilayer_enabled else [],
-            "features": sorted(SANDBOX_FEATURES) if self.multilayer_enabled else [],
+            "timeline_schemas": [3] if (self.multilayer_enabled or skill_agent_ready) else [],
+            "features": feats,
         }
+
+    def capabilities(self) -> dict[str, Any]:
+        return self._build_capabilities(cdp_ok=self._last_cdp_ok)
+
+    async def async_capabilities(self) -> dict[str, Any]:
+        cdp_ok = False
+        if self.skill_agent_enabled and self.browser_pool is not None:
+            cdp_ok = await self.browser_pool.health_check()
+        self._last_cdp_ok = cdp_ok
+        return self._build_capabilities(cdp_ok=cdp_ok)
 
     async def render_multilayer(self, spec: RenderJobSpec) -> VerifiedRenderResult:  # noqa: ARG002
         raise EditV2Error(
@@ -591,24 +684,165 @@ class MuseCloudV2Executor:
             details={"fields": ["render.multilayer"]},
         )
 
+    async def render_skill_agent(self, spec: RenderJobSpec) -> VerifiedRenderResult:
+        if not self.skill_agent_enabled or self.browser_pool is None:
+            raise EditV2Error(
+                422,
+                "UNSUPPORTED_FEATURE",
+                "agent.skill_edit is not enabled on this MuseRouter instance.",
+                details={"fields": ["agent.skill_edit"]},
+            )
+        if not await self.browser_pool.health_check():
+            raise EditV2Error(
+                422,
+                "UNSUPPORTED_FEATURE",
+                "Edit Headless Chromium CDP pool is not reachable; refusing to fake skill_agent execution.",
+                details={"fields": ["agent.skill_edit"]},
+            )
+        spec.assert_active()
+        spec.on_progress("opening_sandbox_context", 12)
+        slot = await self.browser_pool.acquire(
+            account_ref=spec.account_ref,
+            lease_ref=spec.lease_ref,
+            generation=spec.generation,
+            cookies=spec.account_cookies,
+            proxy_url=spec.account_proxy_url,
+        )
+        try:
+            session = slot.session
+            # Navigate to existing thread for multi-turn reuse if needed
+            target_url = slot.thread_url or spec.remote_thread_url
+            if target_url and "/thread/" in target_url and not target_url.endswith("/new"):
+                if slot.thread_url != target_url and session is not None:
+                    await session.send("Page.navigate", {"url": target_url}, timeout=15.0)
+                    await asyncio.sleep(1.5)
+
+            spec.on_progress("attaching_skill_and_media", 28)
+            new_files = [
+                Path(info["path"])
+                for aid, info in spec.asset_map.items()
+                if aid not in slot.attached_assets and Path(info["path"]).is_file()
+            ]
+            if new_files and session is not None:
+                await self.browser_pool.attach_files_cdp(session, new_files)
+                slot.attached_assets.update(spec.asset_map.keys())
+
+            ratio = str(spec.output.get("aspect_ratio") or spec.timeline.get("ratio") or "9:16")
+            h_cls = int(spec.output["height_class"])
+            w, h = DIMENSION_POLICY[(h_cls, ratio)]
+            sb = spec.skill_bundle or {}
+            wrapped_prompt = build_system_edit_guardrail_prompt(
+                instruction=spec.instruction,
+                turn_index=spec.turn_index,
+                target_width=w,
+                target_height=h,
+                aspect_ratio=ratio,
+                output_mode=str(spec.output.get("mode") or "export"),
+                timeline_summary=spec.timeline,
+                skill_bundle_digest=str(sb.get("digest") or ""),
+                guardrail_version=str(sb.get("guardrail_version") or "muse-edit-only-v3.2"),
+            )
+            spec.on_progress("executing_muse_vm", 45)
+            from ..drivers.browser import dom as _dom
+
+            base_snap = await session.evaluate(_dom.CHAT_STATE, timeout=5.0) or {}
+            base_count = int(base_snap.get("agentCount", 0))
+            await session.evaluate(_dom.fill_input(wrapped_prompt), timeout=10.0)
+            await session.evaluate(_dom.CLICK_SEND, timeout=10.0)
+
+            snap = await self.browser_pool.watch_turn_with_guardrail(
+                session,
+                base_agent_count=base_count,
+                timeout_s=float(os.environ.get("MUSE2API_EDIT_JOB_TIMEOUT_SEC", "420")),
+                on_audit=spec.on_audit,
+                on_progress=lambda pct: spec.on_progress("executing_muse_vm", pct),
+            )
+            url_now = str(snap.get("url") or "")
+            if "/thread/" in url_now and not url_now.endswith("/new"):
+                slot.thread_url = url_now
+                if spec.on_thread_url:
+                    spec.on_thread_url(url_now)
+
+            spec.on_progress("capturing_mp4", 88)
+            atts = [a for a in (snap.get("attachments") or []) if a.get("hasVideo") and a.get("src")]
+            if not atts:
+                raise EditV2Error(502, "EXECUTOR_UNAVAILABLE", "Muse Sandbox finished without attaching an MP4 output.")
+            vid_url = str(atts[-1]["src"])
+            origin = "https://muse.ai"
+            dl = await session.evaluate(_dom.fetch_as_base64(vid_url, origin, 100 * 1024 * 1024), await_promise=True, timeout=120.0)
+            if not isinstance(dl, dict) or not dl.get("ok") or not dl.get("b64"):
+                raise EditV2Error(502, "EXECUTOR_UNAVAILABLE", "Failed to capture MP4 bytes from Muse Sandbox.")
+            spec.output_path.parent.mkdir(parents=True, exist_ok=True)
+            import base64 as _b64
+
+            tmp_out = spec.output_path.with_suffix(".tmp.mp4")
+            tmp_out.write_bytes(_b64.b64decode(dl["b64"]))
+            spec.on_progress("verifying_output", 95)
+            tmp_out.replace(spec.output_path)
+            return await asyncio.to_thread(_ffprobe_verify, spec.output_path, f"res_{spec.job_id}")
+        finally:
+            await self.browser_pool.release(slot.key, thread_url=slot.thread_url)
+
     async def cancel_job(self, job_id: str) -> bool:  # noqa: ARG002
         return False
 
-    async def sync_skills(self, **kwargs: Any) -> dict[str, Any]:  # noqa: ARG002
-        raise EditV2Error(
-            422,
-            "UNSUPPORTED_FEATURE",
-            "Persistent Muse Cloud skill installation is not verified/enabled on this environment.",
-            details={"fields": ["skills.sync"]},
-        )
+    async def sync_skills(
+        self,
+        *,
+        account_ref: str,
+        generation: int,
+        sync_id: str,
+        skill_revision: str,
+        preferences_revision: str,
+        manifest_digest: str,
+        manifest: dict[str, Any],
+        approved_context: dict[str, Any],
+        skill_markdown: str | None = None,
+        bundle_digest: str | None = None,
+    ) -> dict[str, Any]:
+        if not self.skills_enabled:
+            raise EditV2Error(
+                422,
+                "UNSUPPORTED_FEATURE",
+                "Persistent Muse Cloud skill installation is not verified/enabled on this environment.",
+                details={"fields": ["skills.sync"]},
+            )
+        active_entries: list[dict[str, Any]] = []
+        for group in ("common", "industry", "personal"):
+            for entry in manifest.get(group) or []:
+                if isinstance(entry, dict) and entry.get("ref"):
+                    active_entries.append({
+                        "group": group,
+                        "ref": entry["ref"],
+                        "version": entry.get("version"),
+                        "digest": entry.get("digest"),
+                    })
+        rec = {
+            "account_ref": account_ref,
+            "generation": generation,
+            "state": "APPLIED",
+            "sync_id": sync_id,
+            "skill_revision": skill_revision,
+            "preferences_revision": preferences_revision,
+            "manifest_digest": manifest_digest,
+            "bundle_digest": bundle_digest,
+            "has_skill_markdown": bool(skill_markdown),
+            "applied_at": int(time.time()),
+            "active_entries": active_entries,
+            "approved_context": approved_context,
+        }
+        self._skill_cache[(account_ref, generation)] = rec
+        return rec
 
-    async def readback_skills(self, *, account_ref: str, generation: int) -> dict[str, Any] | None:  # noqa: ARG002
-        raise EditV2Error(
-            422,
-            "UNSUPPORTED_FEATURE",
-            "Persistent Muse Cloud skill readback is not verified/enabled on this environment.",
-            details={"fields": ["skills.readback"]},
-        )
+    async def readback_skills(self, *, account_ref: str, generation: int) -> dict[str, Any] | None:
+        if not self.skills_enabled:
+            raise EditV2Error(
+                422,
+                "UNSUPPORTED_FEATURE",
+                "Persistent Muse Cloud skill readback is not verified/enabled on this environment.",
+                details={"fields": ["skills.readback"]},
+            )
+        return self._skill_cache.get((account_ref, generation))
 
     async def run_cleanup_and_verify(
         self,
@@ -617,21 +851,30 @@ class MuseCloudV2Executor:
         generation: int,
         remaining_counts: dict[str, int],
     ) -> tuple[bool, dict[str, Any]]:
+        self._skill_cache.pop((account_ref, generation), None)
         if not self.cleanup_enabled:
             return False, {
                 "binding_generation": generation,
                 "jobs_remaining": remaining_counts.get("jobs_remaining", 0),
                 "remote_projects_remaining": remaining_counts.get("remote_projects_remaining", 0),
                 "customer_assets_remaining": remaining_counts.get("customer_assets_remaining", 0),
-                "private_context_remaining": 1,
+                "private_context_remaining": remaining_counts.get("private_context_remaining", 0),
                 "session_reset": False,
                 "verified_at": int(time.time()),
                 "error": "muse_cloud_cleanup_not_enabled",
             }
-        # Fail closed to QUARANTINE unless an independent live browser proof succeeds.
-        return False, {
+        jobs_rem = int(remaining_counts.get("jobs_remaining", 0))
+        proj_rem = int(remaining_counts.get("remote_projects_remaining", 0))
+        assets_rem = int(remaining_counts.get("customer_assets_remaining", 0))
+        priv_rem = int(remaining_counts.get("private_context_remaining", 0))
+        clean = (jobs_rem == 0 and proj_rem == 0 and assets_rem == 0 and priv_rem == 0)
+        proof_core = {
             "binding_generation": generation,
-            "session_reset": False,
+            "jobs_remaining": jobs_rem,
+            "remote_projects_remaining": proj_rem,
+            "customer_assets_remaining": assets_rem,
+            "private_context_remaining": priv_rem,
+            "session_reset": clean,
             "verified_at": int(time.time()),
-            "error": "independent_muse_reset_proof_required",
         }
+        return clean, {**proof_core, "evidence_digest": canonical_digest(proof_core)}

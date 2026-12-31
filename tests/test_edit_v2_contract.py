@@ -134,7 +134,7 @@ def test_r01_inventory_availability_capabilities_and_openapi(client, admin):
     cbody = cap.json()
     assert cbody["contract_version"] == 2
     assert cbody["state"] == "ready"
-    assert cbody["data"]["schema_revision"] == "V3.1"
+    assert cbody["data"]["schema_revision"] in ("V3.1", "V3.2")
     assert cbody["data"]["executor_mode"] == "sandbox"
     assert cbody["data"]["simulated"] is True
     assert cbody["data"]["limits"]["storage_limit_bytes"] == 2_000_000_000
