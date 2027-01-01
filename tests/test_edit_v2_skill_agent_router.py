@@ -17,6 +17,9 @@ import pytest
 
 from muse2api.core.media_refs import _tool
 from muse2api.edit_v2.auth import build_signed_assertion
+from muse2api.accounts.proxy_store import ProxyStore
+from muse2api.drivers.base import SessionInfo
+from muse2api.edit_v2 import account_session
 from muse2api.edit_v2.browser_pool import (
     DOM_CLICK_DENY_AND_STOP_JS,
     DOM_WATCHER_SCAN_JS,
@@ -25,6 +28,7 @@ from muse2api.edit_v2.browser_pool import (
 )
 from muse2api.edit_v2.executor import MuseCloudV2Executor, SandboxDeterministicExecutor
 from muse2api.edit_v2.models import EditV2Error, canonical_digest, validate_skill_pack_zip
+from muse2api.errors import UpstreamAuthError
 
 
 class _FakeCDPBackend:
@@ -506,3 +510,102 @@ def test_v32_10_restart_frees_the_account(client, admin):
         acc = c.execute("SELECT active_job_id FROM edit_accounts WHERE account_ref=?", (b["account_ref"],)).fetchone()
     assert job["state"] == "failed" and json.loads(job["error_json"])["code"] == "EXECUTOR_UNAVAILABLE"
     assert acc["active_job_id"] is None
+
+
+# 11. A turn gets the proxy of its account, and a failure always says where it happened
+async def test_v32_11_turn_uses_the_account_proxy_and_names_failures(client, admin, tmp_path):
+    edit = client.app.state.services.edit_v2
+    # As in production: the proxy list is in the data directory of the other router.
+    shared = tmp_path / "main-router"
+    shared.mkdir()
+    (edit.data_dir / "shared_data_dir.txt").write_text(str(shared), encoding="utf-8")
+    proxies = ProxyStore(shared / "proxies.json")
+    b, _ = _seed_and_grant(client, admin, "cust_proxy")
+    entry = proxies.add("socks5://u:pw@127.0.0.1:9")
+    seen: list[str | None] = []
+
+    class Stub:
+        async def render_skill_agent(self, spec):
+            seen.append(spec.account_proxy_url)
+            spec.on_progress("opening_sandbox_context", 12)
+            raise TimeoutError
+
+    edit.executor = Stub()
+
+    async def run(job_id: str, proxy_id: str) -> dict[str, Any]:
+        with edit.store.tx() as c:
+            c.execute(
+                """INSERT INTO edit_jobs (job_id, project_id, account_ref, lease_ref, generation, tenant, base_revision, edit_mode,
+                   state, stage, timeline_json, timeline_digest, output_json, created_at, updated_at)
+                   VALUES (?,'p',?,?,?,'t',1,'skill_agent','queued','queued','{}','d','{}',1,1)""",
+                (job_id, b["account_ref"], b["lease_ref"], b["generation"]))
+        await edit._run_render_job(
+            job_id=job_id, project_id="p", account_ref=b["account_ref"], lease_ref=b["lease_ref"], generation=b["generation"],
+            timeline={}, output={}, asset_map={}, edit_mode="skill_agent", proxy_id=proxy_id)
+        with edit.store.read() as c:
+            return json.loads(c.execute("SELECT error_json FROM edit_jobs WHERE job_id=?", (job_id,)).fetchone()[0])
+
+    failed = await run("job_a", entry.id)
+    assert seen == [entry.url] and failed["message"] == "TimeoutError at opening_sandbox_context"
+    gone = await run("job_b", "px_gone")
+    assert gone["code"] == "MUSE_PROXY_FAILED" and len(seen) == 1  # never sent out without its proxy
+    await run("job_c", "")
+    assert seen[-1] is None
+    later = proxies.add("http://127.0.0.1:10")  # changed in the shared pool after the import
+    (shared / "accounts.json").write_text(json.dumps([{"id": b["account_ref"], "proxy_id": later.id}]), encoding="utf-8")
+    await run("job_d", entry.id)
+    assert seen[-1] == later.url
+    (edit.data_dir / "shared_data_dir.txt").write_text(str(tmp_path / "moved"), encoding="utf-8")
+    assert (await run("job_e", ""))["code"] == "MUSE_PROXY_FAILED" and len(seen) == 3
+
+
+# 12. Edit renews its own sign-in, and only calls an account signed out when Muse does
+async def test_v32_12_session_is_renewed_and_saved(client, admin, tmp_path, monkeypatch):
+    edit = client.app.state.services.edit_v2
+    b, _ = _seed_and_grant(client, admin, "cust_session")
+    ref = b["account_ref"]
+    shared = tmp_path / "main-router"
+    shared.mkdir()
+    (edit.data_dir / "shared_data_dir.txt").write_text(str(shared), encoding="utf-8")
+    alive = {"new"}
+    woken: list[bool] = []
+
+    async def fake_renew(cookies, *, wake_vm, confirm_s, proxy):
+        woken.append(wake_vm)
+        if cookies["hatch_sess"] == "offline":
+            raise TimeoutError
+        if cookies["hatch_sess"] not in alive:
+            raise UpstreamAuthError("rejected")
+        return SessionInfo(ok=True, cookies={**cookies, "hatch_sess": "newer"})
+
+    monkeypatch.setattr(account_session.muse, "renew_session", fake_renew)
+
+    def put(value: str) -> None:
+        with edit.store.tx() as c:
+            c.execute("UPDATE edit_accounts SET cookies_json=? WHERE account_ref=?", (json.dumps({"hatch_sess": value, "x": "1"}), ref))
+
+    def saved() -> str:
+        with edit.store.read() as c:
+            return json.loads(c.execute("SELECT cookies_json FROM edit_accounts WHERE account_ref=?", (ref,)).fetchone()[0])["hatch_sess"]
+
+    put("new")
+    assert (await account_session.renew(edit.store, edit.data_dir, ref, None, wake=True)).cookies["x"] == "1" and saved() == "newer" and woken == [True]
+    put("offline")
+    assert (await account_session.renew(edit.store, edit.data_dir, ref, None)).cookies["hatch_sess"] == "offline" == saved()
+    put("dead")
+    with pytest.raises(EditV2Error) as failed:
+        await account_session.renew(edit.store, edit.data_dir, ref, None)
+    assert failed.value.code == "MUSE_LOGIN_REQUIRED" and saved() == "dead"
+    # The shared pool holds a newer sign-in of the same account.
+    (shared / "accounts.json").write_text(json.dumps([{"id": ref, "cookies": {"hatch_sess": "new"}}]), encoding="utf-8")
+    await account_session.renew(edit.store, edit.data_dir, ref, None)
+    assert saved() == "newer"
+
+    put("new")
+    task = asyncio.create_task(account_session.keep_alive(edit.store, edit.data_dir, first_after=0))
+    for _ in range(50):
+        await asyncio.sleep(0.05)
+        if saved() == "newer":
+            break
+    task.cancel()
+    assert saved() == "newer"

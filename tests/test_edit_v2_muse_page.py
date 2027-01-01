@@ -134,6 +134,7 @@ class FakeMuse:
 async def muse(tmp_path, monkeypatch):
     monkeypatch.setattr(browser_pool, "TEXT_ONLY_SETTLE_S", 5.0)
     fake = FakeMuse(tmp_path)
+    fake.rules = f"--host-resolver-rules=MAP * 127.0.0.1:{fake.server.server_port}"
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -141,7 +142,7 @@ async def muse(tmp_path, monkeypatch):
 
     def popen(args: list[str], **kw: Any) -> Any:
         if any(str(a).startswith("--remote-debugging-port") for a in args):
-            args = [*args[:-1], f"--host-resolver-rules=MAP * 127.0.0.1:{fake.server.server_port}",
+            args = [*args[:-1], fake.rules,
                     "--ignore-certificate-errors", "--no-sandbox", args[-1]]
         return real(args, **kw)
 
@@ -163,7 +164,7 @@ def _sha(path: Path) -> str:
 
 
 async def turn(muse: Any, wish: str, *, project: str = "p1", index: int = 1, previous: Any = None,
-               known: tuple[str, ...] = (), active: Any = lambda: None) -> Any:
+               known: tuple[str, ...] = (), active: Any = lambda: None, proxy: str | None = None) -> Any:
     job = f"job{time.monotonic_ns()}"
     return await muse.executor.render_skill_agent(RenderJobSpec(
         job_id=job, project_id=project, account_ref="acc", lease_ref="lease", generation=1,
@@ -175,7 +176,7 @@ async def turn(muse: Any, wish: str, *, project: str = "p1", index: int = 1, pre
         on_progress=lambda *_: None, assert_active=active, edit_mode="skill_agent", turn_index=index,
         instruction=wish, skill_bundle={"skill_pack_asset_id": "ast_p", "digest": "d"},
         remote_thread_url=muse.urls.get(project), previous_result=previous, known_results=list(known),
-        account_cookies={"hatch_sess": "x", "__Host-id": "y"},
+        account_proxy_url=proxy, account_cookies={"hatch_sess": "x", "__Host-id": "y"},
         on_thread_url=lambda url: muse.urls.__setitem__(project, url)))
 
 
@@ -250,3 +251,101 @@ async def test_signed_out_account_is_named(muse):
     with pytest.raises(EditV2Error) as failed:
         await turn(muse, "cut it")
     assert failed.value.code == "MUSE_LOGIN_REQUIRED" and not muse.sends
+
+
+async def _socks(reader: Any, writer: Any, seen: list[str], muse_port: int, password: bytes) -> None:
+    """SOCKS5 with a password that leads every name to the stand-in page."""
+    await reader.readexactly(3)
+    writer.write(b"\x05\x02")
+    await reader.readexactly(1)
+    user = await reader.readexactly((await reader.readexactly(1))[0])
+    ok = await reader.readexactly((await reader.readexactly(1))[0]) == password and user == b"u"
+    writer.write(b"\x01" + (b"\x00" if ok else b"\x01"))
+    if not ok:
+        return
+    await reader.readexactly(4)
+    seen.append((await reader.readexactly((await reader.readexactly(1))[0])).decode())
+    await reader.readexactly(2)
+    up_reader, up = await asyncio.open_connection("127.0.0.1", muse_port)
+    writer.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+
+    async def pump(a: Any, b: Any) -> None:
+        while data := await a.read(65536):
+            b.write(data)
+            await b.drain()
+        b.close()
+
+    await asyncio.gather(pump(reader, up), pump(up_reader, writer), return_exceptions=True)
+
+
+@pytest.fixture
+async def socks(muse):
+    # Without the proxy no name resolves, so a direct connection cannot pass unnoticed.
+    muse.rules = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
+    seen: list[str] = []
+    server = await asyncio.start_server(
+        lambda r, w: _socks(r, w, seen, muse.server.server_port, b"pw"), "127.0.0.1", 0)
+    yield server.sockets[0].getsockname()[1], seen
+    server.close()
+
+
+async def test_sign_in_button_shown_while_loading_is_not_signed_out(muse, monkeypatch):
+    real, first = muse_page.MusePage._page, time.monotonic()
+
+    async def loading(self):
+        return {"loginRequired": True, "path": "/"} if time.monotonic() - first < 6 else await real(self)
+
+    monkeypatch.setattr(muse_page.MusePage, "_page", loading)
+    assert (await turn(muse, "cut it")).width == 720
+
+
+async def test_page_that_hangs_is_reloaded_then_described(muse, monkeypatch):
+    real, opened = muse_page.MusePage._page, []
+    navigate = muse_page.MusePage._navigate
+
+    async def count(self, url):
+        opened.append(url)
+        return await navigate(self, url)
+
+    async def hangs(self):
+        return {"ready": False, "connecting": True, "path": "/thread/new"} if len(opened) < 2 else await real(self)
+
+    monkeypatch.setattr(muse_page.MusePage, "_navigate", count)
+    monkeypatch.setattr(muse_page.MusePage, "_page", hangs)
+    monkeypatch.setattr(muse_page, "RELOAD_AFTER_S", 2.0)
+    assert (await turn(muse, "cut it")).width == 720 and len(opened) == 2
+    await muse.pool.dispose_lease_context("acc", "lease", 1)
+    muse.urls.clear()
+    opened.clear()
+
+    async def always(self):
+        return {"ready": False, "connecting": True}
+
+    monkeypatch.setattr(muse_page.MusePage, "_page", always)
+    monkeypatch.setattr(muse_page, "PAGE_READY_S", 2.0)
+    with pytest.raises(EditV2Error) as failed:
+        await turn(muse, "again", index=2)
+    assert failed.value.code == "MUSE_PAGE_TIMEOUT" and "connecting=True" in str(failed.value)
+
+
+async def test_account_goes_out_through_its_own_proxy(muse, socks):
+    port, seen = socks
+    assert (await turn(muse, "cut it", proxy=f"socks5://u:pw@127.0.0.1:{port}")).width == 720
+    assert "muse.ai" in seen and len(muse.sends) == 1
+    relay = next(iter(muse.pool.backend._relays.values()))
+    await muse.pool.dispose_lease_context("acc", "lease", 1)
+    assert not muse.pool.backend._relays and relay._server is None
+
+
+async def test_dead_proxy_never_falls_back_to_a_direct_connection(muse, socks):
+    port, _ = socks
+    with pytest.raises(EditV2Error) as failed:
+        await turn(muse, "cut it", proxy=f"socks5://u:wrong@127.0.0.1:{port}")
+    assert failed.value.code == "MUSE_PROXY_FAILED" and "wrong" not in str(failed.value)
+    assert not muse.sends and muse.pool.active_count == 0 and not muse.pool.backend._relays
+
+
+async def test_unreachable_muse_says_why(muse, socks):
+    with pytest.raises(EditV2Error) as failed:
+        await turn(muse, "cut it")
+    assert failed.value.code == "MUSE_PAGE_TIMEOUT" and "net::ERR" in str(failed.value)

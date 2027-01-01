@@ -31,6 +31,7 @@ from ..core.image_checks import account_limit
 from ..drivers.browser import dom
 from ..drivers.browser.cdp import CDPError, CDPSession
 from ..drivers.browser.chromium import find_chromium
+from ..net.proxy import ProxyConfigError, ProxyRelay, TunnelError, check_tunnel, parse_proxy
 from .models import BLOCKED_GENERATIVE_TOOLS_RE, EditV2Error
 
 log = logging.getLogger(__name__)
@@ -154,6 +155,7 @@ class RealCDPBackend:
         self.headless = headless
         self._proc: subprocess.Popen[bytes] | None = None
         self._browser_session: CDPSession | None = None
+        self._relays: dict[str, ProxyRelay] = {}  # context id -> its way out
 
     async def _browser_ws_url(self) -> str | None:
         try:
@@ -228,17 +230,44 @@ class RealCDPBackend:
     ) -> tuple[str, str, Any]:
         browser = await self._get_browser()
         params: dict[str, Any] = {"disposeOnDetach": False}
+        relay: ProxyRelay | None = None
         if proxy_url:
-            params["proxyServer"] = proxy_url
-        ctx = await browser.send("Target.createBrowserContext", params, timeout=10.0)
-        context_id = str(ctx["browserContextId"])
+            # Chromium takes no password in a proxy address, so the relay logs in. A dead
+            # proxy ends the turn here: the account must never go out through another IP.
+            try:
+                address = parse_proxy(proxy_url)
+                await check_tunnel(address, "muse.ai")
+            except (TunnelError, ProxyConfigError) as exc:
+                raise EditV2Error(502, "MUSE_PROXY_FAILED", f"The account's proxy failed: {exc}", retryable=True) from None
+            relay = ProxyRelay(address)
+            params["proxyServer"] = await relay.start()
+        context_id = target_id = ""
+        session: CDPSession | None = None
+        try:
+            ctx = await browser.send("Target.createBrowserContext", params, timeout=10.0)
+            context_id = str(ctx["browserContextId"])
+            if relay:
+                self._relays[context_id] = relay
+            target_id = await self._new_target(browser, context_id)
+            session = await self._open_page(target_id, cookies)
+        except BaseException:
+            if context_id:
+                await self.dispose_context(context_id, target_id, session)
+            elif relay:
+                await relay.close()
+            raise
+        return context_id, target_id, session
+
+    async def _new_target(self, browser: CDPSession, context_id: str) -> str:
         tgt = await browser.send(
             "Target.createTarget",
             {"url": "about:blank", "browserContextId": context_id, "newWindow": True},
             timeout=10.0,
         )
-        target_id = str(tgt["targetId"])
-        # Connect to target WebSocket
+        return str(tgt["targetId"])
+
+    async def _open_page(self, target_id: str, cookies: dict[str, str]) -> CDPSession:
+        """A blank signed-in page. The turn opens the thread it needs."""
         async with httpx.AsyncClient(timeout=5.0) as client:
             pages = (await client.get(f"http://127.0.0.1:{self.cdp_port}/json")).json()
         page_ws = next((p.get("webSocketDebuggerUrl") for p in pages if p.get("id") == target_id), None)
@@ -259,8 +288,7 @@ class RealCDPBackend:
                 del cookie["domain"]
                 cookie["url"] = "https://muse.ai/"
             await session.send("Network.setCookie", cookie, timeout=5.0)
-        await session.send("Page.navigate", {"url": "https://muse.ai/thread/new"}, timeout=15.0)
-        return context_id, target_id, session
+        return session
 
     async def dispose_context(self, context_id: str, target_id: str, session: Any) -> None:
         if session is not None:
@@ -268,10 +296,15 @@ class RealCDPBackend:
                 await session.close()
         with contextlib.suppress(Exception):
             browser = await self._get_browser()
-            await browser.send("Target.closeTarget", {"targetId": target_id}, timeout=5.0)
+            if target_id:
+                await browser.send("Target.closeTarget", {"targetId": target_id}, timeout=5.0)
             await browser.send("Target.disposeBrowserContext", {"browserContextId": context_id}, timeout=5.0)
+        if relay := self._relays.pop(context_id, None):
+            await relay.close()
 
     async def shutdown(self) -> None:
+        while self._relays:
+            await self._relays.popitem()[1].close()
         if self._browser_session is not None:
             with contextlib.suppress(Exception):
                 await self._browser_session.close()

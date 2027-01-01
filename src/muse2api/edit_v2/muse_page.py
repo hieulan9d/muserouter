@@ -33,7 +33,10 @@ from .models import EditV2Error
 NEW_THREAD = "https://muse.ai/thread/new"
 _THREAD_PATH = re.compile(r"^/thread/(?!new/?$)[A-Za-z0-9_-]{1,128}/?$")
 MAX_RESULT_BYTES = 100 * 1024 * 1024
-PAGE_READY_S = 45.0
+PAGE_READY_S = 90.0
+RELOAD_AFTER_S = 45.0
+NAVIGATE_S = 30.0
+SIGNED_OUT_S = 10.0  # the start page shows a sign-in button for a moment while it loads
 ATTACH_S = 120.0
 SEND_S = 60.0
 _TRANSIENT = (CDPError, ConnectionError, TimeoutError)
@@ -78,6 +81,7 @@ class MusePage:
                  assert_active: Callable[[], None], deadline: float) -> None:
         self.pool, self.slot, self.session = pool, slot, slot.session
         self.assert_active, self.deadline = assert_active, deadline
+        self.seen: dict[str, Any] = {}  # the last page state, to say why a page was not ready
 
     # ------------------------------------------------------------ thread
     async def _page(self) -> dict[str, Any]:
@@ -86,17 +90,31 @@ class MusePage:
         return {}
 
     async def _wait_ready(self, path: str, limit: float) -> bool:
-        end = time.monotonic() + limit
+        end, signed_out = time.monotonic() + limit, None
         while time.monotonic() < end:
+            self.assert_active()
             state = await self._page()
+            self.seen = state or self.seen
             if state.get("profileRequired"):
                 raise EditV2Error(502, "MUSE_LOGIN_REQUIRED", "The Muse account must finish its profile first.")
-            if state.get("loginRequired"):
-                raise EditV2Error(502, "MUSE_LOGIN_REQUIRED", "The Muse account is signed out.")
+            if state.get("loginRequired") and not state.get("connecting"):
+                signed_out = signed_out or time.monotonic()
+                if time.monotonic() - signed_out >= SIGNED_OUT_S:
+                    raise EditV2Error(502, "MUSE_LOGIN_REQUIRED", "The Muse account is signed out.")
+            elif state:
+                signed_out = None
             if state.get("ready") and str(state.get("path") or "").rstrip("/") == path:
                 return True
             await asyncio.sleep(0.25)
         return False
+
+    async def _navigate(self, url: str) -> str:
+        """Open a URL; "" or why it did not open. A slow page may still arrive later."""
+        try:
+            reply = await self.session.send("Page.navigate", {"url": url}, timeout=NAVIGATE_S)
+        except TimeoutError:
+            return f"muse.ai did not answer in {NAVIGATE_S:.0f} s"
+        return str(reply.get("errorText") or "")
 
     async def open_thread(self, project_id: str, saved_url: str | None) -> bool:
         """Show the project's thread. True when it is a new one, without history."""
@@ -107,13 +125,21 @@ class MusePage:
         slot.project_id, slot.thread_url = project_id, None
         slot.attached_assets.clear()  # this tab has shown Muse nothing for this thread yet
         if saved:
-            await self.session.send("Page.navigate", {"url": "https://muse.ai" + saved}, timeout=15.0)
+            await self._navigate("https://muse.ai" + saved)
             if await self._wait_ready(saved, PAGE_READY_S) and await self._history_loaded():
                 slot.thread_url = "https://muse.ai" + saved
                 return False
-        await self.session.send("Page.navigate", {"url": NEW_THREAD}, timeout=15.0)
-        if not await self._wait_ready("/thread/new", PAGE_READY_S):
-            raise EditV2Error(504, "MUSE_PAGE_TIMEOUT", "The Muse page did not become ready.")
+        self.seen = {}
+        if (why := await self._navigate(NEW_THREAD)).startswith("net::"):
+            await asyncio.sleep(2)
+            why = await self._navigate(NEW_THREAD)
+        ready = not why.startswith("net::") and await self._wait_ready("/thread/new", min(RELOAD_AFTER_S, PAGE_READY_S))
+        if not ready and not why.startswith("net::"):  # a page that hangs on connecting often works after a reload
+            why = await self._navigate(NEW_THREAD)
+            ready = await self._wait_ready("/thread/new", PAGE_READY_S)
+        if not ready:
+            where = ", ".join(f"{k}={v}" for k, v in self.seen.items()) or "no page state"
+            raise EditV2Error(504, "MUSE_PAGE_TIMEOUT", f"The Muse page did not become ready ({why or where}).", retryable=True)
         return True
 
     async def _history_loaded(self) -> bool:

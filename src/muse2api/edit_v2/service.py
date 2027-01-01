@@ -16,6 +16,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..errors import UpstreamProxyError
+from . import account_session
+from .account_proxy import account_proxy_url
 from .auth import AuthPrincipal, verify_signed_payos_receipt
 from .executor import EditV2Executor, RenderJobSpec, SandboxDeterministicExecutor
 from .models import (
@@ -124,6 +127,7 @@ class EditV2Service:
         self.clock = clock
         self.on_account_claim: Callable[[str, bool], None] | None = None
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._keep_alive: asyncio.Task[None] | None = None
 
     def startup(self) -> None:
         self.store.open()
@@ -151,9 +155,11 @@ class EditV2Service:
         pool = getattr(self.executor, "browser_pool", None)
         if pool is not None:
             pool.start_reaper()
+            with contextlib.suppress(RuntimeError):  # no event loop: nothing to keep alive
+                self._keep_alive = asyncio.get_running_loop().create_task(account_session.keep_alive(self.store, self.data_dir))
 
     async def shutdown(self) -> None:
-        for task in list(self._tasks.values()):
+        for task in [*self._tasks.values(), *([self._keep_alive] if self._keep_alive else [])]:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
@@ -1774,6 +1780,7 @@ class EditV2Service:
                 known_results=known_results,
                 remote_thread_url=remote_thread_url,
                 account_cookies=acc_cookies,
+                proxy_id=str(acc["proxy_id"] or ""),
                 request_id=request_id,
             ),
         )
@@ -1801,6 +1808,7 @@ class EditV2Service:
         known_results: list[str] | None = None,
         remote_thread_url: str | None = None,
         account_cookies: dict[str, str] | None = None,
+        proxy_id: str = "",
         request_id: str = "",
     ) -> None:
         def on_progress(stage: str, pct: int) -> None:
@@ -1850,6 +1858,15 @@ class EditV2Service:
         work_dir = self.work_dir / job_id
         out_path = self.results_dir / f"{account_ref}_g{generation}" / f"{job_id}.mp4"
         try:
+            proxy_url = None
+            if edit_mode == "skill_agent":
+                try:
+                    proxy_url = await asyncio.to_thread(account_proxy_url, self.data_dir, account_ref, proxy_id) or None
+                except UpstreamProxyError as exc:
+                    raise EditV2Error(502, "MUSE_PROXY_FAILED", str(exc)) from None
+                if account_cookies:
+                    account_cookies = (await account_session.renew(
+                        self.store, self.data_dir, account_ref, proxy_url, wake=True)).cookies
             spec = RenderJobSpec(
                 job_id=job_id,
                 project_id=project_id,
@@ -1873,6 +1890,7 @@ class EditV2Service:
                 known_results=known_results or [],
                 remote_thread_url=remote_thread_url,
                 account_cookies=account_cookies or {},
+                account_proxy_url=proxy_url,
                 on_thread_url=on_thread_url,
                 on_audit=on_audit,
             )
@@ -1917,9 +1935,13 @@ class EditV2Service:
                 self._clear_active_job_tx(c, account_ref, job_id, now)
         except Exception as exc:
             now = self.clock()
+            with self.store.read() as c:
+                at = c.execute("SELECT stage FROM edit_jobs WHERE job_id=?", (job_id,)).fetchone()
+            # A timeout has no text of its own; say at least where it happened.
+            log.warning("edit job %s failed at %s: %s: %s", job_id, at and at["stage"], type(exc).__name__, str(exc)[:300])
             err = {
                 "code": getattr(exc, "code", "EXECUTOR_UNAVAILABLE"),
-                "message": str(exc)[:300],
+                "message": str(exc)[:300] or f"{type(exc).__name__} at {at and at['stage']}",
                 "retryable": bool(getattr(exc, "retryable", False)),
             }
             with self.store.tx() as c:
