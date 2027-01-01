@@ -1036,7 +1036,7 @@ class AccountPool:
             await self.release(acc, lease.error, scope=scope, epoch=epoch, kind=kind)
 
     @_asynccontextmanager
-    async def lease_account(self, account_id: str, *,
+    async def lease_account(self, account_id: str, *, kind: str | None = None,
                             media_request: ImageRequest | VideoRequest | None = None) -> AsyncIterator[Lease]:
         """Lease one named account, even a disabled or cooling one: for testing it.
         The result counts towards its health exactly like a pooled request."""
@@ -1055,6 +1055,6 @@ class AccountPool:
                     raise Conflict(message)
                 self._inflight[acc.id] += 1
                 acc.last_used_at = self.wall_time()
-            async with self._leased(acc, media_request) as lease:
+            async with self._leased(acc, media_request, kind) as lease:
                 yield lease
 
