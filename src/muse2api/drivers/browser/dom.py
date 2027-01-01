@@ -106,9 +106,11 @@ LOGIN_REQUIRED = r"""(() => {
 })()"""
 QUOTA_HINTS = (
     "out of credits", "usage limit", "limit reached", "token limit",
-    "weekly limit", "weekly quota", "quota exceeded", "out of quota",
+    "weekly limit", "weekly quota", "weekly video", "video limit", "video quota",
+    "video_daily_budget_exhausted", "video_limit_reached", "last 7 days", "7 ngày",
+    "quota exceeded", "out of quota",
     "reached your limit", "hit your limit", "giới hạn tuần", "giới hạn hàng tuần",
-    "hết hạn mức", "hết lượt", "đạt giới hạn", "vượt giới hạn",
+    "giới hạn tạo video", "giới hạn video", "hết hạn mức", "hết lượt", "đạt giới hạn", "vượt giới hạn",
 )
 STALL_HINTS = ("Still sending", "Connecting...")
 
@@ -201,9 +203,13 @@ CHAT_STATE = f"""(() => {{
     }};
   }});
   const tail = document.body ? document.body.innerText.slice(-600) : '';
+  const visible = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  const subagentWorking = [...document.querySelectorAll('[role=progressbar],[aria-busy=true],.animate-spin')]
+    .some(e => visible(e) && !e.closest('form'));
   return {{ agentCount: bubbles.length, lastText: last, lastHtml, threadId: {MEDIA_THREAD_ID},
             profileRequired: {PROFILE_REQUIRED},
             generating: !!document.querySelector({q(STOP_BUTTON)}),
+            subagentWorking,
             approval: !!document.querySelector({q(APPROVAL_CARD)}),
             attachments: atts, tail }};
 }})()"""
@@ -459,11 +465,12 @@ READ_MUSE_ERROR_DETAIL = """(async () => {
   try {
     const visible = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
     const sleep = ms => new Promise(r => setTimeout(r, ms));
-    const hasCode = t => /error\\s*code|kind\\s*[:=]|integrity_check_failed|outcome_unknown|media\\.generate_|weekly\\s*limit|quota_exceeded|giới\\s*hạn/i.test(t || '');
+    const hasStructuredCode = t => /error\\s*code|mã\\s*lỗi|kind\\s*[:=]|integrity_check_failed|outcome_unknown|video_daily_budget_exhausted|video_limit_reached|quota_exceeded|service_overloaded|model_overloaded|overloaded_error/i.test(t || '');
+    const hasCode = t => hasStructuredCode(t) || /media\\.generate_|weekly\\s*(?:video\\s*)?limit|video\\s*limit|last\\s+7\\s+days|out\\s*of\\s*(?:credits|quota)|service\\s+(?:is|was)\\s+(?:overloaded|busy|unavailable)|generation\\s+(?:is|was)\\s+(?:busy|overloaded|unavailable)|overloaded|quá\\s*tải|đang\\s*bận|giới\\s*hạn|hạn\\s*mức|hết\\s*lượt/i.test(t || '');
     const getDialog = () => [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].find(visible);
 
     const bodyText = document.body ? (document.body.innerText || '') : '';
-    if (hasCode(bodyText)) return bodyText.slice(-3000);
+    if (hasStructuredCode(bodyText)) return bodyText.slice(-3000);
 
     let dlg = getDialog();
     let opened = false;
@@ -472,10 +479,10 @@ READ_MUSE_ERROR_DETAIL = """(async () => {
       const failCard = btns.filter(b => {
         const t = (b.innerText || '').trim();
         return t.length >= 6 && t.length <= 240
-          && /(?:failed|retry|blocked|thất bại|không tạo được|error|generate .*video|tạo video)/i.test(t)
+          && /(?:failed|retry|blocked|overloaded|quá\\s*tải|thất bại|không tạo được|error|(?:generate|recreate|create) .*video|tạo video)/i.test(t)
           && !/(?:send|gửi|stop|dừng|settings|cài đặt|new chat|đoạn chat mới|call|gọi|invite|mời)/i.test(t);
       });
-      const target = failCard.find(b => /(?:failed|retry|blocked|thất bại|error)/i.test(b.innerText || ''))
+      const target = failCard.find(b => /(?:failed|retry|blocked|overloaded|quá\\s*tải|thất bại|error)/i.test(b.innerText || ''))
         || failCard[failCard.length - 1];
       if (!target) return '';
       target.click();
@@ -488,19 +495,24 @@ READ_MUSE_ERROR_DETAIL = """(async () => {
     }
     if (!dlg) return '';
 
-    let text = dlg.innerText || '';
-    if (!hasCode(text)) {
+    const initialText = dlg.innerText || '';
+    let text = initialText;
+    if (!hasStructuredCode(text)) {
       const steps = [...dlg.querySelectorAll('button,[role=button],li,div')].filter(e => {
         if (!visible(e)) return false;
         const t = (e.innerText || '').trim();
-        return t.length >= 4 && t.length <= 120
-          && /^(?:failed|thất bại|error|lỗi|blocked)/i.test(t);
+        return t.length >= 4 && t.length <= 140
+          && /(?:failed|thất\\s*bại|vượt\\s*giới\\s*hạn|hết\\s*lượt|limit|overload|quá\\s*tải|error|lỗi|blocked)/i.test(t)
+          && !/\\n/.test(t);
       });
       const step = steps[steps.length - 1];
       if (step) {
         step.click();
         await sleep(300);
-        text = dlg.innerText || '';
+        const stepText = dlg.innerText || '';
+        text = hasStructuredCode(stepText)
+          ? stepText
+          : (stepText && stepText !== initialText ? (stepText + '\\n' + initialText) : (stepText || initialText));
       }
     }
 

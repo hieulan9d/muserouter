@@ -26,6 +26,7 @@ from ...accounts.keepalive import renew_account
 from ...accounts.model import Account, AccountStatus
 from ...accounts.pool import AccountPool
 from ...accounts.proxy_store import ProxyEntry
+from ...accounts.video_recovery import check_account_video_recovery, is_quota_limited
 from ...auth.keys import ApiKey
 from ...core.image_checks import DEFAULT_WEEKLY_COOLDOWN_S, parse_reset_timestamp
 from ...core.models import resolve_model
@@ -464,6 +465,66 @@ async def account_quota(account_id: str,
         return {"account_id": acc.id, "quota": acc.meta["quota"]}
 
 
+@router.post("/accounts/video-recovery")
+async def bulk_video_recovery(
+    svc: Annotated[Services, Depends(get_services)],
+    *,
+    only_limited: bool = True,
+) -> dict[str, Any]:
+    """Ask Muse for the rolling 7-day video recovery time across quota-limited accounts."""
+    now = time.time()
+    targets = [
+        acc for acc in svc.pool.all()
+        if acc.enabled and acc.status != AccountStatus.INVALID
+        and (not only_limited or is_quota_limited(acc, now=now))
+    ]
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    for acc in targets:
+        try:
+            rec = await check_account_video_recovery(
+                svc.pool, svc.driver, acc, automatic=False, events=svc.events,
+            )
+            results.append({
+                "account_id": acc.id,
+                "label": acc.label or acc.id,
+                "video_recovery": rec,
+                "cooldown_until": acc.cooldown_until,
+                "status": acc.status.value,
+            })
+        except Exception as exc:
+            errors.append({
+                "account_id": acc.id,
+                "label": acc.label or acc.id,
+                "error": str(exc),
+            })
+    return {
+        "total": len(targets),
+        "checked": len(results),
+        "found": sum(1 for r in results if r["video_recovery"].get("found")),
+        "results": results,
+        "errors": errors,
+    }
+
+
+@router.post("/accounts/{account_id}/video-recovery")
+async def account_video_recovery(
+    account_id: str,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    """Ask Muse when the first video in the rolling 7-day window drops off and sync cooldown."""
+    acc = _get(svc, account_id)
+    rec = await check_account_video_recovery(
+        svc.pool, svc.driver, acc, automatic=False, events=svc.events,
+    )
+    return {
+        "account_id": acc.id,
+        "video_recovery": rec,
+        "cooldown_until": acc.cooldown_until,
+        "status": acc.status.value,
+    }
+
+
 # ---- 1-click browser login ----
 class BrowserLoginStart(BaseModel):
     label: str = Field(default="", max_length=100)
@@ -863,6 +924,136 @@ async def check_updates(svc: Annotated[Services, Depends(get_services)]) -> dict
 @router.post("/updates/apply")
 async def apply_updates(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
     return await svc.updater.apply_update()
+
+
+# ---- Muse Edit V1 Dedicated Pool local proxy (Admin key only) ----
+def _read_edit_pool_local_key() -> str:
+    cred = Path(r"d:\muserouter_edit_v1_release_data\RELEASE_EDIT_CREDENTIALS.txt")
+    if cred.is_file():
+        for line in cred.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("LOCAL_POOL_ADMIN_KEY="):
+                return line.split("=", 1)[1].strip()
+    return ""
+
+
+class TransferToEditPool(BaseModel):
+    account_id: str = Field(..., min_length=1, max_length=128)
+    label: str = ""
+    disable_in_shared: bool = True
+
+
+@router.post("/edit-pool/transfer-from-shared")
+async def transfer_shared_to_edit_pool(
+    body: TransferToEditPool,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    """Copy a Shared Pool account into the isolated Dedicated Edit V1 pool and disable it in Shared."""
+    import httpx
+
+    acc = svc.pool.get(body.account_id)
+    if acc is None:
+        raise NotFound(f"Account '{body.account_id}' not found in Shared Pool")
+    if not acc.cookies or not acc.cookies.get("hatch_sess"):
+        raise InvalidRequest(f"Account '{body.account_id}' has no valid hatch_sess cookie")
+
+    local_key = _read_edit_pool_local_key()
+    if not local_key:
+        raise InvalidRequest("Edit V1 release credentials not configured")
+
+    import_payload = {
+        "account_ref": acc.id,
+        "label": (body.label or acc.label or acc.id).strip(),
+        "cookies": acc.cookies,
+        "proxy_id": acc.proxy_id or "",
+    }
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            "http://127.0.0.1:18629/admin/edit/accounts/import",
+            json=import_payload,
+            headers={"Authorization": f"Bearer {local_key}"},
+        )
+    if resp.status_code not in (200, 201):
+        raise InvalidRequest(f"Edit V1 import failed ({resp.status_code}): {resp.text[:300]}")
+
+    disabled_in_shared = False
+    if body.disable_in_shared and acc.enabled:
+        acc.enabled = False
+        await svc.pool.upsert(acc)
+        disabled_in_shared = True
+
+    return {
+        "transferred": True,
+        "account_ref": acc.id,
+        "disabled_in_shared": disabled_in_shared,
+        "edit_account": resp.json().get("account"),
+    }
+
+
+class RemoveFromEditPool(BaseModel):
+    account_ref: str = Field(..., min_length=1, max_length=128)
+    reenable_in_shared: bool = True
+
+
+@router.post("/edit-pool/remove-account")
+async def remove_from_edit_pool(
+    body: RemoveFromEditPool,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    """Remove an idle Dedicated Edit account from Edit V1 pool and optionally re-enable it in Shared Pool."""
+    import httpx
+
+    local_key = _read_edit_pool_local_key()
+    if not local_key:
+        raise InvalidRequest("Edit V1 release credentials not configured")
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.delete(
+            f"http://127.0.0.1:18629/admin/edit/accounts/{body.account_ref}",
+            headers={"Authorization": f"Bearer {local_key}"},
+        )
+    if resp.status_code != 200:
+        raise InvalidRequest(f"Không thể gỡ tài khoản ({resp.status_code}): {resp.text[:300]}")
+
+    reenabled_in_shared = False
+    if body.reenable_in_shared:
+        shared_acc = svc.pool.get(body.account_ref)
+        if shared_acc is not None and not shared_acc.enabled:
+            shared_acc.enabled = True
+            await svc.pool.upsert(shared_acc)
+            reenabled_in_shared = True
+
+    return {
+        "removed": True,
+        "account_ref": body.account_ref,
+        "reenabled_in_shared": reenabled_in_shared,
+    }
+
+
+@router.api_route("/edit-pool/{subpath:path}", methods=["GET", "POST", "PATCH", "DELETE"])
+async def proxy_edit_pool(subpath: str, request: Request) -> Response:
+    """Forward Admin Dashboard requests to the isolated local Muse Edit V1 service on 127.0.0.1:18629."""
+    import httpx
+    from fastapi.responses import Response as FastAPIResponse
+
+    local_key = _read_edit_pool_local_key()
+    if not local_key:
+        return JSONResponse({"detail": "Edit V1 release credentials not configured"}, status_code=503)
+    target = f"http://127.0.0.1:18629/admin/edit/{subpath.lstrip('/')}"
+    if request.url.query:
+        target = f"{target}?{request.url.query}"
+    body = await request.body()
+    headers = {"Authorization": f"Bearer {local_key}"}
+    if ct := request.headers.get("content-type"):
+        headers["Content-Type"] = ct
+    try:
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            upstream = await client.request(request.method, target, content=body or None, headers=headers)
+        return FastAPIResponse(
+            content=upstream.content,
+            status_code=upstream.status_code,
+            media_type=upstream.headers.get("content-type", "application/json"),
+        )
+    except Exception as exc:
+        return JSONResponse({"detail": f"Muse Edit V1 service unreachable: {exc}"}, status_code=502)
 
 
 # ---- real-time live monitor SSE ----

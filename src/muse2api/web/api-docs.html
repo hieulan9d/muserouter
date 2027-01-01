@@ -19,9 +19,9 @@ pre{padding:15px;margin:0;overflow:auto;color:#e1e4ee}button{cursor:pointer;back
 aside{border-left:3px solid #ff873a;padding:10px 16px;background:#241e1b;color:#f2d3bc}dt{font-weight:600;margin-top:14px}dd{margin:3px 0 8px}
 @media(max-width:760px){main{display:block}header div,main{padding:0 16px}nav{position:static;display:flex;overflow:auto;gap:20px;white-space:nowrap;padding-top:12px}article{padding-top:22px}header div{gap:9px;font-size:14px}pre{font-size:13px}}
 </style>
-<header><div><b class="logo">MR</b><strong>MuseRouter</strong><a href="#bat-dau">API v1</a><a href="#python">Mẫu Python ↓</a></div></header>
+<header><div><b class="logo">MR</b><strong>MuseRouter</strong><a href="#bat-dau">API v1</a><a href="#muse-edit">Muse Edit</a><a href="#python">Mẫu Python ↓</a></div></header>
 <main><nav aria-label="Mục lục">
-<a href="#bat-dau">01　Kết nối</a><a href="#video">02　Tạo video</a><a href="#anh">03　Tạo ảnh</a><a href="#ket-qua">04　Nhận kết quả</a><a href="#python">05　Mẫu Python</a><a href="#chat">06　Chat</a><a href="#v2">07　Phiên bản cố định</a><a href="#loi">08　Xử lý lỗi</a><a href="#gemini">09　Gemini</a>
+<a href="#bat-dau">01　Kết nối</a><a href="#video">02　Tạo video</a><a href="#anh">03　Tạo ảnh</a><a href="#ket-qua">04　Nhận kết quả</a><a href="#python">05　Mẫu Python</a><a href="#chat">06　Chat</a><a href="#v2">07　Phiên bản cố định</a><a href="#loi">08　Xử lý lỗi</a><a href="#gemini">09　Gemini</a><a href="#muse-edit">10　Muse Edit</a>
 </nav><article>
 <section id="bat-dau"><small>Tài liệu tích hợp / API v1</small>
 <h1>Kết nối với MuseRouter</h1>
@@ -242,6 +242,76 @@ print(job["id"] + ".mp4")</pre></figure>
 <dt>video_not_generated</dt><dd>Gemini từ chối mô tả này. Sửa prompt rồi gửi tác vụ mới.</dd>
 <dt>media_submission_unknown, media_download_failed</dt><dd>Đã gửi cho Gemini nhưng chưa lấy được video. Đừng tự gửi lại, vì sẽ tốn thêm một lượt. Xem video trong lịch sử Gemini của tài khoản.</dd></dl>
 <p>Lỗi khi đang tạo video nằm trong trường <code>error</code> của tác vụ, còn lệnh tra cứu vẫn trả về 200.</p></section>
+
+<section id="muse-edit"><h2>10　Muse Edit (ME-1.0) — Dựng phim tài khoản riêng 1:1</h2>
+<p>Dịch vụ dựng phim bằng Muse Cloud thật dành cho khách thuê gói <b>Muse Edit</b>. Mỗi khách được cấp cố định <b>1 tài khoản Muse riêng</b> trong suốt thời gian thuê, tách biệt hoàn toàn khỏi Shared Pool (không dùng chung hàng đợi, không tự đổi tài khoản khi lỗi/hết hạn mức, không trừ Xu, không tạo ảnh/video/nhạc AI).</p>
+<aside><b>Khóa riêng biệt:</b> Muse Edit dùng API key riêng có scope <code>edit_v1</code> (biến môi trường <code>MUSEROUTER_EDIT_API_KEY</code>). Khóa này chỉ gọi được <code>/v1/edit/*</code> và bị chặn trên <code>/v1/images/*</code>, <code>/v1/videos*</code>, <code>/v1/chat/*</code> và <code>/admin/*</code>. Chỉ gọi từ backend MuseViral.</aside>
+
+<h3>10.1　Base URL, Capabilities &amp; OpenAPI trực tuyến</h3>
+<figure><figcaption>Base URL Muse Edit · dùng chung tên miền chính</figcaption><pre data-base>https://muse.lamsongnt.click/v1/edit</pre></figure>
+<figure><figcaption>Bash · kiểm tra capabilities và tải OpenAPI 3.1 trực tiếp</figcaption><pre data-base>export MUSEROUTER_EDIT_BASE="https://muse.lamsongnt.click/v1/edit"
+
+# Kiểm tra trạng thái &amp; số tài khoản sẵn sàng
+curl -sS "$MUSEROUTER_EDIT_BASE/capabilities" \
+  -H "Authorization: Bearer $MUSEROUTER_EDIT_API_KEY"
+
+# Kéo đặc tả OpenAPI 3.1 chuẩn đang chạy (YAML hoặc JSON)
+curl -sS "$MUSEROUTER_EDIT_BASE/openapi.yaml" \
+  -H "Authorization: Bearer $MUSEROUTER_EDIT_API_KEY" -o openapi-edit-v1.yaml</pre></figure>
+
+<h3>10.2　Quy ước Envelope &amp; Headers (Hợp đồng ME-1.0)</h3>
+<dl>
+<dt>Mọi yêu cầu POST JSON</dt><dd>Gửi theo envelope: <code>{"contract_version":1,"binding":{"account_ref":"...","lease_ref":"...","generation":1},"idempotency_key":"&lt;uuid&gt;","payload":{...}}</code>. Đặt <code>"binding":null</code> cho <code>POST /accounts/reserve</code>, <code>POST /accounts/grant-manual</code> và <code>POST /lookup</code> của 2 thao tác đó.</dd>
+<dt>Mọi yêu cầu GET (trừ capabilities &amp; openapi)</dt><dd>Gửi 3 header: <code>X-Edit-Account</code>, <code>X-Edit-Lease</code>, <code>X-Edit-Generation</code>.</dd>
+<dt>Mọi yêu cầu DELETE</dt><dd>Gửi đủ 3 header binding trên và thêm <code>Idempotency-Key</code>.</dd>
+<dt>Chuẩn trường state trả về</dt><dd><code>POST/GET /projects</code>, <code>POST /assets</code>, <code>bind</code>, <code>renew</code>, <code>grant-manual</code> trả <code>"ACTIVE"</code>; <code>DELETE</code> trả <code>"DELETED"</code>; <code>POST /context/sync</code> trả <code>"received"</code> (<code>applied_at: null</code>); <code>POST /jobs</code> trả HTTP <code>202</code> và <code>"accepted"</code>; <code>suspend</code> trả <code>"EXPIRED_GRACE"</code>.</dd>
+</dl>
+
+<h3>10.3　Hai luồng cấp tài khoản 1:1</h3>
+<dl>
+<dt>Luồng 1 · Cấp tự động sau thanh toán payOS (<code>payos_auto</code>)</dt>
+<dd>1. Trước khi tạo đơn payOS: gọi <code>POST /v1/edit/accounts/reserve</code> (<code>customer_ref</code>, <code>order_ref</code>, <code>hold_until</code>) để giữ suất nguyên tử (hết kho trả <code>503 NO_CAPACITY</code>).<br>
+2. Sau webhook payOS thành công: gọi <code>POST /v1/edit/accounts/bind</code> (<code>order_ref</code>, <code>receipt_ref</code>, <code>expires_at</code>, <code>expected_version</code>) để kích hoạt (<code>ACTIVE</code>, tăng <code>generation</code>, trả <code>grace_until</code> +7 ngày).</dd>
+<dt>Luồng 2 · Cấp thủ công cho chủ web (<code>manual_grant</code>, không giả biên lai)</dt>
+<dd>Gọi <code>POST /v1/edit/accounts/grant-manual</code> với <code>binding: null</code> và <code>payload: {"customer_ref":"...","grant_ref":"...","reason":"...","granted_by":"...","expires_at":...,"caller_role":"owner"}</code>. Tuyệt đối không truyền <code>order_ref</code>/<code>receipt_ref</code> (trả <code>400 INVALID_REQUEST</code>); non-owner trả <code>403 OPERATION_FORBIDDEN</code>.</dd>
+<dt>Vòng đời &amp; Gia hạn</dt>
+<dd><code>POST /v1/edit/accounts/renew</code> (tăng <code>generation</code> trên cùng tài khoản, job đang chạy vẫn hoàn tất an toàn; <code>generation</code> cũ trả <code>403 BINDING_MISMATCH</code>), <code>POST /v1/edit/accounts/suspend</code> (khóa Edit ngay, giữ 7 ngày ân hạn), <code>POST /v1/edit/accounts/release</code> (giữ chỗ chưa dùng trả về <code>AVAILABLE</code>, tài khoản đã dùng chuyển <code>QUARANTINED</code> chờ <b>Reset Muse &amp; Clean</b>), <code>GET /v1/edit/accounts/status</code>.</dd>
+</dl>
+
+<h3>10.4　Dự án, Tư liệu, Ngữ cảnh, Dựng phim &amp; Tải kết quả</h3>
+<dl>
+<dt>Dự án &amp; Ngữ cảnh</dt><dd><code>POST /v1/edit/projects</code>, <code>GET /v1/edit/projects/{id}</code>, <code>DELETE /v1/edit/projects/{id}</code> (mỗi dự án 1 thread riêng trên Muse Cloud). Đồng bộ Skill/Sở thích qua <code>POST /v1/edit/context/sync</code>.</dd>
+<dt>Upload tư liệu (Multipart stream)</dt><dd><code>POST /v1/edit/assets</code> gồm part <code>metadata</code> (JSON envelope với <code>project_id</code>, <code>kind</code>, <code>filename</code>, <code>bytes</code>, <code>sha256</code>) và part <code>file</code> (binary). Không nhận URL ngoài. Giới hạn <b>2.000.000.000 byte (2 GB)/khách</b> (dedup nội bộ trong cùng khách, không chia sẻ chéo), tối đa <b>250 MiB/tệp</b>, TTL 7 ngày.</dd>
+<dt>Gửi lệnh dựng phim</dt><dd><code>POST /v1/edit/jobs</code> (HTTP <code>202</code>, tối đa <b>1 job đang chạy/khách</b> trên mọi dự án, trùng trả <code>409 EDIT_BUSY</code> kèm <code>active_job_id</code>). Chỉ cho phép 14 thao tác: <code>trim</code>, <code>split</code>, <code>concat</code>, <code>crop</code>, <code>resize</code>, <code>overlay</code>, <code>subtitle</code> (hỗ trợ <code>"auto_asr": true</code> dùng Whisper tiếng Việt offline trên Router rồi burn-in lên Muse Cloud), <code>volume</code>, <code>mix</code>, <code>fade</code>, <code>transition</code>, <code>color</code>, <code>preview</code> (<code>480p</code>), <code>export</code> (<code>720p</code> / <code>1080p</code>). Từ chối 2K/4K (<code>400 UNSUPPORTED_OUTPUT</code>).</dd>
+<dt>Tra cứu khi mất ACK &amp; Tải MP4</dt><dd><code>POST /v1/edit/lookup</code> (chỉ đọc, 13 tên <code>operation</code> chuẩn: <code>reserve</code>, <code>bind</code>, <code>renew</code>, <code>suspend</code>, <code>release</code>, <code>grant_manual</code>, <code>create_project</code>, <code>delete_project</code>, <code>upload_asset</code>, <code>delete_asset</code>, <code>sync_context</code>, <code>submit_job</code>, <code>cancel_job</code>) — không tự gửi lại job khi mất phản hồi.<br>
+Theo dõi bằng <code>GET /v1/edit/jobs/{id}</code> và tải riêng tư bằng <code>GET /v1/edit/jobs/{id}/result?asset_id=...</code> (stream 256 KiB kèm <code>Content-Type</code>, <code>Content-Length</code>, <code>X-Content-SHA256</code>, không chuyển hướng sang Muse).</dd>
+</dl>
+
+<figure><figcaption>JSON · ví dụ gửi job ghép + cắt + xuất 1080p (POST /v1/edit/jobs)</figcaption><pre>{
+  "contract_version": 1,
+  "binding": { "account_ref": "acc_e30ebefec4", "lease_ref": "lease_xxx", "generation": 2 },
+  "idempotency_key": "550e8400-e29b-41d4-a716-446655440000",
+  "payload": {
+    "project_id": "proj_xxx",
+    "base_revision": 1,
+    "context_id": "ctx_xxx",
+    "operations": [
+      { "type": "concat", "asset_ids": ["asset_1", "asset_2"] },
+      { "type": "trim", "start_ms": 0, "end_ms": 18000 },
+      { "type": "subtitle", "auto_asr": true }
+    ],
+    "output": { "mode": "export", "height_class": 1080, "aspect_ratio": "9:16" }
+  }
+}</pre></figure>
+
+<h3>10.5　Mã lỗi ổn định của Muse Edit</h3>
+<dl>
+<dt>403 · LEASE_EXPIRED / BINDING_MISMATCH / OPERATION_FORBIDDEN</dt><dd>Hết hạn thuê (khóa ngay API &amp; link tải), sai chủ/sai <code>generation</code>, hoặc yêu cầu tạo sinh AI / shell / URL ngoài / sửa Skill từ khách.</dd>
+<dt>409 · EDIT_BUSY / IDEMPOTENCY_CONFLICT / ASSET_IN_USE</dt><dd>Khách đang có 1 job chạy, dùng lại <code>idempotency_key</code> với nội dung khác, hoặc xóa tệp đang tham chiếu.</dd>
+<dt>400 · UNSUPPORTED_OUTPUT / 503 · NO_CAPACITY / 507 · STORAGE_FULL</dt><dd>Yêu cầu xuất 2K/4K, hết tài khoản trống trong Kho Muse Edit, hoặc vượt trần 2 GB (trả kèm <code>bytes_to_free</code>).</dd>
+<dt>429 · QUOTA_EXHAUSTED / 502 · PROVIDER_UNCERTAIN / 503 · ASR_UNAVAILABLE</dt><dd>Tài khoản riêng hết hạn mức (không tự chuyển tài khoản), mất ACK cần đối soát qua <code>/lookup</code>, hoặc worker Whisper đang bận.</dd>
+</dl>
+</section>
 </article></main>
 <script>
 for(const pre of document.querySelectorAll('pre[data-base]')){

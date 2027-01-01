@@ -191,7 +191,15 @@ class GeminiDriver(MuseDriver):
         self._browsers.clear()
 
     async def health(self) -> dict[str, Any]:
-        running = [k for k, b in self._browsers.items() if await b.browser_ws_url()]
+        async def _alive(k: str, b: GeminiBrowser) -> str | None:
+            try:
+                return k if await asyncio.wait_for(b.browser_ws_url(), timeout=1.0) else None
+            except Exception:
+                return None
+
+        items = list(self._browsers.items())
+        results = await asyncio.gather(*(_alive(k, b) for k, b in items))
+        running = [k for k in results if k is not None]
         return {"driver": self.name, "ok": True, "open_browsers": running}
 
     # ---- browser ----

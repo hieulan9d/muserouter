@@ -238,6 +238,136 @@ def test_reset_ignores_other_dates():
     assert limit_reset("You're out of credits. Video of May 5") is None
 
 
+@pytest.mark.parametrize("reply", [
+    "Đang tạo video từ 3 ảnh tham chiếu bạn đã gửi.",
+    "I'll generate your video using the reference images you uploaded.",
+    "Started generating your 10-second video from the provided reference photos, please wait.",
+    "Đã nhận các ảnh tham chiếu bạn gửi, đang xử lý video, vui lòng chờ một chút.",
+])
+def test_in_progress_and_confirmed_refs_do_not_fail_early(reply):
+    assert text_failure(reply, kind="video") is None
+
+
+async def test_subagent_working_blocks_premature_text_failure():
+    import time
+    from muse2api.drivers.browser.driver import BrowserDriver
+
+    ctx = {"base_count": 0, "text_done_at": time.monotonic() - 20.0, "grace": 240.0, "asked": False, "denied": False}
+    state = {
+        "agentCount": 1,
+        "generating": False,
+        "subagentWorking": True,
+        "lastText": "Tạo video thất bại, đang thử lại...",
+    }
+    action, payload = await BrowserDriver._settle_text_only(None, None, state, "video", ctx)
+    assert action == "continue" and payload is None
+    assert ctx["text_done_at"] is None
+
+
+@pytest.mark.parametrize("reply", [
+    "You've reached your weekly video limit. Resets in 2 days.",
+    "Weekly video generation limit reached. Try again in 48 hours.",
+    "Không thể tạo video vì đã đạt giới hạn tạo video tuần này.",
+    "Tạo video thất bại: đã đạt giới hạn tạo video hàng tuần.",
+    "Error code: weekly_video_limit_exceeded",
+])
+def test_weekly_video_limit_detected_and_cools_down(reply):
+    import time
+
+    now = time.time()
+    error = text_failure(reply, kind="video")
+    assert error is not None
+    assert error.code == "upstream_quota_exhausted"
+    assert error.cooldown_until is not None and error.cooldown_until > now + 1800
+    assert "giới hạn tuần" in error.message.lower()
+
+
+def test_page_limit_accepts_prefixed_modal_error_line():
+    notice = page_limit("Task details\nError: You've reached your weekly video limit.\nResets in 2 days")
+    assert notice is not None
+    assert "weekly video limit" in notice.lower()
+    assert limit_reset(notice, now=1000.0) == 1000.0 + 2 * 86400
+
+
+def test_video_failure_preserves_muse_reply_detail_without_error_code():
+    reply = "Video generation failed because the render worker timed out on frame 42."
+    error = text_failure(reply, kind="video")
+    assert error is not None
+    assert error.code == "video_not_generated"
+    assert "Muse:" in error.message
+    assert "render worker timed out on frame 42" in error.message
+
+
+async def test_text_only_fallback_enriches_weekly_video_limit_from_modal():
+    import time
+    from types import SimpleNamespace
+
+    from muse2api.drivers.browser import dom
+    from muse2api.drivers.browser.driver import BrowserDriver
+
+    class _FakeSession:
+        async def evaluate(self, script, **kwargs):
+            if script == dom.LAST_BUBBLE_MEDIA:
+                return {"links": []}
+            return "Task failed\nError: You've reached your weekly video limit.\nResets in 3 days."
+
+    driver = BrowserDriver.__new__(BrowserDriver)
+    tab = SimpleNamespace(session=_FakeSession())
+    ctx = {"base_count": 0, "text_done_at": time.monotonic() - 100.0, "grace": 90.0, "asked": True, "denied": False}
+    state = {"agentCount": 1, "generating": False, "lastText": "Xin lỗi, hiện tại chưa có kết quả."}
+    with pytest.raises(UpstreamRefused) as error:
+        await driver._settle_text_only(tab, state, "video", ctx)
+    assert error.value.code == "upstream_quota_exhausted"
+    assert error.value.cooldown_until is not None and error.value.cooldown_until > time.time() + 2 * 86400
+
+
+def test_error_report_classifies_quota_refusal_as_quota():
+    from muse2api.services.error_report import category
+
+    err = UpstreamRefused("Tài khoản đã đạt giới hạn tuần", code="upstream_quota_exhausted")
+    assert category(err) == "quota"
+
+
+def test_muse_7day_video_daily_budget_exhausted_modal_and_text():
+    import time
+
+    now = time.time()
+    modal_text = (
+        "Tạo video mèo thất bại do vượt giới hạn\n"
+        "Yêu cầu tạo video mèo bằng media.generate_single_video đã thất bại với mã lỗi "
+        "video_daily_budget_exhausted (403).\n"
+        "Kết quả trả về:\n"
+        "• ok: false\n"
+        "• video_limit_reached: true\n"
+        '• error_message: "Your video limit for the last 7 days has been reached. Please try again later."\n'
+        "• bytes: 0\n"
+        "Không có file phương tiện nào được tạo; giới hạn video 7 ngày đã hết và cần thử lại sau."
+    )
+    err = text_failure(modal_text, kind="video")
+    assert err is not None
+    assert err.code == "upstream_quota_exhausted"
+    assert err.provider_code == "video_daily_budget_exhausted"
+    assert err.cooldown_until is not None and err.cooldown_until > now + 5 * 3600
+    assert "video_daily_budget_exhausted" in err.message
+    assert "Your video limit for the last 7 days has been reached" in err.message
+
+    # Also detect when only the English or Vietnamese 7-day sentence appears without error code.
+    for short_reply in (
+        "Your video limit for the last 7 days has been reached. Please try again later.",
+        "No video was produced — generation is blocked by the 7-day video limit, so there's no MP4 to attach yet.",
+        (
+            "No video was produced — generation is still blocked by the 7-day video limit, "
+            "so there's no MP4 to attach yet. " + ("Extra saved brief details for later retry. " * 15)
+        ),
+        "Không có file phương tiện nào được tạo; giới hạn video 7 ngày đã hết và cần thử lại sau.",
+        "ok: false\nvideo_limit_reached: true",
+    ):
+        short_err = text_failure(short_reply, kind="video")
+        assert short_err is not None
+        assert short_err.code == "upstream_quota_exhausted"
+        assert short_err.cooldown_until is not None and short_err.cooldown_until > now + 5 * 3600
+
+
 def test_retry_before_send_then_success(client, auth, monkeypatch):
     services = client.app.state.services
     generate = services.driver.generate_image
@@ -284,3 +414,125 @@ def test_async_image_reports_progress_before_done(client, auth, monkeypatch):
         assert active["progress"] == pending["progress"]
     finally:
         resume.set()
+
+
+@pytest.mark.parametrize(("reply", "kind", "expected_provider_code"), [
+    (
+        "The realistic croissant video was not created this time because the video service was "
+        "overloaded, so no new video was produced. You can try recreating it again right away.",
+        "video",
+        "service_overloaded",
+    ),
+    (
+        "Complete\nRecreate realistic video\nStarted\n"
+        "Launched subagent to recreate realistic video\n"
+        "SUBAGENT 01\nFailed to generate croissant video\nSummary\n"
+        "The realistic croissant video was not created this time because the video service was "
+        "overloaded, so no new video was produced. You can try recreating it again right away.",
+        "video",
+        "service_overloaded",
+    ),
+    (
+        "Dịch vụ tạo video hiện đang quá tải, không có video mới nào được tạo ra.",
+        "video",
+        "service_overloaded",
+    ),
+    (
+        "Failed to generate video\nError code: model_overloaded\nStatus: 503",
+        "video",
+        "model_overloaded",
+    ),
+    (
+        "Failed to generate single video\n"
+        "Attempted to generate a single video via media.generate_single_video for the "
+        "pick-and-return rally. The generation failed with error code model_overloaded "
+        '(status 500): "Video generation is busy right now. Try again in a few minutes." '
+        "No video output was returned.",
+        "video",
+        "model_overloaded",
+    ),
+    (
+        "Video generation is busy right now. Try again in a few minutes — "
+        "please send the reference image again if you start a new thread.",
+        "video",
+        "service_overloaded",
+    ),
+    (
+        "The generation just failed with the video service unavailable, so nothing was created.",
+        "video",
+        "service_overloaded",
+    ),
+    (
+        "The image service is temporarily overloaded, so no new image was produced.",
+        "image",
+        "service_overloaded",
+    ),
+])
+def test_muse_service_overloaded_detected_without_account_cooldown(reply, kind, expected_provider_code):
+    error = text_failure(reply, kind=kind)
+    assert error is not None
+    assert error.code == "upstream_overloaded"
+    assert error.provider_code == expected_provider_code
+    assert not error.retryable
+    assert error.cooldown_until is None
+    assert "quá tải" in error.message.lower()
+
+
+def test_generic_video_not_created_without_overload_still_fails_fast():
+    for reply in (
+        "The realistic croissant video was not created this time, so no new video was produced.",
+        "Failed to generate croissant video.",
+    ):
+        error = text_failure(reply, kind="video")
+        assert error is not None
+        assert error.code == "video_not_generated"
+        assert not error.retryable
+
+
+async def test_video_overloaded_enriched_from_modal_dom():
+    import time
+    from types import SimpleNamespace
+
+    from muse2api.drivers.browser.driver import BrowserDriver
+
+    class _FakeSession:
+        async def evaluate(self, script, **kwargs):
+            return (
+                "Complete\nRecreate realistic video\n"
+                "SUBAGENT 01\nFailed to generate croissant video\n"
+                "Summary\nThe realistic croissant video was not created this time because the "
+                "video service was overloaded, so no new video was produced. You can try "
+                "recreating it again right away."
+            )
+
+    driver = BrowserDriver.__new__(BrowserDriver)
+    tab = SimpleNamespace(session=_FakeSession())
+    ctx = {"base_count": 0, "text_done_at": time.monotonic() - 4.0, "grace": 240.0, "asked": False, "denied": False}
+    state = {"agentCount": 1, "generating": False, "lastText": "Failed to generate croissant video."}
+    with pytest.raises(UpstreamRefused) as error:
+        await driver._settle_text_only(tab, state, "video", ctx)
+    assert error.value.code == "upstream_overloaded"
+    assert error.value.provider_code == "service_overloaded"
+    assert error.value.cooldown_until is None
+    assert not ctx["asked"]
+
+
+def test_error_report_classifies_overloaded_as_overloaded(tmp_path):
+    from muse2api.accounts.model import Account, AccountStatus
+    from muse2api.services.error_report import ErrorReport, category
+
+    err = UpstreamRefused(
+        "Dịch vụ tạo video của Muse AI đang quá tải.",
+        code="upstream_overloaded",
+        provider_code="service_overloaded",
+    )
+    assert category(err) == "overloaded"
+
+    acc = Account(id="acc-1", label="Muse #1", status=AccountStatus.ACTIVE)
+    report = ErrorReport(tmp_path / "errors.json")
+    report.error("muse", acc, err)
+    rows = report.rows()
+    assert len(rows) == 1
+    assert rows[0]["category"] == "overloaded"
+    assert rows[0]["code"] == "upstream_overloaded"
+    assert rows[0]["until"] is None
