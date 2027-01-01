@@ -719,7 +719,11 @@ class MuseCloudV2Executor:
         page = MusePage(pool, slot, assert_active=spec.assert_active, deadline=time.monotonic() + limit)
         try:
             result = await self._run_turn(spec, page)
-        except BaseException:
+        except BaseException as exc:
+            if getattr(exc, "code", "") == "GENERATIVE_TOOL_BLOCKED" and spec.on_thread_url:
+                # Muse may still finish the stopped media later. In the same thread the next
+                # turn would take it for its result; a new thread gets the last version as a file.
+                spec.on_thread_url("")
             # Stop Muse, and give the next turn a clean tab: this one may hold half a request.
             await page.stop()
             spec.output_path.unlink(missing_ok=True)

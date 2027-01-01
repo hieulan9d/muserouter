@@ -85,7 +85,8 @@ async def _generate(body: ImageGenerationRequest, refs: list[InputImage],
         raise
     except Muse2APIError as exc:
         svc.events.finish_job(task.id, status="failed", error=exc.message)
-        await svc.tasks.finish_sync(task, error={"message": exc.message, "code": exc.code})
+        await svc.tasks.finish_sync(task, error={
+            k: v for k, v in exc.to_body()["error"].items() if k != "type"})
         raise
     except Exception as exc:
         svc.events.finish_job(task.id, status="failed", error=str(exc) or type(exc).__name__)

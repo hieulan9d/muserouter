@@ -1,8 +1,19 @@
-"""Check rolling 7-day video quota recovery time by asking Muse directly in chat."""
+"""Learn the rolling 7-day video allowance of each account and hide/reopen accounts by it.
+
+Muse has no official quota ledger: its chat answer is inferred from history, so it is
+evidence, not truth. A real quota error from a creation outranks it. The state lives in
+``Account.video_hold``:
+
+* real error, or chat "limited" with a valid first video -> held (hidden)
+* held and the window over -> ask Muse: not limited -> open; still limited -> new window;
+  no usable answer -> ask again, and open after ``MAX_FAILED_CHECKS``
+* open -> asked about once a day while idle, one account at a time
+"""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -10,8 +21,9 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from ..drivers.base import ChatRequest
-from ..errors import Conflict, UpstreamError, UpstreamQuotaError
-from .model import Account, AccountStatus
+from ..errors import Conflict, UpstreamAuthError, UpstreamError, UpstreamQuotaError
+from .model import VIDEO_HOLD_BUFFER_S, VIDEO_WINDOW_S, Account, AccountStatus
+from .pool import WEEKLY_RE, local_video_times
 
 if TYPE_CHECKING:
     from ..drivers.base import MuseDriver
@@ -21,14 +33,30 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 VIDEO_RECOVERY_PROMPT = (
-    "Trong cửa sổ hạn mức 7 ngày trượt hiện tại, tài khoản đã tạo bao nhiêu video thành công "
-    "và video đầu tiên là video nào? Trả lời ngắn gọn gồm: "
-    "Số video 7 ngày (ví dụ: 4 video), ngày giờ tạo video đầu tiên theo giờ Việt Nam "
-    "(UTC+7, định dạng YYYY-MM-DD HH:MM) và thời điểm dự kiến ra khỏi cửa sổ 7×24 giờ (YYYY-MM-DD HH:MM)."
+    "Chỉ kiểm tra lịch sử, KHÔNG tạo video, ảnh hay tệp nào. "
+    "Video đầu tiên của hạn mức 7 ngày (cửa sổ trượt 7×24 giờ) hiện tại được tạo lúc nào, "
+    "và tài khoản này đã dùng hết giới hạn tạo video 7 ngày chưa? "
+    "Chỉ trả lời đúng một đối tượng JSON, không thêm chữ nào khác, gồm các khóa: "
+    '"limited" (true nếu hiện đã hết giới hạn video 7 ngày, false nếu vẫn tạo được, null nếu không chắc), '
+    '"video_count" (số video đã tạo thành công trong 7 ngày qua, hoặc null), '
+    '"first_video_at" (giờ tạo video đầu tiên còn trong 7 ngày qua, hoặc null), '
+    '"recover_at" (giờ video đó ra khỏi cửa sổ 7×24 giờ, hoặc null). '
+    "Giờ theo UTC+7, định dạng YYYY-MM-DD HH:MM. Không chắc thì ghi null, không đoán. Ví dụ: "
+    '{"limited": false, "video_count": 3, "first_video_at": "2026-01-05 09:30", "recover_at": "2026-01-12 09:30"}'
 )
-VIDEO_RECOVERY_BUFFER_S = 300.0
+VIDEO_RECOVERY_BUFFER_S = VIDEO_HOLD_BUFFER_S
 VIDEO_RECOVERY_INTERVAL_S = 86400.0
-_WINDOW_S = 7 * 86400.0
+"""How often a healthy account is asked at most."""
+SCAN_GAP_S = 300.0
+"""Least time between two routine questions, over all accounts."""
+RETRY_S = 5400.0
+"""Wait after an inconclusive check of a held account."""
+STILL_LIMITED_RETRY_S = 6 * 3600.0
+"""Wait after Muse said "still limited" without a usable date."""
+MAX_FAILED_CHECKS = 3
+_WINDOW_S = VIDEO_WINDOW_S
+_STALE_SLACK_S = 86400.0
+_TOLERANCE_S = 3600.0
 _VN_TZ = timezone(timedelta(hours=7))
 
 _QUOTA_ERR_HINTS = (
@@ -53,8 +81,9 @@ _RECOVERY_CTX_RE = re.compile(
     re.IGNORECASE,
 )
 _CREATED_CTX_RE = re.compile(
-    r"tạo\s+lúc|tạo\s+vào|được\s+tạo|video\s+đầu\s+tiên|"
-    r"created|generated|made\s+at|first\s+video",
+    r"tạo\s+lúc|tạo\s+vào|tạo\s+ngày|được\s+tạo|\btạo\s*(?:[:–—-]\s*)?[*\s]*$|"
+    r"video\s+(?:đầu\s+tiên|đầu|cũ\s+nhất)|"
+    r"created|generated|made\s+at|(?:first|oldest|earliest)\s+video",
     re.IGNORECASE,
 )
 
@@ -201,76 +230,97 @@ def _extract_video_count(text: str, *, no_videos: bool = False) -> int | None:
     return None
 
 
+def _last_match_end(pattern: re.Pattern[str], text: str) -> int:
+    return max((m.end() for m in pattern.finditer(text)), default=-1)
+
+
+def _reply_json(text: str) -> dict[str, Any] | None:
+    """The answer object, also inside a code fence or between sentences."""
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"\{", text):
+        try:
+            value, _ = decoder.raw_decode(text, m.start())
+        except ValueError:
+            continue
+        if isinstance(value, dict) and ("limited" in value or "first_video_at" in value):
+            return value
+    return None
+
+
 def parse_video_recovery_reply(text: str, now: float | None = None,
                                tz_offset_hours: int = 7) -> dict[str, Any]:
-    """Parse Muse's reply about the rolling 7-day video count and first video."""
+    """Parse Muse's answer: the JSON it was asked for, else prose.
+
+    ``limited`` is only ever True when the JSON says so. ``first_told`` tells whether the
+    first video was stated rather than derived from the recovery time.
+    """
     base = time.time() if now is None else now
     tz = timezone(timedelta(hours=tz_offset_hours))
     now_local = datetime.fromtimestamp(base, tz=tz)
-
-    if not text or not text.strip():
-        return {"found": False, "first_video_at": None, "recover_at": None,
-                "remaining_seconds": None, "already_recovered": False,
-                "no_videos": False, "video_count": None}
-
-    no_videos = bool(_NO_VIDEOS_RE.search(text))
-    video_count = _extract_video_count(text, no_videos=no_videos)
-    candidates = _extract_candidates(text, now_local, tz)
-    if not candidates:
-        return {
-            "found": False,
-            "first_video_at": None,
-            "recover_at": None,
-            "remaining_seconds": None,
-            "already_recovered": False,
-            "no_videos": no_videos,
-            "video_count": video_count,
-        }
-
+    text = text or ""
+    limited: bool | None = None
     created_ts: float | None = None
     recovery_ts: float | None = None
 
-    for ts, _pos, ctx in candidates:
-        if recovery_ts is None and _RECOVERY_CTX_RE.search(ctx) and (base - 2 * 86400 <= ts <= base + 8 * 86400):
-            recovery_ts = ts
-        elif created_ts is None and _CREATED_CTX_RE.search(ctx) and (base - 9 * 86400 <= ts <= base + 3600):
-            created_ts = ts
+    if (data := _reply_json(text)) is not None:
+        def moment(key: str) -> float | None:
+            value = data.get(key)
+            found = _extract_candidates(value, now_local, tz) if isinstance(value, str) else []
+            return found[0][0] if found else None
 
-    # Fallback by time range when prose doesn't carry explicit Vietnamese/English keywords.
-    if created_ts is None:
-        past = [ts for ts, _, _ in candidates if base - 9 * 86400 <= ts <= base]
-        if past:
-            created_ts = min(past)
-    if recovery_ts is None and created_ts is None:
-        future = [ts for ts, _, _ in candidates if base < ts <= base + 8 * 86400]
-        if future:
-            recovery_ts = min(future)
+        raw = data.get("limited")
+        if isinstance(raw, str):
+            raw = {"true": True, "false": False}.get(raw.strip().lower())
+        limited = raw if isinstance(raw, bool) else None
+        count = data.get("video_count")
+        if isinstance(count, str) and count.strip().isdigit():
+            count = int(count)
+        video_count = (count if isinstance(count, int) and not isinstance(count, bool)
+                       and 0 <= count <= 500 else None)
+        created_ts, recovery_ts = moment("first_video_at"), moment("recover_at")
+        no_videos = video_count == 0
+    else:
+        no_videos = bool(_NO_VIDEOS_RE.search(text))
+        video_count = _extract_video_count(text, no_videos=no_videos)
+        for ts, _pos, ctx in _extract_candidates(text, now_local, tz):
+            # The nearest wording before a date says what the date is; a date without any is ignored.
+            created, recovery = _last_match_end(_CREATED_CTX_RE, ctx), _last_match_end(_RECOVERY_CTX_RE, ctx)
+            if recovery > created:
+                if recovery_ts is None:
+                    recovery_ts = ts
+            elif created >= 0 and created_ts is None:
+                created_ts = ts
+        if no_videos and created_ts is None and recovery_ts is None:
+            limited = False
+
+    def in_window(first: float | None) -> bool:
+        return first is not None and base - _WINDOW_S - _STALE_SLACK_S <= first <= base + 600
 
     first_video_at: float | None = None
     recover_at: float | None = None
+    first_told = False
     if created_ts is not None:
-        first_video_at = created_ts
-        expected_recover = created_ts + _WINDOW_S
-        if recovery_ts is not None and abs(recovery_ts - expected_recover) <= 12 * 3600:
-            recover_at = recovery_ts
-        else:
-            recover_at = expected_recover
-    elif recovery_ts is not None:
-        recover_at = recovery_ts
-        first_video_at = recovery_ts - _WINDOW_S
+        if in_window(created_ts):  # else a stale or impossible date: nothing it implies counts
+            first_video_at, first_told = created_ts, True
+            recover_at = created_ts + _WINDOW_S
+            if recovery_ts is not None and abs(recovery_ts - recover_at) <= _TOLERANCE_S:
+                recover_at = recovery_ts
+    elif recovery_ts is not None and in_window(recovery_ts - _WINDOW_S):
+        first_video_at, recover_at = recovery_ts - _WINDOW_S, recovery_ts
 
-    if recover_at is None:
-        return {"found": False, "first_video_at": None, "recover_at": None,
-                "remaining_seconds": None, "already_recovered": False,
-                "no_videos": no_videos, "video_count": video_count}
-
+    found = recover_at is not None
+    no_videos = no_videos and not found
+    if no_videos and limited:
+        limited = None  # contradicts itself
     return {
-        "found": True,
+        "found": found,
+        "limited": limited,
         "first_video_at": first_video_at,
+        "first_told": first_told,
         "recover_at": recover_at,
-        "remaining_seconds": max(0, int(round(recover_at - base))),
-        "already_recovered": recover_at <= base,
-        "no_videos": False,
+        "remaining_seconds": max(0, int(round(recover_at - base))) if recover_at is not None else None,
+        "already_recovered": recover_at is not None and recover_at <= base,
+        "no_videos": no_videos,
         "video_count": video_count,
     }
 
@@ -280,52 +330,145 @@ def is_quota_limited(acc: Account, now: float | None = None) -> bool:
     t = time.time() if now is None else now
     if not acc.enabled or acc.status == AccountStatus.INVALID:
         return False
+    if acc.video_hold is not None:
+        return True
+    if acc.status != AccountStatus.COOLING or acc.cooldown_until <= t:
+        return False
     err = (acc.last_error or "").lower()
-    if acc.status == AccountStatus.COOLING and acc.cooldown_until > t:
-        if any(hint in err for hint in _QUOTA_ERR_HINTS):
-            return True
-    quota = acc.meta.get("quota") if isinstance(acc.meta, dict) else None
-    if isinstance(quota, dict):
-        pct = quota.get("weekly_used_pct")
-        if isinstance(pct, (int, float)) and pct >= 100:
-            return True
+    quota = acc.meta.get("quota")
+    pct = quota.get("weekly_used_pct") if isinstance(quota, dict) else None
+    return any(hint in err for hint in _QUOTA_ERR_HINTS) or (isinstance(pct, (int, float)) and pct >= 100)
+
+
+def adopt_legacy_hold(acc: Account, now: float) -> bool:
+    """Turn the quota cooldown of an older version into a hold that ends at the same time.
+
+    Only a cooldown that is still running: an account that already came back stays back.
+    The token allowance ("100%" on the usage page) is not the video limit.
+    """
+    if (acc.video_hold is not None or acc.status != AccountStatus.COOLING
+            or acc.cooldown_until <= now):
+        return False
+    record = acc.meta.get("video_recovery")
+    told = record.get("recover_at") if isinstance(record, dict) and record.get("cooldown_synced") else None
+    synced = isinstance(told, (int, float)) and abs(told + VIDEO_HOLD_BUFFER_S - acc.cooldown_until) < 60
+    err = (acc.last_error or "").lower()
+    if not synced and ("100%" in err or not any(hint in err for hint in _QUOTA_ERR_HINTS)):
+        return False
+    end = acc.cooldown_until
+    acc.set_video_hold(
+        source="error", since=now, recover_at=end - VIDEO_HOLD_BUFFER_S,
+        recover_source="chat" if synced else "guess", next_check_at=end,
+        reason=acc.last_error or "Tài khoản Muse AI đã hết giới hạn tạo video 7 ngày.",
+    )
+    return True
+
+
+def note_failed_check(acc: Account, now: float) -> None:
+    """An inconclusive answer, or none. A few of them past the end of the window open the account."""
+    hold = acc.video_hold
+    if hold is None or now < (acc.hold_number("next_check_at") or 0.0):
+        return  # an extra question by the admin does not use up an attempt
+    hold["attempts"] = int(acc.hold_number("attempts") or 0) + 1
+    if hold["attempts"] >= MAX_FAILED_CHECKS and now >= acc.video_hold_end():
+        log.warning("account %s: no usable answer about video quota %d times; opening it",
+                    acc.id, hold["attempts"])
+        acc.clear_video_hold(now)
+        return
+    hold["next_check_at"] = now + RETRY_S
+    acc.sync_video_hold()
+
+
+def _update_hold(acc: Account, hold: dict[str, Any], limited: bool | None, *, recover_at: float | None,
+                 now: float, asked_at: float) -> bool:
+    """Apply one answer to a held account. Returns whether the window end was taken over."""
+    ended = now >= acc.video_hold_end()
+    known = acc.hold_number("recover_at") is not None
+    real = hold.get("source") == "error"
+    ahead = recover_at is not None and recover_at + VIDEO_HOLD_BUFFER_S > now
+    if limited is False and real and (acc.hold_number("since") or 0.0) > asked_at:
+        limited = None  # the error is newer than the answer
+
+    def window(until: float) -> bool:
+        hold.update(recover_at=until, recover_source="chat", attempts=0,
+                    next_check_at=until + VIDEO_HOLD_BUFFER_S)
+        acc.sync_video_hold()
+        return True
+
+    if limited is False and (ended or not real):
+        acc.clear_video_hold(now)
+        return True
+    if limited is None and ended and known and recover_at is not None and not ahead:
+        acc.clear_video_hold(now)  # Muse names the same first video, which has left the window
+        return True
+    if limited:
+        hold["confirmed_at"] = now
+    if recover_at is not None and ahead:
+        if known and not ended:
+            # What Muse said when it refused a creation beats the chat.
+            return hold.get("recover_source") != "error" and window(recover_at)
+        if limited or not known:
+            # Without a known end this also holds for "not limited": the error was real,
+            # and the window it ran into is still running.
+            return window(recover_at)
+    if known and not ended:
+        return False  # nothing new; asked again when the window ends
+    if limited:
+        hold["next_check_at"] = now + STILL_LIMITED_RETRY_S
+        acc.sync_video_hold()
+        return False
+    note_failed_check(acc, now)
     return False
 
 
 def apply_video_recovery(acc: Account, parsed: dict[str, Any], reply: str,
-                         *, now: float | None = None,
-                         buffer_s: float = VIDEO_RECOVERY_BUFFER_S) -> dict[str, Any]:
-    """Persist recovery info on ``acc.meta`` and sync ``cooldown_until`` only if already quota-limited."""
+                         *, now: float | None = None, asked_at: float | None = None,
+                         may_hide: bool = True) -> dict[str, Any]:
+    """Persist the answer on ``acc.meta`` and hide, keep or open the account by it."""
     t = time.time() if now is None else now
-    compact_reply = " ".join((reply or "").split())[:600]
-    limited = is_quota_limited(acc, now=t)
-    cooldown_synced = False
+    asked = t if asked_at is None else asked_at
+    limited = parsed.get("limited")
+    first = parsed.get("first_video_at")
+    recover_at = parsed.get("recover_at") if parsed.get("found") else None
+    if isinstance(first, (int, float)) and recover_at is not None:
+        # An older video made here that Muse overlooked leaves the window earlier.
+        mine = local_video_times(acc, t)
+        if mine and mine[0] < first - _TOLERANCE_S:
+            first, recover_at = mine[0], mine[0] + _WINDOW_S
+    ahead = recover_at is not None and recover_at > t
 
-    recover_at = parsed.get("recover_at")
-    if parsed.get("found") and isinstance(recover_at, (int, float)):
-        if recover_at > t and limited:
-            acc.status = AccountStatus.COOLING
-            acc.cooldown_until = recover_at + buffer_s
-            cooldown_synced = True
-        elif recover_at <= t and acc.status == AccountStatus.COOLING and (
-            acc.cooldown_until <= t
-            or any(hint in (acc.last_error or "").lower() for hint in _QUOTA_ERR_HINTS)
-        ):
-            acc.status = AccountStatus.ACTIVE
-            acc.cooldown_until = 0.0
-            acc.last_error = None
-            cooldown_synced = True
+    synced = False
+    hold = acc.video_hold
+    if acc.status == AccountStatus.INVALID:
+        pass
+    elif hold is not None:
+        synced = _update_hold(acc, hold, limited, recover_at=recover_at, now=t, asked_at=asked)
+    elif may_hide and ahead and recover_at is not None:
+        # A cooldown for chat, images or a daily limit must not grow into a 7-day hold.
+        err = acc.last_error or ""
+        cooling = (is_quota_limited(acc, now=t) and "100%" not in err
+                   and ("video" in err.lower() or bool(WEEKLY_RE.search(err))))
+        if (limited is True and parsed.get("first_told")) or (cooling and limited is not False):
+            acc.set_video_hold(
+                source="error" if cooling else "chat", since=t, recover_at=recover_at,
+                recover_source="chat", next_check_at=recover_at + VIDEO_HOLD_BUFFER_S,
+                confirmed_at=t if limited else None,
+                reason=(acc.last_error if cooling else None)
+                or "Muse báo tài khoản đã hết giới hạn tạo video 7 ngày.",
+            )
+            synced = True
 
     record: dict[str, Any] = {
         "checked_at": t,
-        "found": bool(parsed.get("found")),
-        "first_video_at": parsed.get("first_video_at"),
-        "recover_at": parsed.get("recover_at"),
-        "already_recovered": bool(parsed.get("already_recovered")),
+        "found": recover_at is not None,
+        "limited": limited,
+        "first_video_at": first,
+        "recover_at": recover_at,
+        "already_recovered": recover_at is not None and not ahead,
         "no_videos": bool(parsed.get("no_videos")),
         "video_count": parsed.get("video_count"),
-        "cooldown_synced": cooldown_synced,
-        "reply": compact_reply,
+        "cooldown_synced": synced,
+        "reply": " ".join((reply or "").split())[:600],
         "error": None,
     }
     acc.meta["video_recovery"] = record
@@ -340,7 +483,7 @@ async def check_account_video_recovery(
     automatic: bool = False,
     events: EventBus | None = None,
 ) -> dict[str, Any]:
-    """Ask Muse for the first video in the rolling 7-day window and sync cooldown."""
+    """Ask Muse about the rolling 7-day window and hide, keep or open the account by it."""
     async with pool.reserve_renewal(acc, automatic=automatic) as allowed:
         if not allowed:
             raise Conflict("Tài khoản đang bận; hãy kiểm tra giờ hồi video khi rảnh.")
@@ -357,7 +500,16 @@ async def check_account_video_recovery(
                 account_label=label,
             )
             events.update_job(job_id, stage="generating", account_id=acc.id, account_label=label)
+        asked_at = pool.wall_time()
+        held_before = acc.video_hold is not None
+        scope, epoch = pool.readiness_scope(acc), pool.readiness(acc).epoch
+
+        def same_session() -> bool:
+            return (pool.get(acc.id) is acc and not pool.login_pending(acc.id)
+                    and pool.readiness_scope(acc) == scope and pool.readiness(acc).epoch is epoch)
+
         try:
+            acc.meta["video_asked_at"] = asked_at
             vm_state = str((acc.meta or {}).get("vm_state") or "").upper()
             if vm_state == "DISABLED":
                 raise UpstreamError(
@@ -370,27 +522,84 @@ async def check_account_video_recovery(
                 first_token_timeout=90.0,
             )
             reply = await driver.chat_complete(acc.model_copy(deep=True), req)
-            if pool.get(acc.id) is not acc:
+            if not same_session():
                 raise Conflict("Tài khoản đã thay đổi trong lúc kiểm tra.")
-            parsed = parse_video_recovery_reply(reply)
-            record = apply_video_recovery(acc, parsed, reply)
+            # No await between reading the current state and applying the answer: a job error
+            # that came in meanwhile is seen here. An admin who just opened it has the last word.
+            now = pool.wall_time()
+            record = apply_video_recovery(
+                acc, parse_video_recovery_reply(reply, now=now), reply, now=now, asked_at=asked_at,
+                may_hide=not (held_before and acc.video_hold is None),
+            )
             await pool.persist()
             if events is not None:
                 events.update_job(job_id, preview=record.get("reply") or "")
                 events.finish_job(job_id, status="succeeded")
             return record
         except Exception as exc:
-            if isinstance(exc, UpstreamQuotaError):
-                acc.status = AccountStatus.COOLING
-                if exc.cooldown_until:
-                    acc.cooldown_until = max(acc.cooldown_until, exc.cooldown_until)
+            if same_session():
+                now = pool.wall_time()
+                if isinstance(exc, UpstreamAuthError):
+                    acc.status, acc.last_error = AccountStatus.INVALID, str(exc)[:500]
                 else:
-                    acc.cooldown_until = max(acc.cooldown_until, time.time() + 6 * 3600)
-                acc.last_error = str(exc)[:500]
+                    note_failed_check(acc, now)
+                if isinstance(exc, UpstreamQuotaError):
+                    # The chat allowance ran out, which says nothing about videos.
+                    acc.status = AccountStatus.COOLING
+                    acc.cooldown_until = max(acc.cooldown_until, exc.cooldown_until or now + 6 * 3600)
+                    acc.last_error = str(exc)[:500]
                 await pool.persist()
             if events is not None:
                 events.finish_job(job_id, status="failed", error=str(exc))
             raise
+
+
+def _last_asked(acc: Account, now: float) -> float:
+    record = acc.meta.get("video_recovery")
+    values = (acc.meta.get("video_asked_at"), record.get("checked_at") if isinstance(record, dict) else None)
+    return max((float(v) for v in values if isinstance(v, (int, float)) and v <= now), default=0.0)
+
+
+def next_account_to_ask(pool: AccountPool, *, interval_s: float = VIDEO_RECOVERY_INTERVAL_S) -> Account | None:
+    """A held account whose check is due, else one healthy idle account for the daily question."""
+    now = pool.wall_time()
+    accounts = [a for a in pool.all()
+                if a.enabled and a.status != AccountStatus.INVALID and not pool.reserved(a.id)]
+    due = sorted((a.hold_number("next_check_at") or 0.0, a.id, a) for a in accounts
+                 if a.video_hold is not None and (a.hold_number("next_check_at") or 0.0) <= now)
+    for *_, acc in due:
+        if pool.maintenance_allowed(acc):
+            return acc
+    # The stored times space the questions out, also over a restart.
+    if now - max((_last_asked(a, now) for a in accounts), default=0.0) < SCAN_GAP_S:
+        return None
+    idle = sorted((_last_asked(a, now), a.id, a) for a in accounts
+                  if a.video_hold is None and now - _last_asked(a, now) >= interval_s
+                  and now - a.last_used_at >= SCAN_GAP_S)
+    return next((acc for *_, acc in idle if pool.can_spare(acc)), None)
+
+
+async def video_recovery_tick(
+    pool: AccountPool,
+    driver: MuseDriver,
+    *,
+    events: EventBus | None = None,
+    interval_s: float = VIDEO_RECOVERY_INTERVAL_S,
+) -> str | None:
+    """Ask at most one account. Returns its id."""
+    await pool.drop_overdue_video_holds()
+    acc = next_account_to_ask(pool, interval_s=interval_s)
+    if acc is None:
+        return None
+    try:
+        rec = await check_account_video_recovery(pool, driver, acc, automatic=True, events=events)
+        log.info("video quota check %s: limited=%s recover_at=%s hidden=%s",
+                 acc.id, rec.get("limited"), rec.get("recover_at"), acc.video_hold is not None)
+    except Conflict:
+        log.debug("video quota check skipped busy account %s", acc.id)
+    except Exception as exc:
+        log.warning("video quota check failed for %s: %s", acc.id, exc)
+    return acc.id
 
 
 async def video_recovery_loop(
@@ -399,38 +608,14 @@ async def video_recovery_loop(
     *,
     events: EventBus | None = None,
     interval_s: float = VIDEO_RECOVERY_INTERVAL_S,
-    poll_s: float = 3600.0,
+    poll_s: float = 60.0,
     initial_delay_s: float = 120.0,
 ) -> None:
-    """Once per day, refresh rolling 7-day video recovery time for quota-limited accounts."""
+    """Confirm held accounts when due and ask each healthy one about once a day."""
     await asyncio.sleep(initial_delay_s)
     while True:
         try:
-            now = time.time()
-            due: list[Account] = []
-            for acc in pool.all():
-                if not is_quota_limited(acc, now=now):
-                    continue
-                vr = acc.meta.get("video_recovery") if isinstance(acc.meta, dict) else None
-                last_checked = vr.get("checked_at", 0.0) if isinstance(vr, dict) else 0.0
-                if not isinstance(last_checked, (int, float)) or (now - last_checked) >= interval_s:
-                    due.append(acc)
-            for acc in due:
-                if not is_quota_limited(acc):
-                    continue
-                try:
-                    rec = await check_account_video_recovery(
-                        pool, driver, acc, automatic=True, events=events,
-                    )
-                    log.info(
-                        "video_recovery auto-check %s: found=%s recover_at=%s",
-                        acc.id, rec.get("found"), rec.get("recover_at"),
-                    )
-                except Conflict:
-                    log.debug("video_recovery auto-check skipped busy account %s", acc.id)
-                except Exception as exc:
-                    log.warning("video_recovery auto-check failed for %s: %s", acc.id, exc)
-                await asyncio.sleep(2.0)
+            await video_recovery_tick(pool, driver, events=events, interval_s=interval_s)
         except asyncio.CancelledError:
             raise
         except Exception:

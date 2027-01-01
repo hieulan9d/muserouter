@@ -39,9 +39,12 @@ from ...core.image_checks import (
     is_quota_code,
     is_service_overloaded,
     limit_reset,
+    may_exist,
     overloaded_failure,
     page_limit,
     quota_failure,
+    quota_provider_code,
+    says_nothing_made,
     text_failure,
 )
 from ...core.media import MAX_VIDEO_BYTES
@@ -1071,11 +1074,25 @@ class BrowserDriver(MuseDriver):
         if not state.get("generating") and hit in reply.lower() and account_limit(reply):
             log.warning("quota hint %r in completed reply", hit)
             message = f"muse.ai reports the account is out of quota: {hit}"
-            raise UpstreamQuotaError(message, cooldown_until=limit_reset(reply))
+            error = UpstreamQuotaError(message, cooldown_until=limit_reset(reply),
+                                       provider_code=quota_provider_code(reply), muse_message=reply)
+            error.page_state = state  # type: ignore[attr-defined]  # for _media_state
+            raise error
         if snippet != tab.quota_note:
             tab.quota_note = snippet
             log.info("ignoring quota hint %r outside the reply", hit)
         return state
+
+    async def _media_state(self, tab: Tab) -> dict[str, Any]:
+        """The page while waiting for media. A reply about the limit is left to ``text_failure``:
+        it knows whether the reply is new and whether it still promises the file."""
+        try:
+            return await self._state(tab)
+        except UpstreamQuotaError as exc:
+            state: dict[str, Any] | None = getattr(exc, "page_state", None)
+            if state is None:
+                raise
+            return state
 
     async def _prepare(self, tab: Tab, prompt: str, images: list[InputImage]) -> dict[str, Any]:
         try:
@@ -1383,12 +1400,14 @@ class BrowserDriver(MuseDriver):
                         raise UpstreamQuotaError(
                             f"Tài khoản Muse AI đã hết hạn mức: {notice}",
                             cooldown_until=limit_reset(notice),
+                            provider_code=quota_provider_code(notice), muse_message=notice,
                         )
                     if tab.quota_note and st.get("threadId") is None:
                         log.warning("chat stayed on /thread/new with quota hint: %s", tab.quota_note[:200])
                         raise UpstreamQuotaError(
                             f"Tài khoản Muse AI bị chặn gửi tin nhắn (hết hạn mức / limit reached): {tab.quota_note[:160]}",
                             cooldown_until=limit_reset(tab.quota_note),
+                            provider_code=quota_provider_code(tab.quota_note), muse_message=tab.quota_note,
                         )
                 self._raise_if_stalled(elapsed, st)
                 continue
@@ -1613,23 +1632,49 @@ class BrowserDriver(MuseDriver):
         if not isinstance(raw, str) or not raw:
             return failure
         detail = extract_muse_error(raw)
-        if is_quota_code(detail.get("code")):
-            return quota_failure(raw, detail)
-        if notice := page_limit(raw):
-            return quota_failure(notice, detail)
-        if is_service_overloaded(raw, detail):
+        notice = raw if is_quota_code(detail.get("code")) else page_limit(raw)
+        if failure.code == "upstream_quota_exhausted":
+            # The reply already said it; the dialog can only add the exact code and the reset time.
+            if notice:
+                if is_quota_code(detail.get("code")):
+                    failure.provider_code = detail["code"]
+                failure.cooldown_until = failure.cooldown_until or limit_reset(notice)
+            return failure
+        words = failure.muse_message or detail.get("message")
+        if notice:
+            better = quota_failure(notice, detail)
+        elif failure.code != "video_outcome_unknown" and is_service_overloaded(raw, detail, named_only=True):
             if failure.code == "upstream_overloaded" and not detail.get("code") and not detail.get("message"):
                 return failure
             kind = "image" if failure.code == "image_not_generated" else "video"
-            return overloaded_failure(raw, kind=kind, detail=detail)
-        if not detail.get("code") and not detail.get("message"):
+            better = overloaded_failure(raw, kind=kind, detail=detail)
+        elif not detail.get("code") and not detail.get("message"):
             return failure
-        base_msg = failure.message.split(" — Muse: ", 1)[0]
-        return UpstreamRefused(
-            format_muse_error(base_msg, detail),
-            code=failure.code,
-            provider_code=detail.get("code"),
-        )
+        else:
+            base_msg = failure.message.split(" — Muse: ", 1)[0]
+            better = UpstreamRefused(
+                format_muse_error(base_msg, detail),
+                code=failure.code,
+                provider_code=detail.get("code"),
+            )
+            better.acceptance = failure.acceptance
+        # The page also holds the prompt, so the reply alone tells what Muse said and
+        # whether something may have been made.
+        if better.code != failure.code:
+            unsure = failure.code == "video_outcome_unknown" or may_exist(failure.muse_message or "")
+            better.acceptance = None if unsure else "not_created"
+            better.retryable = not unsure and better.code == "upstream_quota_exhausted"
+        better.muse_message = UpstreamRefused(muse_message=words).muse_message
+        return better
+
+    @staticmethod
+    def _mind_first_reply(failure: UpstreamRefused, ctx: dict[str, Any], text: str, kind: str) -> UpstreamRefused:
+        """After "please attach the file" the first reply may have left one in the workspace.
+        A limit reached since then does not undo it, so no other account may start over."""
+        if (ctx["asked"] and failure.code not in ("content_refused", "missing_reference")
+                and not says_nothing_made(text, kind)):
+            failure.acceptance, failure.retryable = None, False
+        return failure
 
     async def _settle_text_only(self, tab: Tab, st: dict[str, Any], kind: str,
                                 ctx: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
@@ -1642,7 +1687,8 @@ class BrowserDriver(MuseDriver):
         if ctx["text_done_at"] is None:
             ctx["text_done_at"] = time.monotonic()
         settled = time.monotonic() - ctx["text_done_at"]
-        if kind in ("image", "video") and (failure := text_failure(text, kind=kind)):
+        if kind in ("image", "video") and (
+                failure := text_failure(text, kind=kind, refs=ctx.get("refs", 0))):
             # Fail fast once the error reply settles (no need to wait 90s or ask to attach).
             if settled < min(ctx["grace"], 3.0):
                 return "continue", None
@@ -1651,7 +1697,7 @@ class BrowserDriver(MuseDriver):
             log.warning("%s failed with explicit upstream text error (%s%s)",
                         kind, failure.code,
                         f" / {failure.provider_code}" if failure.provider_code else "")
-            raise failure
+            raise BrowserDriver._mind_first_reply(failure, ctx, text, kind)
         if settled < ctx["grace"]:
             return "continue", None
         action, payload = await self._text_only_action(
@@ -1670,14 +1716,16 @@ class BrowserDriver(MuseDriver):
                 else "Muse AI chỉ trả lời bằng chữ, chưa nhận được video."
             )
             detail = extract_muse_error(text)
-            failure = UpstreamRefused(
+            # The wait is over: a promised file never came, but the reply can still name the limit.
+            failure = text_failure(text, kind=kind, refs=ctx.get("refs", 0), final=True) or UpstreamRefused(
                 format_muse_error(base_msg, detail, raw_text=text),
                 code=f"{kind}_not_generated",
                 provider_code=detail.get("code"),
+                muse_message=text,
             )
             if tab is not None and failure.provider_code in (None, "weekly_limit", "quota_exceeded", "service_overloaded"):
                 failure = await self._enrich_muse_error(tab, failure)
-            raise failure
+            raise BrowserDriver._mind_first_reply(failure, ctx, text, kind)
         message = "upstream replied with text only"
         raise UpstreamRefused(message)
 
@@ -1789,6 +1837,7 @@ class BrowserDriver(MuseDriver):
         ctx: dict[str, Any] = {
             "base_atts": len(base.get("attachments", [])),
             "base_count": base.get("agentCount", 0),
+            "refs": base.get("imageReferences", 0),
             "grace": self._MEDIA_GRACE.get(kind, 8.0),
             "denied": False,
             "asked": False,
@@ -1807,7 +1856,7 @@ class BrowserDriver(MuseDriver):
             if cancel and cancel.is_set():
                 raise asyncio.CancelledError
             await asyncio.sleep(0.6)
-            st = await self._state(tab)
+            st = await self._media_state(tab)
             observed = st.get("threadId")
             if isinstance(observed, str) and observed != "new" and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", observed):
                 if observed_thread is None:
@@ -1967,6 +2016,7 @@ class BrowserDriver(MuseDriver):
         tab = await self._checkout(account, prefer=lambda t: not t.has_state and not t.warm)
         try:
             base = await self._prepare(tab, prompt, images)
+            base["imageReferences"] = sum(img.mime.startswith("image/") for img in images)
             try:
                 att = await self._wait_media(
                     tab, base, kind, timeout, on_progress=on_progress, cancel=cancel,
@@ -2007,7 +2057,8 @@ class BrowserDriver(MuseDriver):
             except (UpstreamError, ConnectionError, TimeoutError, CDPError) as exc:
                 if results:
                     raise UpstreamRefused("Chỉ tạo được một phần bộ ảnh. Không gửi lại cả bộ để tránh trùng phí.",
-                                          code="image_partial") from exc
+                                          code="image_partial",
+                                          muse_message=getattr(exc, "muse_message", None)) from exc
                 if isinstance(exc, CDPError):
                     raise ConnectionError("Không kết nối được với dịch vụ ảnh.") from exc
                 raise

@@ -20,6 +20,8 @@ assert.equal(ctx.accState({enabled:false,readiness:{state:"eligible"}},101).key,
 assert.doesNotMatch(ctx.accountReadiness({enabled:false,readiness}),/ts:120/);
 assert.equal(ctx.accState({enabled:true,status:"invalid",readiness:{state:"eligible"}},101).key,"invalid");
 assert.equal(ctx.accState({enabled:true,status:"cooling",cooldown_until:150,readiness:{state:"eligible"}},101).key,"cooling");
+// Out of video quota: hidden until Muse confirms, also after the countdown ended.
+assert.equal(ctx.accState({enabled:true,status:"cooling",cooldown_until:50,meta:{video_hold:{source:"error"}},readiness:{state:"eligible"}},101).key,"quota");
 assert.match(ctx.poolAvailability({state:"unavailable",reason:"provider",retry_after_seconds:30}),/gián đoạn dịch vụ Muse.*secs:30/);
 assert.doesNotMatch(ctx.poolAvailability({state:"unknown",reason:"COOKIE=secret"}),/secret/);
 assert.doesNotMatch(ctx.accountReadiness({enabled:true,readiness:{state:"<script>secret",reason:"token=secret",last_error:"cookie=secret"}}),/secret/);

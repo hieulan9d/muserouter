@@ -1840,7 +1840,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   });
 
   // ---- accounts ----
-  const isQuota = (a) => /quota|credit|out of (usage|messages|credits)|limit reached|weekly\s+(?:video\s+|usage\s+)?limit|video\s+limit|exhaust|giới\s+hạn|hạn\s+mức|hết\s+lượt/i.test(a.last_error || "");
+  const isQuota = (a) => !!a.meta?.video_hold || /quota|credit|out of (usage|messages|credits)|limit reached|weekly\s+(?:video\s+|usage\s+)?limit|video\s+limit|exhaust|giới\s+hạn|hạn\s+mức|hết\s+lượt/i.test(a.last_error || "");
   const readinessReasons = {
     account: "Có dấu hiệu lỗi riêng của tài khoản.",
     profile_required: "Hãy hoàn tất hồ sơ trên Muse. Không cần đổi cookie.",
@@ -1909,7 +1909,8 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     if (a.readiness?.state === "profile_required") return {key: "invalid", label: "Cần hoàn tất hồ sơ Muse", cls: "warn", badge: "b-warn"};
     if (a.status === "invalid") return {key: "invalid", label: a.readiness?.state === "challenge" ? "Cần xác minh" : "Cần đăng nhập lại", cls: "err", badge: "b-err"};
     if (geminiOut(a, t)) return {key: "quota", label: geminiOut(a, t) === "all" ? "Hết hạn mức" : "Hết lượt video", cls: "warn", badge: "b-warn"};
-    if (a.status === "cooling" && a.cooldown_until > t) {
+    // A held account stays hidden after its countdown, until Muse confirms.
+    if (a.meta?.video_hold || (a.status === "cooling" && a.cooldown_until > t)) {
       return isQuota(a) ? {key: "quota", label: "out of quota", cls: "warn", badge: "b-warn"}
         : {key: "cooling", label: "cooling down", cls: "info", badge: "b-info"};
     }
@@ -1959,7 +1960,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     if (r.state === "signed_out" || a.status === "invalid") return status("login","Cần đăng nhập","b-err");
     if (r.busy) return status("busy","Đang dùng","b-info");
     if (r.probing) return status("waiting","Đang kiểm tra","b-verify");
-    if (r.video_blocked || (a.status === "cooling" && a.cooldown_until > t)) {
+    if (a.meta?.video_hold || r.video_blocked || (a.status === "cooling" && a.cooldown_until > t)) {
       return isQuota(a) ? status("rest","Hết hạn mức","b-warn") : status("rest","Tạm nghỉ","b-rest");
     }
     if (r.state !== "eligible" || r.fresh === false) return status("waiting","Đang xác minh lại","b-verify");
@@ -1973,7 +1974,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     if (r.state === "challenge") return r.evidence?.challenge_ui ?
       "Hoàn tất bước xác minh hoặc CAPTCHA trên Muse." : "Xác minh phiên trên Muse, sau đó kiểm tra lại.";
     if (r.state === "eligible" && r.fresh !== false) {
-      if (r.video_blocked) return "Phiên hợp lệ · Video tạm khóa";
+      if (r.edit_reserved) return "Phiên hợp lệ · Dành cho Muse Edit"; if (r.video_blocked) return "Phiên hợp lệ · Video tạm khóa";
       return "Phiên hợp lệ · " + (r.video_ready ? "Nhận được video" : r.busy ? "Đang bận" : "Chưa nhận video");
     }
     const reason = enumText(probeReasons, r.reason, r.checked_at ? "Chưa đủ thông tin" : "Chờ lần kiểm tra đầu");
@@ -2016,7 +2017,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       ${row("Lý do hoãn",r.paused ? "Đã tạm dừng" : enumText(holdReasons,r.deferred_reason,"—"))}
       ${row("Khôi phục gần nhất",healthTimestamp(r.last_recovered_at))}
       ${row("Luồng đang dùng",countValue(r.inflight))}
-      ${row("Nhận video",r.video_ready ? "Có" : "Không")}
+      ${row("Nhận video",r.edit_reserved ? "Không — dành cho Muse Edit" : r.video_ready ? "Có" : "Không")}
       <div>${pausedHint} Khả năng nhận video không xác nhận model V2.</div>
       <strong>Nhật ký phiên</strong><ul>${probeHistory(r)}</ul>
     </div>`;
@@ -2388,6 +2389,18 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     </div>`;
   }
 
+  function videoHoldCooldown(a, t) {
+    const h = a.meta.video_hold, back = h.recover_at, next = h.next_check_at;
+    const known = Number.isFinite(back), ahead = known && back > t;
+    const source = h.source === "chat" ? "Muse báo đã hết lượt" : "lỗi thật khi tạo video";
+    const when = ahead ? `Dự kiến mở lại ${esc(whenVi(back))}` : known ? "Đã qua mốc 7 ngày, chờ Muse xác nhận" : "Chưa rõ giờ mở lại";
+    const ask = Number.isFinite(next) ? (next > t ? ` · hỏi lại Muse ${esc(whenVi(next))}` : " · sắp hỏi lại Muse") : "";
+    return `<div class="cooldown" title="${esc(h.reason || "")}">
+          ${ahead ? `<span class="t" data-until="${esc(back)}">${esc(countdown(back - t))}</span>` : ""}
+          <span class="w"><b>Tạm ẩn: hết lượt video 7 ngày (${source})</b>${when}${ask}</span>
+        </div>`;
+  }
+
   function accountCard(a) {
     const t = poolClock(), s = accState(a, t);
     const phase = a.readiness && Object.hasOwn(a.readiness,"video_ready") ? probePhase(a,t) : null;
@@ -2407,7 +2420,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         </div>
       </div>
       ${compactSummary(a)}
-      ${cooling ? `<div class="cooldown">
+      ${s.key === "quota" && a.meta?.video_hold ? videoHoldCooldown(a, t) : cooling ? `<div class="cooldown">
           <span class="t" data-until="${esc(a.cooldown_until)}">${esc(countdown(a.cooldown_until - t))}</span>
           <span class="w"><b>${s.key === "quota" ? "Hết hạn mức (tạm nghỉ)" : "Đang tạm nghỉ"}</b>Mở lại lúc ${esc((a.cooldown_until - t) > 18 * 3600 ? fullTime(a.cooldown_until) : new Date(a.cooldown_until * 1000).toLocaleTimeString([], {hour12: false}))}</span>
         </div>` : ""}
@@ -3559,7 +3572,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     // from a timer: Router must also grant this exact model on this session.
     const expired = a.status === "cooling" && Number.isFinite(a.cooldown_until) &&
       a.cooldown_until > 0 && a.cooldown_until <= Date.now() / 1000;
-    return a.enabled === true && (a.status === "active" || expired) && a.readiness?.state === "eligible" &&
+    return a.enabled === true && !a.meta?.video_hold && (a.status === "active" || expired) && a.readiness?.state === "eligible" &&
       cap?.state === "verified" && cap.dispatchable === true && cap.source === "generation" &&
       Number.isFinite(cap.checked_at) && cap.checked_at > 0 && Array.isArray(cap.combinations) && cap.combinations.length > 0;
   }

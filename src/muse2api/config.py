@@ -58,6 +58,12 @@ class Settings(BaseSettings):
     driver: DriverName = "mock"
     site_url: str = "https://muse.ai"
 
+    edit_reserved_dbs: str = Field(
+        default="",
+        description="More Muse Edit databases (edit_v2.db), separated by ';', whose accounts the general "
+                    "pool must leave alone. Those below data_dir are always read.",
+    )
+
     # --- Gemini web (chat models gemini-web*, admin key only), next to the driver above ---
     gemini_enabled: bool = False
     gemini_browser_path: str = Field(

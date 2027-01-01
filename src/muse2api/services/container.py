@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 
+from ..accounts.edit_reserved import EditReservedAccounts
 from ..accounts.pool import AccountPool
 from ..accounts.proxy_store import ProxyStore
 from ..accounts.store import JsonAccountStore
@@ -71,6 +72,11 @@ class Services:
             cooldown=settings.account_cooldown,
             acquire_timeout=settings.pool_acquire_timeout,
         )
+        if not getattr(settings, "edit_only_service", False):
+            extra = [Path(p.strip()) for p in settings.edit_reserved_dbs.split(";") if p.strip()]
+            pool.reserved = EditReservedAccounts([
+                settings.data_dir / "edit_v2.db", settings.data_dir / "edit_release" / "edit_v2.db", *extra,
+            ]).__contains__
         requests = RequestLog(settings.requests_db)
         proxies = ProxyStore(settings.proxies_file)
         driver.resolve_proxy = proxies.resolve

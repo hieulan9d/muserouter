@@ -16,7 +16,6 @@ import contextlib
 import json
 import logging
 import os
-import re
 import subprocess
 import time
 from collections import deque
@@ -32,27 +31,44 @@ from ..drivers.browser import dom
 from ..drivers.browser.cdp import CDPError, CDPSession
 from ..drivers.browser.chromium import find_chromium
 from ..net.proxy import ProxyConfigError, ProxyRelay, TunnelError, check_tunnel, parse_proxy
-from .models import BLOCKED_GENERATIVE_TOOLS_RE, EditV2Error
+from .generation_guard import inspect_dom_snapshot_for_guardrail
+from .models import GENERATION_BLOCKED_MESSAGE, EditV2Error
 
 log = logging.getLogger(__name__)
-
-_PUBLIC_SHARE_RE = re.compile(r"muse\.ai/files|share\s+publicly|public\s+link|publish", re.IGNORECASE)
 
 TEXT_ONLY_SETTLE_S = 45.0
 
 DOM_WATCHER_SCAN_JS = r"""(() => {
   const approvals = [...document.querySelectorAll('[data-testid="hatch-inline-approval-card"]')].map((c, idx) => ({
     idx,
-    text: (c.innerText || c.getAttribute('aria-label') || '').slice(0, 500),
+    text: (c.innerText || c.getAttribute('aria-label') || '').slice(0, 2000),
   }));
   const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')];
   const lastBubble = bubbles.length ? bubbles[bubbles.length - 1] : null;
-  const toolCards = lastBubble
-    ? [...lastBubble.querySelectorAll('[data-testid*="tool"],[data-testid*="step"],[role="button"],button,code')]
-        .map(e => (e.innerText || '').trim())
-        .filter(Boolean)
-        .slice(-20)
-    : [];
+  // What Muse does, one entry for each step, button, code or busy label of the last answers.
+  // Our own request (it names every forbidden tool), the composer and the side bar are left out.
+  const STEP = '[data-testid*="tool" i]:not([data-testid*="toolbar" i],[data-testid*="tooltip" i]),[data-testid*="step" i],[data-testid*="task" i],[data-testid*="subagent" i],[role="status"]';
+  const BUBBLE = 'div[class*="hatch-agent-bubble-bg"]';
+  const SKIP = 'form,nav,aside,header,footer,[data-testid^="hatch-chat-attachment-presentation-"],[data-testid="hatch-inline-approval-card"]';
+  const words = e => (e.innerText || e.getAttribute('aria-label') || '').trim();
+  const before = e => bubbles.filter(b => b.contains(e) ||
+    (b.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING)).length;
+  const toolCards = [...document.querySelectorAll(STEP + ',button,[role="button"],code,[role="progressbar"],[aria-busy="true"]')]
+    .slice(-200)
+    .filter(e => !e.closest(SKIP) && (e.closest(BUBBLE) || (e.closest(STEP) && !e.closest(STEP).querySelector(BUBBLE))))
+    .slice(-60)
+    .map(e => {
+      const step = e.closest(STEP);
+      const busy = e.matches('[role="progressbar"],[aria-busy="true"]');
+      const code = e.tagName === 'CODE' && !step && !e.closest('button,[role="button"]');
+      let around = words(step || e.parentElement || e);
+      if (!step && !code && around.length > 300) around = '';  // the whole answer, not this step
+      const text = words(e) || (busy ? around.slice(0, 300) : '');
+      return {text: text.slice(0, 1000), around: around.slice(0, 2000), agentsBefore: before(e), prose: code};
+    })
+    .filter(c => c.text && !c.text.includes('SYSTEM_EDIT_GUARDRAIL') && !c.around.includes('SYSTEM_EDIT_GUARDRAIL'));
+  const answers = bubbles.slice(-4).map((b, i, last) => ({
+    text: (b.innerText || '').slice(-4000), agentsBefore: bubbles.length - last.length + i + 1}));
   const visible = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
   const stops = [...document.querySelectorAll('button[aria-label*="Stop" i]')].filter(visible);
   const stopBtn = stops.length > 0;
@@ -68,11 +84,9 @@ DOM_WATCHER_SCAN_JS = r"""(() => {
     const v = a.querySelector('video');
     const link = a.querySelector('a[href]');
     const wrap = a.querySelector('[data-hatch-video-wrapper]');
-    const before = bubbles.filter(b => b.contains(a) ||
-      (b.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)).length;
     return {
       idx,
-      agentsBefore: before,
+      agentsBefore: before(a),
       hasVideo: !!v || !!wrap,
       lazyVideo: !v && !!wrap,
       src: v ? (v.currentSrc || v.src || '') : (link ? (link.href || '') : ''),
@@ -84,6 +98,7 @@ DOM_WATCHER_SCAN_JS = r"""(() => {
     lastText: lastBubble ? (lastBubble.innerText || '').trim() : '',
     approvals,
     toolCards,
+    answers,
     generating: stopBtn,
     subagentWorking,
     busyMarks,
@@ -102,7 +117,7 @@ DOM_CLICK_DENY_AND_STOP_JS = r"""(() => {
   let denied = 0;
   for (const card of document.querySelectorAll('[data-testid="hatch-inline-approval-card"]')) {
     const btn = [...card.querySelectorAll('button,[role=button]')]
-      .find(b => /^(deny|reject|cancel|decline|don.t allow)$/i.test((b.innerText || '').trim()));
+      .find(b => /^(deny|reject|cancel|decline|don.t allow|từ chối|không cho phép|hủy|huỷ)$/i.test((b.innerText || '').trim()));
     if (btn && !btn.disabled) { btn.click(); denied++; }
   }
   let stopped = false;
@@ -117,29 +132,12 @@ DOM_DENY_PUBLIC_SHARE_JS = r"""(() => {
     const txt = (card.innerText || card.getAttribute('aria-label') || '');
     if (/muse\.ai\/files|share\s+publicly|public\s+link|publish/i.test(txt)) {
       const btn = [...card.querySelectorAll('button,[role=button]')]
-        .find(b => /^(deny|reject|cancel|decline|don.t allow)$/i.test((b.innerText || '').trim()));
+        .find(b => /^(deny|reject|cancel|decline|don.t allow|từ chối|không cho phép|hủy|huỷ)$/i.test((b.innerText || '').trim()));
       if (btn && !btn.disabled) { btn.click(); denied++; }
     }
   }
   return denied;
 })()"""
-
-
-def inspect_dom_snapshot_for_guardrail(snapshot: dict[str, Any]) -> tuple[str | None, str]:
-    """Inspect a DOM watcher snapshot for generative AI tool abuse or public share approval.
-
-    Returns ``("generative", matched_text)`` | ``("public_share", matched_text)`` | ``(None, "")``.
-    """
-    for card in snapshot.get("approvals") or []:
-        txt = str(card.get("text") or "")
-        if m := BLOCKED_GENERATIVE_TOOLS_RE.search(txt):
-            return "generative", f"approval_card:{m.group(0)}"
-        if _PUBLIC_SHARE_RE.search(txt):
-            return "public_share", txt[:120]
-    for card_text in snapshot.get("toolCards") or []:
-        if m := BLOCKED_GENERATIVE_TOOLS_RE.search(str(card_text)):
-            return "generative", f"tool_card:{m.group(0)}"
-    return None, ""
 
 
 @dataclass
@@ -550,6 +548,16 @@ class EditSandboxBrowserPool:
     async def scan(self, session: CDPSession) -> dict[str, Any]:
         return await session.evaluate(DOM_WATCHER_SCAN_JS, timeout=5.0) or {}
 
+    @staticmethod
+    async def _stop_generation(session: CDPSession) -> None:
+        """Deny and stop until there is nothing left to click: one click may come too early."""
+        for _ in range(6):
+            with contextlib.suppress(Exception):
+                done = await session.evaluate(DOM_CLICK_DENY_AND_STOP_JS, timeout=5.0) or {}
+                if not done.get("denied") and not done.get("stopped"):
+                    return
+            await asyncio.sleep(0.25)
+
     async def watch_turn_with_guardrail(
         self,
         session: CDPSession,
@@ -584,16 +592,15 @@ class EditSandboxBrowserPool:
                 if session.closed or time.monotonic() - last_seen > 60:
                     raise EditV2Error(502, "MUSE_PAGE_LOST", "Lost the Muse page while it was working.") from exc
                 continue
-            violation, detail = inspect_dom_snapshot_for_guardrail(snap)
+            violation, detail = inspect_dom_snapshot_for_guardrail(snap, base_agent_count=base_agent_count)
             if violation == "generative":
-                with contextlib.suppress(Exception):
-                    await session.evaluate(DOM_CLICK_DENY_AND_STOP_JS, timeout=5.0)
+                await self._stop_generation(session)
                 if on_audit:
                     on_audit("GENERATIVE_TOOL_BLOCKED", detail)
                 raise EditV2Error(
                     422,
                     "GENERATIVE_TOOL_BLOCKED",
-                    "Đã chặn và hủy lệnh gọi công cụ sinh AI tốn credit trên Muse Sandbox.",
+                    GENERATION_BLOCKED_MESSAGE,
                     details={"detected": detail},
                 )
             if violation == "public_share":

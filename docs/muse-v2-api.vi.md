@@ -94,6 +94,21 @@ Khi hai nguồn mâu thuẫn, prompt nêu nhiều lựa chọn cho toàn video h
 | Tác vụ lỗi/chờ | `upstream_auth_failed`, `media_submission_unknown`, `interrupted` | Phiên Muse lỗi khác 401 của key khách; giữ journal và đối soát trước. |
 | Tác vụ lỗi đầu ra | `output_duration_mismatch`, `output_model_mismatch`, `output_invalid`, `reference_receipt_mismatch` | Không nhận đầu ra, không tự yêu cầu tạo lại. |
 
+### Muse từ chối hoặc báo lỗi: nên báo gì cho khách
+
+Khi tác vụ `failed`, đọc `error.code`. `error.muse_message` (tối đa 300 ký tự, một dòng, chỉ có khi Muse đã trả lời) là nguyên văn lời Muse; nên hiện kèm để khách biết lý do thật. `error.providerCode` là mã chi tiết, ví dụ `weekly_limit`. Các trường này cũng có ở `GET /v1/videos/{id}` và `GET /v1/images/generations/{id}` của model cũ.
+
+| `error.code` | Nghĩa | Nên hiện cho khách |
+|---|---|---|
+| `upstream_quota_exhausted` | Tài khoản Muse hết hạn mức. Router đã thử tài khoản khác nếu còn. | "Hệ thống tạm hết lượt tạo, vui lòng thử lại sau." Không phải lỗi của khách. |
+| `upstream_overloaded` | Muse đang quá tải. Tài khoản vẫn dùng được. | "Muse đang quá tải, vui lòng thử lại sau ít phút." |
+| `content_refused` | Muse từ chối nội dung. | "Nội dung không được chấp nhận, hãy sửa mô tả hoặc ảnh." Gửi lại y nguyên sẽ lại bị từ chối. |
+| `missing_reference` | Yêu cầu cần ảnh mẫu nhưng không gửi kèm ảnh nào. | "Hãy đính kèm ảnh tham chiếu." |
+| `video_not_generated`, `image_not_generated` | Muse báo tạo thất bại, hoặc không đọc được ảnh đã gửi kèm. | "Tạo không thành công" kèm `muse_message`. |
+| `video_outcome_unknown`, `media_submission_unknown` | Chưa rõ Muse đã tạo hay chưa. | "Đang kiểm tra kết quả." **Không tự gửi lại**, tránh tạo trùng và mất phí hai lần. |
+
+`error.acceptance` là `not_created` khi lời Muse cho biết chắc chắn chưa tạo gì; chỉ khi đó mới nên cho khách bấm tạo lại.
+
 ## Chạy bộ mẫu
 
 Trong thư mục chứa bộ mẫu:

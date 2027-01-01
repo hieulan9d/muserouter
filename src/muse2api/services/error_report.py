@@ -66,12 +66,13 @@ class ErrorReport:
             log.exception("cannot read %s; the error report starts empty", self.path)
 
     def note(self, provider: str, account: Account, event: str, *, category: str, message: str = "",
-             code: str = "", until: float | None = None) -> None:
+             code: str = "", until: float | None = None, provider_code: str = "") -> None:
         """``event``: ``error``, ``hidden`` (out of quota) or ``reopened``."""
         self._rows.append({
             "ts": time.time(), "provider": provider, "account_id": account.id,
             "account": account.label or account.id, "event": event, "category": category,
             "code": code, "message": message[:500], "until": until,
+            **({"provider_code": provider_code} if provider_code else {}),
         })
         self._dirty = True
 
@@ -80,7 +81,8 @@ class ErrorReport:
         until = account.cooldown_until if (account.status == AccountStatus.COOLING
                                            and account.cooldown_until > now) else None
         self.note(provider, account, "error", category=category(error), until=until,
-                  message=str(error) or type(error).__name__, code=str(getattr(error, "code", "")))
+                  message=str(error) or type(error).__name__, code=str(getattr(error, "code", "")),
+                  provider_code=str(getattr(error, "provider_code", None) or ""))
 
     def rows(self, since: float = 0.0) -> list[dict[str, Any]]:
         """Newest first."""

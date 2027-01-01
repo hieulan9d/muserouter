@@ -49,6 +49,7 @@ from .models import (
     validate_multilayer_timeline,
     validate_opaque_ref,
     validate_skill_agent_instruction,
+    validate_skill_agent_timeline,
     validate_skill_pack_zip,
 )
 from .store import EditV2Store
@@ -1603,6 +1604,7 @@ class EditV2Service:
                 raise EditV2Error(422, "INVALID_SCHEMA", "payload.turn_index must be an integer >= 1.")
             try:
                 instruction = validate_skill_agent_instruction(p.get("instruction"))
+                validate_skill_agent_timeline(timeline)
             except EditV2Error as exc:
                 if exc.code == "GENERATIVE_TOOL_BLOCKED":
                     self.store.record_security_audit(

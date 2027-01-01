@@ -121,6 +121,8 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
     @_asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from .accounts.readiness import run_probes
+        # A hold needs someone to end it; see video_recovery_loop below.
+        services.pool.video_holds = services.driver.name != "mock"
         await services.pool.load()
         await services.tasks.load()
         await services.keys.load()
@@ -148,7 +150,7 @@ def create_app(settings: Settings | None = None, driver: MuseDriver | None = Non
                 keepalive_loop(services.pool, services.driver, settings.keepalive_interval),
             )
         video_recovery = None
-        if services.driver.name != "mock":
+        if services.pool.video_holds:
             video_recovery = asyncio.create_task(
                 video_recovery_loop(services.pool, services.driver, events=services.events),
             )

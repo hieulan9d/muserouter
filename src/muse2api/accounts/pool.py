@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+import math
+import re
 import secrets
 import time
 import types
@@ -32,7 +34,7 @@ from ..errors import (
 )
 from .media import MEDIA_MODELS, VIDEO, MediaDescriptor, MediaEvidence, active_media_lease
 from .media import kind_blocked_until as _kind_blocked_until
-from .model import Account, AccountStatus
+from .model import VIDEO_HOLD_BUFFER_S, VIDEO_HOLD_MAX_S, VIDEO_WINDOW_S, Account, AccountStatus
 from .store import AccountStore
 
 if TYPE_CHECKING:
@@ -44,6 +46,60 @@ WAKE_BLOCK_KIND = "video"
 WAKE_BLOCK_SECONDS = 600
 """How long an account whose VM wake was not confirmed is skipped for video: a video
 on a VM that is not RUNNING stalls for minutes."""
+
+VIDEO_HOLD_FIRST_CHECK_S = 300.0
+"""How soon Muse is asked after a quota error that did not say when the window ends."""
+_MAX_VIDEO_TIMES = 100
+_DAILY_RE = re.compile(r"\bdaily\b|\btoday\b|hàng\s+ngày|hằng\s+ngày|trong\s+ngày|hôm\s+nay", re.IGNORECASE)
+WEEKLY_RE = re.compile(r"weekly|7[- ]days?\b|7\s+ngày|(?:giới\s+hạn|hàng|hằng)\s+tuần", re.IGNORECASE)
+
+
+def is_quota_error(error: BaseException | None) -> bool:
+    return error is not None and (
+        isinstance(error, UpstreamQuotaError)
+        or getattr(error, "code", None) == "upstream_quota_exhausted"
+        or isinstance(error.__cause__, UpstreamQuotaError))
+
+
+def _explicit_reset(error: BaseException) -> float | None:
+    return getattr(error, "cooldown_until", None) or getattr(error.__cause__, "cooldown_until", None)
+
+
+def is_video_quota_error(error: BaseException | None, kind: str | None) -> bool:
+    """Whether the 7-day video allowance is what ran out (not chat, images or a daily limit)."""
+    if error is None or not is_quota_error(error):
+        return False
+    code = str(getattr(error, "provider_code", None)
+               or getattr(error.__cause__, "provider_code", None) or "").lower()
+    if getattr(error, "image_only", False):
+        return False
+    if "video" in code:  # includes video_daily_budget_exhausted, Muse's name for the 7-day limit
+        return True
+    text = f"{code.replace('_', ' ')} {error} {getattr(error, 'muse_message', None) or ''}"
+    if _DAILY_RE.search(text) and not WEEKLY_RE.search(text):
+        return False
+    # Chat has a weekly limit too, so without a known kind Muse has to name videos.
+    return kind == "video" or (kind is None and "week" in code and "video" in text.lower())
+
+
+def known_recovery(acc: Account, now: float) -> float | None:
+    """The end of the window as last told by Muse in chat, while it is still ahead."""
+    record = acc.meta.get("video_recovery")
+    if not isinstance(record, dict) or not record.get("found"):
+        return None
+    value = record.get("recover_at")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if now < value <= now + VIDEO_WINDOW_S + 3600 else None
+
+
+def local_video_times(acc: Account, now: float) -> list[float]:
+    """When this router made a video on the account, within the last 7 days."""
+    times = acc.meta.get("video_success_at")
+    if not isinstance(times, list):
+        return []
+    return sorted(float(t) for t in times if isinstance(t, (int, float)) and now - VIDEO_WINDOW_S < t <= now)
+
 
 def note_wake(acc: Account, session_meta: dict[str, Any]) -> None:
     """Apply the VM wake outcome of one session renewal (``session_meta`` is that
@@ -225,9 +281,14 @@ class AccountPool:
         self.readiness_enabled = False
         self.readiness_scope = account_scope
         self.login_pending: Callable[[str], bool] = lambda _: False
+        # Accounts kept for Muse Edit customers: no pooled work may run on them.
+        self.reserved: Callable[[str], bool] = lambda _: False
         self._readiness: dict[str, Readiness] = {}
         self._probing: set[str] = set()
         self._operator_trial = False
+        # Turned on where video_recovery_loop runs: only it can end a hold
+        # (``Account.video_hold``). Without it a quota error is a plain cooldown.
+        self.video_holds = False
         # Only an explicitly opted-in caller can request a second probe slot.
         self.probe_limit = 1
         self.next_probe_scale_at: float | None = None
@@ -255,7 +316,7 @@ class AccountPool:
         return item
 
     def _eligible(self, account: Account, now: float) -> bool:
-        if self.login_pending(account.id):
+        if self.login_pending(account.id) or self.reserved(account.id):
             return False
         if not self.readiness_enabled:
             return True
@@ -317,6 +378,7 @@ class AccountPool:
         blocked = _kind_blocked_until(account, "video") > now and account.id not in video_candidates
         result.update(video_ready=account.id in video_candidates, video_blocked=blocked,
                       inflight=inflight, busy=bool(inflight), manual=row.manual,
+                      edit_reserved=self.reserved(account.id),
                       probing=account.id in self._probing and not self._operator_trial,
                       expired=row.checked_monotonic is not None and not result["fresh"],
                       overdue=bool(account.enabled and not row.paused and not inflight and result["overdue"]),
@@ -390,15 +452,26 @@ class AccountPool:
     def maintenance_pending(self, account_id: str) -> bool:
         return account_id in self._probing or account_id in self._renewing
 
+    def maintenance_allowed(self, account: Account, *, automatic: bool = True) -> bool:
+        return (self.get(account.id) is account and (account.enabled or not automatic)
+                and not self.login_pending(account.id) and not self.maintenance_pending(account.id)
+                and not self._inflight.get(account.id) and not self._customer_waiters
+                and (not automatic or not self.readiness(account).paused))
+
+    def can_spare(self, account: Account) -> bool:
+        """Idle and healthy, and a customer arriving meanwhile would find another account."""
+        free = self._candidates(())[0]
+        others = any(a.enabled and a.id != account.id and a.status != AccountStatus.INVALID
+                     for a in self._accounts.values())
+        return (account in free and self.maintenance_allowed(account)
+                and (len(free) > 1 or not others))
+
     @_asynccontextmanager
     async def reserve_renewal(self, account: Account, *, automatic: bool = True) -> AsyncIterator[bool]:
         # Preserve the explicit admin renewal for disabled accounts. It may
         # refresh cookies, but it does not make the account eligible or enable probes.
         async with self._cond:
-            allowed = (self.get(account.id) is account and (account.enabled or not automatic)
-                       and not self.login_pending(account.id) and not self.maintenance_pending(account.id)
-                       and not self._inflight.get(account.id) and not self._customer_waiters
-                       and (not automatic or not self.readiness(account).paused))
+            allowed = self.maintenance_allowed(account, automatic=automatic)
             if allowed:
                 self._renewing.add(account.id)
         try:
@@ -607,6 +680,7 @@ class AccountPool:
             if restore:
                 account.status = AccountStatus.COOLING if account.cooldown_until > now else AccountStatus.ACTIVE
                 account.last_error = None
+                account.sync_video_hold()
                 recovered, scope = now, self.readiness_scope(account)
             media = (evidence or {}).get("_media")
             self._readiness[account.id] = Readiness(
@@ -672,6 +746,32 @@ class AccountPool:
     async def load(self) -> None:
         self._accounts = {a.id: a for a in await self.store.load()}
         log.info("loaded %d account(s)", len(self._accounts))
+        if self.video_holds:
+            self._adopt_video_holds()
+
+    def _adopt_video_holds(self) -> None:
+        """Accounts hidden by an older version have only a cooldown and an error text."""
+        from .video_recovery import adopt_legacy_hold
+        now = self.wall_time()
+        for acc in self._accounts.values():
+            if adopt_legacy_hold(acc, now):
+                log.info("account %s: existing video quota cooldown is now a hold", acc.id)
+            acc.sync_video_hold()
+
+    async def drop_overdue_video_holds(self) -> list[str]:
+        """Holds that nobody could confirm for a day end; a real error would hide again."""
+        now = self.wall_time()
+        async with self._cond:
+            overdue = [a for a in self._accounts.values()
+                       if a.video_hold is not None and now >= a.video_hold_deadline()]
+            for acc in overdue:
+                log.warning("account %s: video hold ends without a confirmation", acc.id)
+                acc.clear_video_hold(now)
+            if overdue:
+                self._cond.notify_all()
+        if overdue:
+            await self.persist()
+        return [a.id for a in overdue]
 
     async def persist(self) -> None:
         await self.store.save(list(self._accounts.values()))
@@ -684,6 +784,8 @@ class AccountPool:
 
     async def upsert(self, account: Account) -> Account:
         async with self._cond:
+            # A renewal, a new proxy or a new login says nothing about video quota.
+            account.sync_video_hold()
             self._accounts[account.id] = account
             self.readiness(account)  # invalidate replaced or disabled sessions during a probe
             self._cond.notify_all()
@@ -746,7 +848,9 @@ class AccountPool:
             if media_request is not None and not self.supports_media(acc, media_request):
                 continue
             if not acc.is_available(now):  # cooling down
-                back_at = acc.cooldown_until if back_at is None else min(back_at, acc.cooldown_until)
+                # No clock brings a held account back, so waiting for it is futile.
+                until = math.inf if acc.video_hold is not None else acc.cooldown_until
+                back_at = until if back_at is None else min(back_at, until)
                 continue
             if self.maintenance_pending(acc.id) or self._inflight[acc.id] >= self.max_concurrency:
                 busy = True
@@ -813,7 +917,8 @@ class AccountPool:
                     self._customer_waiters -= 1
 
     async def release(self, account: Account, error: BaseException | None = None, *,
-                      scope: str | None = None, epoch: object | None = None) -> None:
+                      scope: str | None = None, epoch: object | None = None,
+                      kind: str | None = None) -> None:
         async with self._cond:
             self._inflight[account.id] = max(0, self._inflight[account.id] - 1)
             # Re-login may replace the credentials in place while an older
@@ -823,6 +928,8 @@ class AccountPool:
                     and (epoch is None or self.readiness(account).epoch is epoch)
                     and not isinstance(error, (asyncio.CancelledError, GeneratorExit))):
                 self._apply_result(account, error)
+                if self.video_holds:
+                    self._note_video_result(account, error, kind)
                 if error is not None and self.on_error is not None:
                     try:
                         self.on_error(account, error)
@@ -830,6 +937,31 @@ class AccountPool:
                         log.exception("could not report an error of account %s", account.id)
             self._cond.notify_all()
         await self.persist()
+
+    def _note_video_result(self, acc: Account, error: BaseException | None, kind: str | None) -> None:
+        now = self.wall_time()
+        if error is None:
+            if kind == "video":
+                acc.meta["video_success_at"] = [*local_video_times(acc, now), now][-_MAX_VIDEO_TIMES:]
+            return
+        if not is_video_quota_error(error, kind):
+            return
+        explicit = _explicit_reset(error)
+        recover_at, told_by = None, None
+        if explicit is not None and explicit > now:
+            recover_at, told_by = min(explicit, now + VIDEO_HOLD_MAX_S - VIDEO_HOLD_BUFFER_S), "error"
+        elif (known := known_recovery(acc, now)) is not None:
+            recover_at, told_by = known, "chat"
+        elif (held := acc.hold_number("recover_at")) is not None and held > now:
+            recover_at, told_by = held, str((acc.video_hold or {}).get("recover_source") or "guess")
+        acc.set_video_hold(
+            source="error", since=now, recover_at=recover_at, recover_source=told_by,
+            next_check_at=(now + VIDEO_HOLD_FIRST_CHECK_S if recover_at is None
+                           else recover_at + VIDEO_HOLD_BUFFER_S),
+            reason=str(error),
+        )
+        log.warning("account %s is out of video quota: hidden, window ends %s", acc.id,
+                    "unknown, asking Muse soon" if recover_at is None else f"{recover_at:.0f} ({told_by})")
 
     def _apply_result(self, acc: Account, error: BaseException | None) -> None:
         now = self.wall_time()
@@ -845,7 +977,8 @@ class AccountPool:
         if error is None:
             acc.success_count += 1
             # A sibling request may have started before this account was quarantined.
-            if acc.status == AccountStatus.INVALID or acc.cooldown_until > now:
+            if (acc.status == AccountStatus.INVALID or acc.cooldown_until > now
+                    or acc.video_hold is not None):
                 return
             acc.last_error = None
             if acc.status == AccountStatus.COOLING:
@@ -859,14 +992,9 @@ class AccountPool:
         if isinstance(error, UpstreamAuthError):
             acc.status = AccountStatus.INVALID
             log.warning("account %s marked invalid: %s", acc.id, error)
-        elif (isinstance(error, UpstreamQuotaError)
-              or getattr(error, "code", None) == "upstream_quota_exhausted"
-              or isinstance(error.__cause__, UpstreamQuotaError)):
+        elif is_quota_error(error):
             acc.status = AccountStatus.COOLING
-            explicit_until = (
-                getattr(error, "cooldown_until", None)
-                or getattr(error.__cause__, "cooldown_until", None)
-            )
+            explicit_until = _explicit_reset(error)
             default_until = now + max(self.cooldown, 3600)
             acc.cooldown_until = max(acc.cooldown_until, explicit_until or default_until)
             log.warning("account %s out of quota, cooling down until %.0f", acc.id, acc.cooldown_until)
@@ -883,11 +1011,14 @@ class AccountPool:
     ) -> AsyncIterator[Lease]:
         async with self._media_limit(media_request):
             acc = await self.acquire(exclude=exclude, hint=hint, kind=kind, media_request=media_request)
-            async with self._leased(acc, media_request) as lease:
+            async with self._leased(acc, media_request, kind) as lease:
                 yield lease
 
     @_asynccontextmanager
-    async def _leased(self, acc: Account, req: ImageRequest | VideoRequest | None) -> AsyncIterator[Lease]:
+    async def _leased(self, acc: Account, req: ImageRequest | VideoRequest | None,
+                      kind: str | None = None) -> AsyncIterator[Lease]:
+        if kind is None and req is not None:
+            kind = "video" if req.model == VIDEO else "image"
         lease = Lease(acc)
         scope = self.readiness_scope(acc)
         epoch = self.readiness(acc).epoch
@@ -902,7 +1033,7 @@ class AccountPool:
             lease.error = lease.error or exc
             raise
         finally:
-            await self.release(acc, lease.error, scope=scope, epoch=epoch)
+            await self.release(acc, lease.error, scope=scope, epoch=epoch, kind=kind)
 
     @_asynccontextmanager
     async def lease_account(self, account_id: str, *,

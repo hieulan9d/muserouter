@@ -39,6 +39,13 @@ def note_media_phase(**fields) -> None:
         callback(**fields)
 
 
+def note_not_created(exc: Exception) -> None:
+    """Muse answered that it made nothing: that send is settled, so it neither needs
+    reconciliation nor stops another account from taking the job."""
+    if getattr(exc, "acceptance", None) == "not_created" and media_dispatched():
+        note_media_phase(phase="refused")
+
+
 # Adapter must verify expected provider principal before making an authenticated lookup.
 Reconciler = Callable[[str, str, str, str], Awaitable[dict[str, Any] | None]]
 
@@ -362,6 +369,8 @@ class TaskManager:
                         **{k: fields[k] for k in ("dispatchAt", "dispatchPrompt", "inputDigests", "inputDigest")
                            if k in fields}}
             task.execution["dispatchHistory"] = [*audit[-15:], evidence]
+        elif fields.get("phase") == "refused" and task.execution.get("dispatchHistory"):
+            task.execution["dispatchHistory"][-1]["outcome"] = "not_created"
         if artifact := fields.pop("localArtifact", None):
             task.execution.setdefault("localArtifacts", []).append(artifact)
         task.execution.update(fields)
@@ -612,6 +621,9 @@ def active_generation() -> Task | None:
 
 
 def media_dispatched() -> bool:
-    """Once dispatch begins, a later auth/proxy error cannot authorize replay."""
+    """Once dispatch begins, a later auth/proxy error cannot authorize replay.
+
+    Sends that Muse definitely refused do not count."""
     task = _active_task.get()
-    return bool(task and (task.execution.get("dispatchHistory") or task.execution.get("phase") == "dispatching"))
+    return bool(task and (task.execution.get("phase") == "dispatching" or any(
+        sent.get("outcome") != "not_created" for sent in task.execution.get("dispatchHistory", []))))
