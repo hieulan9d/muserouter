@@ -263,6 +263,11 @@ tr.builtin td:first-child b { font-family: var(--mono); font-size: 12.5px; }
 .pool-tab[data-pool-filter=busy] .v { color: var(--info); }
 .pool-tab[data-pool-filter=waiting] .v { color: var(--warn); }
 .pool-tab[data-pool-filter=overdue] .v { color: var(--accent-hover); }
+.acc-groups { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:0 0 12px; font-size:13px; color:var(--muted); }
+.acc-group { border:1px solid transparent; padding:6px 11px; font-size:13px; cursor:pointer; }
+.acc-group[hidden] { display:none; }
+.acc-group:hover { border-color:var(--border-strong); }
+.acc-group[aria-pressed=true] { border-color:currentColor; box-shadow:0 0 0 1px currentColor; }
 .pool-tools { display:flex; align-items:center; gap: 8px 12px; flex-wrap:wrap; margin: 0 0 12px; }
 .pool-tools .summary { margin: 0; flex:1 1 220px; }
 .pool-tools label { flex: 0 1 260px; max-width:100%; }
@@ -869,6 +874,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
             <div class="cards" id="gem-hidden-accounts" style="margin-top:10px"></div></details>
           <h2>Tài khoản Muse</h2>
         </div>
+        <div class="acc-groups" id="acc-groups" role="group" aria-label="Phân loại tài khoản Muse"><span>Phân loại</span></div>
         <div class="pool-tools">
           <div class="summary" id="acc-summary"></div>
           <label><input type="search" id="acc-search" placeholder="Tìm theo tên hoặc mã tài khoản" aria-label="Tìm tên tài khoản" maxlength="120" autocomplete="off" aria-controls="accounts"></label>
@@ -1932,6 +1938,36 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     overdue: ["Quá hạn", a => a.readiness?.overdue === true],
     probing: ["Tab kiểm tra", a => a.readiness?.probing === true],
   };
+  // One account is in exactly one group, so these counts add up to the Muse accounts.
+  const accGroups = {
+    ok: ["Còn lượt video", "b-ok", "Muse báo còn lượt, hoặc vừa tạo được video"],
+    out: ["Hết lượt video", "b-rest", "Đang tạm ẩn, chờ hết 7 ngày rồi hỏi lại Muse"],
+    unsure: ["Chưa rõ hạn mức", "b-verify", "Vẫn nhận việc, nhưng Muse chưa trả lời chắc chắn trong 2 ngày qua"],
+    login: ["Cần đăng nhập", "b-err", "Phiên đã hết, phải đăng nhập lại hoặc cập nhật cookie"],
+    verify: ["Cần xác minh", "b-verify", "Cần xác minh hoặc hoàn tất hồ sơ trên Muse, hoặc phiên chưa kiểm tra xong"],
+    vm: ["Lỗi máy ảo Muse", "b-err", "Muse báo VM DISABLED nên không hỏi được hạn mức"],
+    rest: ["Tạm nghỉ", "b-info", "Đang nghỉ vì lỗi tạm thời, không phải hết lượt 7 ngày"],
+    edit: ["Dành cho Muse Edit", "b-prio2", "Kho chung không dùng các tài khoản này"],
+    off: ["Đã tắt", "b-mute", "Đã tắt thủ công"],
+  };
+  const QUOTA_FRESH_S = 2 * 86400;
+  function accGroup(a, t) {
+    const r = a.readiness, m = a.meta || {}, key = accState(a, t).key;
+    if (!a.enabled) return "off";
+    if (key === "invalid") return r?.state === "profile_required" || r?.state === "challenge" ? "verify" : "login";
+    if (r?.edit_reserved) return "edit";
+    if (key === "quota") return "out";
+    if (m.vm_state === "DISABLED") return "vm";
+    if (key === "cooling" || r?.video_blocked) return "rest";
+    if (key === "unknown") return "verify";
+    const made = Array.isArray(m.video_success_at) ? Math.max(0, ...m.video_success_at.filter(Number.isFinite)) : 0;
+    const vr = m.video_recovery;
+    const told = vr?.limited === false && Number.isFinite(vr.checked_at) ? vr.checked_at : 0;
+    return t - Math.max(made, told) < QUOTA_FRESH_S ? "ok" : "unsure";
+  }
+  const poolFilter = key => key.startsWith("g:") && Object.hasOwn(accGroups, key.slice(2))
+    ? a => accGroup(a, poolClock()) === key.slice(2)
+    : Object.hasOwn(poolFilters, key) ? poolFilters[key][1] : null;
   const holdReasons = {
     ram: "Thiếu RAM", cpu: "CPU đang bận", customers: "Đang ưu tiên khách", capacity: "Chờ tài nguyên",
     probe_busy: "Chờ tab kiểm tra", login: "Đang đổi phiên", renewal: "Đang gia hạn",
@@ -2203,7 +2239,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     try {
       const saved = JSON.parse(sessionStorage.getItem(poolViewKey));
       if (typeof saved?.search === "string") poolView.search = saved.search.slice(0,120);
-      if (typeof saved?.filter === "string" && Object.hasOwn(poolFilters,saved.filter)) poolView.filter = saved.filter;
+      if (typeof saved?.filter === "string" && poolFilter(saved.filter)) poolView.filter = saved.filter;
       if (Array.isArray(saved?.open)) poolView.open = new Set(saved.open.filter(id => typeof id === "string"));
       if (Number.isFinite(saved?.scroll) && saved.scroll >= 0) poolView.scroll = saved.scroll;
     } catch {}
@@ -2246,6 +2282,14 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       if (key === "busy") $("small",btn).textContent = " · " + fmtNum(streams) + " luồng";
       btn.setAttribute("aria-pressed",String(poolView.filter === key));
     }
+    const t = poolClock(), counts = {};
+    for (const a of state.accounts) { const g = accGroup(a, t); counts[g] = (counts[g] || 0) + 1; }
+    for (const btn of $$("#acc-groups [data-group]")) {
+      const key = btn.dataset.group, on = poolView.filter === "g:" + key;
+      $("b",btn).textContent = fmtNum(counts[key] || 0);
+      btn.setAttribute("aria-pressed",String(on));
+      btn.hidden = !counts[key] && !on && !["ok","out","login"].includes(key);
+    }
   }
   function showPoolList(list) {
     const focused = document.activeElement?.closest("#accounts [data-act]");
@@ -2281,6 +2325,13 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   $("#pool-accounts").addEventListener("click", e => {
     const key = e.target.closest("[data-pool-filter]")?.dataset.poolFilter;
     if (key && Object.hasOwn(poolFilters,key)) setPoolFilter(poolView.filter === key ? "all" : key,poolView.search);
+  });
+  $("#acc-groups").insertAdjacentHTML("beforeend", Object.entries(accGroups).map(([key,[label,badge,tip]]) => `<button
+    class="badge ${badge} acc-group" type="button" data-group="${key}" aria-pressed="false"
+    aria-controls="accounts" title="${esc(tip)}">${label} <b>–</b></button>`).join(""));
+  $("#acc-groups").addEventListener("click", e => {
+    const key = e.target.closest("[data-group]")?.dataset.group;
+    if (key) setPoolFilter(poolView.filter === "g:" + key ? "all" : "g:" + key,poolView.search);
   });
   async function changeProbe(a, act, btn) {
     if (!a || poolView.pending.has(a.id)) return;
@@ -2653,20 +2704,16 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
     // A refresh must not close a proxy list that is being picked from.
     if (document.activeElement && document.activeElement.matches("#accounts select")) return;
     renderPoolFilters();
-    const t = poolClock(), counts = {active: 0, quota: 0, cooling: 0, invalid: 0, disabled: 0, unknown: 0};
-    for (const a of state.accounts) counts[accState(a, t).key] += 1;
-    const chip = (k, label, badge) => counts[k] ? `<span class="badge ${badge}">${label} <b>${counts[k]}</b></span>` : "";
-    $("#acc-summary").innerHTML = poolAvailability(state.poolAvailability, state.accounts) + (state.accounts.length ? [
-      chip("active", "Phiên hoạt động", "b-ok"), chip("quota", "Hết quota", "b-rest"), chip("cooling", "Tạm nghỉ", "b-rest"),
-      chip("invalid", "Cần xử lý", "b-verify"), chip("unknown", "Chưa xác minh", "b-verify"), chip("disabled", "Đã tắt", "b-mute"),
-    ].join("") : "");
+    const t = poolClock();
+    $("#acc-summary").innerHTML = poolAvailability(state.poolAvailability, state.accounts);
     // Problems first, then by priority (1 -> 5), then by label.
     const order = {quota: 0, invalid: 1, cooling: 2, unknown: 3, active: 4, disabled: 5};
     const list = [...state.accounts].sort((a, b) => (order[accState(a, t).key] - order[accState(b, t).key])
       || (priorityLevel(a) - priorityLevel(b))
       || (a.label || a.id).localeCompare(b.label || b.id));
     const search = foldName(poolView.search);
-    showPoolList(list.filter(a => poolFilters[poolView.filter][1](a) &&
+    const matches = poolFilter(poolView.filter) || poolFilters.all[1];
+    showPoolList(list.filter(a => matches(a) &&
       (!search || foldName(a.label).includes(search) || foldName(a.id).includes(search))));
   }
   const quotaTried = new Set(), historyFresh = new Map();

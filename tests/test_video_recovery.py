@@ -726,3 +726,15 @@ def test_admin_reset_clears_the_hold(client, admin):
     assert body["account"]["status"] == "cooling"
     body = client.post(f"/admin/accounts/{acc.id}/reset", headers=admin).json()["account"]
     assert body["status"] == "active" and "video_hold" not in body["meta"] and acc.is_available()
+
+
+async def test_admin_video_test_counts_like_a_customer_video(world):
+    """The named-account path must know it made a video: it records the time and a refusal hides."""
+    acc = await world.add("a")
+    async with world.pool.lease_account(acc.id, kind="video"):
+        pass
+    assert acc.meta["video_success_at"] == [world.pool.wall_time()]
+    with pytest.raises(UpstreamRefused):
+        async with world.pool.lease_account(acc.id, kind="video"):
+            raise quota()
+    assert acc.video_hold is not None
