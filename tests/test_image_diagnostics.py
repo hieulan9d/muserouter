@@ -153,18 +153,19 @@ async def test_video_error_enriches_code_from_muse_modal_dom():
     assert "Error code: integrity_check_failed" in error.value.message
 
 
-@pytest.mark.parametrize("reply", [
-    "You've reached your weekly limit. Weekly limit resets in 2 days.",
-    "Tài khoản đã đạt giới hạn hàng tuần, đặt lại sau 12 giờ.",
-    "Error code: weekly_limit_exceeded. No video was produced.",
+@pytest.mark.parametrize(("reply", "stated"), [
+    ("You've reached your weekly limit. Weekly limit resets in 2 days.", True),
+    ("Tài khoản đã đạt giới hạn hàng tuần, đặt lại sau 12 giờ.", True),
+    ("Error code: weekly_limit_exceeded. No video was produced.", False),
 ])
-def test_weekly_limit_detected_with_cooldown(reply):
+def test_weekly_limit_detected_with_cooldown(reply, stated):
     import time
     now = time.time()
     error = text_failure(reply, kind="video")
     assert error is not None
     assert error.code == "upstream_quota_exhausted"
-    assert error.cooldown_until is not None and error.cooldown_until > now + 1800
+    assert (error.cooldown_until is not None and error.cooldown_until > now + 1800) if stated \
+        else error.cooldown_until is None
     assert "giới hạn tuần" in error.message.lower()
 
 
@@ -234,7 +235,7 @@ def test_limit_on_the_page_has_to_be_a_line_of_its_own():
 
 def test_reset_ignores_other_dates():
     text = "You've reached your weekly limit.\nVideo of the May 5 parade"
-    assert limit_reset(text, now=1000.0) == 1000.0 + 6 * 3600
+    assert limit_reset(text, now=1000.0) is None  # unknown stays unknown: the pool picks the time
     assert limit_reset("You're out of credits. Video of May 5") is None
 
 
@@ -264,21 +265,22 @@ async def test_subagent_working_blocks_premature_text_failure():
     assert ctx["text_done_at"] is None
 
 
-@pytest.mark.parametrize("reply", [
-    "You've reached your weekly video limit. Resets in 2 days.",
-    "Weekly video generation limit reached. Try again in 48 hours.",
-    "Không thể tạo video vì đã đạt giới hạn tạo video tuần này.",
-    "Tạo video thất bại: đã đạt giới hạn tạo video hàng tuần.",
-    "Error code: weekly_video_limit_exceeded",
+@pytest.mark.parametrize(("reply", "stated"), [
+    ("You've reached your weekly video limit. Resets in 2 days.", True),
+    ("Weekly video generation limit reached. Try again in 48 hours.", True),
+    ("Không thể tạo video vì đã đạt giới hạn tạo video tuần này.", False),
+    ("Tạo video thất bại: đã đạt giới hạn tạo video hàng tuần.", False),
+    ("Error code: weekly_video_limit_exceeded", False),
 ])
-def test_weekly_video_limit_detected_and_cools_down(reply):
+def test_weekly_video_limit_detected_and_cools_down(reply, stated):
     import time
 
     now = time.time()
     error = text_failure(reply, kind="video")
     assert error is not None
     assert error.code == "upstream_quota_exhausted"
-    assert error.cooldown_until is not None and error.cooldown_until > now + 1800
+    assert (error.cooldown_until is not None and error.cooldown_until > now + 1800) if stated \
+        else error.cooldown_until is None
     assert "giới hạn tuần" in error.message.lower()
 
 
@@ -329,9 +331,6 @@ def test_error_report_classifies_quota_refusal_as_quota():
 
 
 def test_muse_7day_video_daily_budget_exhausted_modal_and_text():
-    import time
-
-    now = time.time()
     modal_text = (
         "Tạo video mèo thất bại do vượt giới hạn\n"
         "Yêu cầu tạo video mèo bằng media.generate_single_video đã thất bại với mã lỗi "
@@ -347,7 +346,7 @@ def test_muse_7day_video_daily_budget_exhausted_modal_and_text():
     assert err is not None
     assert err.code == "upstream_quota_exhausted"
     assert err.provider_code == "video_daily_budget_exhausted"
-    assert err.cooldown_until is not None and err.cooldown_until > now + 5 * 3600
+    assert err.cooldown_until is None
     assert "video_daily_budget_exhausted" in err.message
     assert "Your video limit for the last 7 days has been reached" in err.message
 
@@ -365,7 +364,8 @@ def test_muse_7day_video_daily_budget_exhausted_modal_and_text():
         short_err = text_failure(short_reply, kind="video")
         assert short_err is not None
         assert short_err.code == "upstream_quota_exhausted"
-        assert short_err.cooldown_until is not None and short_err.cooldown_until > now + 5 * 3600
+        assert short_err.cooldown_until is None
+        assert short_err.provider_code == "weekly_limit"
 
 
 def test_retry_before_send_then_success(client, auth, monkeypatch):

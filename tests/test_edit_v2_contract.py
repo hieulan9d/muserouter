@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import hashlib
 import json
+import os
 import secrets
 import subprocess
 import time
@@ -17,6 +18,13 @@ from muse2api.core.media_refs import _tool
 from muse2api.edit_v2.auth import build_signed_assertion
 from muse2api.edit_v2.executor import MuseCloudV2Executor
 from muse2api.edit_v2.models import GRACE_SECONDS, canonical_digest
+
+
+@pytest.fixture(autouse=True)
+def _no_edit_settings_of_this_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A machine that runs Muse Edit has its secrets and tokens in the environment; the tests sign with their own."""
+    for name in [n for n in os.environ if n.upper().startswith("MUSE2API_EDIT")]:
+        monkeypatch.delenv(name)
 
 
 def _mfa_headers(admin_headers: dict[str, str], secret: str, action: str, reason: str, now: float | None = None) -> dict[str, str]:

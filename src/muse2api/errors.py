@@ -14,13 +14,17 @@ class Muse2APIError(Exception):
 
     def __init__(self, message: str = "", *, code: str | None = None,
                  provider_code: str | None = None,
-                 cooldown_until: float | None = None) -> None:
+                 cooldown_until: float | None = None,
+                 muse_message: str | None = None) -> None:
         super().__init__(message or self.__class__.__name__)
         self.message = message or self.__class__.__name__
         if code:
             self.code = code
         self.provider_code = provider_code
         self.cooldown_until = cooldown_until
+        # What Muse itself said, for the client to show: one short line.
+        words = " ".join((muse_message or "").split())
+        self.muse_message = (words if len(words) <= 300 else words[:299].rstrip() + "…") or None
 
     def to_body(self) -> dict[str, Any]:
         err: dict[str, Any] = {"message": self.message, "type": self.error_type, "code": self.code}
@@ -28,6 +32,8 @@ class Muse2APIError(Exception):
             err["providerCode"] = self.provider_code
         if self.acceptance:
             err["acceptance"] = self.acceptance
+        if self.muse_message:
+            err["muse_message"] = self.muse_message
         return {"error": err}
 
 
@@ -132,6 +138,12 @@ class UpstreamRefused(UpstreamError):
 
     code = "upstream_refused"
     retryable = False
+
+    def __init__(self, message: str = "", **kwargs: Any) -> None:
+        super().__init__(message, **kwargs)
+        # Another account can do it. After a send that also takes ``acceptance == "not_created"``.
+        if self.code == "upstream_quota_exhausted":
+            self.retryable = True
 
 
 class AccountUnavailable(Muse2APIError):

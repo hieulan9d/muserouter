@@ -284,8 +284,12 @@ async def _response(task: Task, body: MediaBody, request: Request, svc: Services
     await svc.tasks.wait(task)
     if task.status != TaskStatus.SUCCEEDED or not task.result:
         error = task.error or {}
-        raise UpstreamRefused(f"{task.id}: {error.get('message', 'Image not verified.')}",
-                              code=error.get("code", "image_not_generated"))
+        failure = UpstreamRefused(f"{task.id}: {error.get('message', 'Image not verified.')}",
+                                  code=error.get("code", "image_not_generated"),
+                                  provider_code=error.get("providerCode"),
+                                  muse_message=error.get("muse_message"))
+        failure.acceptance = error.get("acceptance")
+        raise failure
     result = dict(task.result, id=task.id, model=IMAGE_V2, **public_evidence(task))
     if body.response_format == "b64_json":
         item = result["data"][0]

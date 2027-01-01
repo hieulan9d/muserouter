@@ -264,7 +264,7 @@ async def update_account(account_id: str, body: AccountUpdate,
         if moved:
             _check_proxy_id(svc, body.proxy_id or "")
             acc.proxy_id = body.proxy_id or ""
-            if acc.status == AccountStatus.COOLING:  # a bad proxy may be why
+            if acc.status == AccountStatus.COOLING and acc.video_hold is None:  # a bad proxy may be why
                 acc.status, acc.cooldown_until, acc.last_error = AccountStatus.ACTIVE, 0.0, None
             await svc.pool.upsert(acc)
     if moved:
@@ -303,6 +303,8 @@ async def delete_account(account_id: str, svc: Annotated[Services, Depends(get_s
 @router.post("/accounts/{account_id}/reset")
 async def reset_account(account_id: str, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
     acc = _get(svc, account_id)
+    acc.meta.pop("video_hold", None)
+    acc.meta["video_asked_at"] = time.time()  # the daily question must not hide it again at once
     acc.status, acc.cooldown_until, acc.last_error = AccountStatus.ACTIVE, 0.0, None
     acc.meta.pop("kind_blocked_until", None)  # e.g. video after an unconfirmed VM wake
     acc.meta.pop("wake_blocked_until", None)
@@ -456,7 +458,8 @@ async def account_quota(account_id: str,
                 acc.cooldown_until = max(acc.cooldown_until, reset_ts or (now + DEFAULT_WEEKLY_COOLDOWN_S))
                 resets_note = f" (đặt lại: {snapshot['resets_at']})" if snapshot.get("resets_at") else ""
                 acc.last_error = f"Tài khoản Muse AI đã đạt giới hạn tuần (100%){resets_note}."
-            elif (acc.status == AccountStatus.COOLING
+            elif (acc.video_hold is None  # these are tokens; they say nothing about videos
+                  and acc.status == AccountStatus.COOLING
                   and any(k in (acc.last_error or "").lower() for k in ("quota", "giới hạn", "hạn mức", "limit"))):
                 acc.status = AccountStatus.ACTIVE
                 acc.cooldown_until = 0.0
@@ -489,6 +492,7 @@ async def bulk_video_recovery(
                 "account_id": acc.id,
                 "label": acc.label or acc.id,
                 "video_recovery": rec,
+                "video_hold": acc.video_hold,
                 "cooldown_until": acc.cooldown_until,
                 "status": acc.status.value,
             })
@@ -520,6 +524,7 @@ async def account_video_recovery(
     return {
         "account_id": acc.id,
         "video_recovery": rec,
+        "video_hold": acc.video_hold,
         "cooldown_until": acc.cooldown_until,
         "status": acc.status.value,
     }

@@ -15,7 +15,7 @@ from typing import Any
 
 from ..drivers.base import MuseDriver
 from ..errors import FeatureNotImplemented, UpstreamAuthError, UpstreamProxyError
-from .model import AccountStatus
+from .model import Account, AccountStatus
 from .pool import AccountPool, note_wake
 
 log = logging.getLogger(__name__)
@@ -84,6 +84,13 @@ async def _renew_reserved(pool, driver, acc, account_id, automatic):
     return {"ok": info.ok, "meta": info.meta}
 
 
+def _keeps_session(acc: Account, now: float | None = None) -> bool:
+    """A video hold lasts for days: without renewals the session would expire meanwhile,
+    and Muse could not even be asked whether the account is back."""
+    return acc.is_available(now) or (
+        acc.video_hold is not None and acc.enabled and acc.status != AccountStatus.INVALID)
+
+
 async def keepalive_loop(pool: AccountPool, driver: MuseDriver, interval: float) -> None:
     log.info("keepalive loop started (interval=%ss)", interval)
     while True:
@@ -92,12 +99,13 @@ async def keepalive_loop(pool: AccountPool, driver: MuseDriver, interval: float)
         min_age = max(interval, 3600.0)
         usable = [
             acc for acc in pool.all()
-            if acc.is_available(now)
+            if _keeps_session(acc, now)
         ]
         due = []
         for acc in usable:
             renewed_at = float(acc.meta.get("renewed_at") or 0.0)
-            healthy = acc.status == AccountStatus.ACTIVE and not acc.last_error
+            healthy = acc.video_hold is not None or (
+                acc.status == AccountStatus.ACTIVE and not acc.last_error)
             if interval >= 60.0 and healthy and renewed_at > now - min_age:
                 continue
             due.append(acc)
@@ -105,7 +113,7 @@ async def keepalive_loop(pool: AccountPool, driver: MuseDriver, interval: float)
             if idx > 0 and interval >= 5.0:
                 await asyncio.sleep(min(4.0, interval / 10.0))
             try:
-                if not acc.is_available():
+                if not _keeps_session(acc):
                     continue
                 result = await renew_account(pool, driver, acc.id, automatic=True)
                 log.info("keepalive %s -> %s", acc.id, result.get("ok"))

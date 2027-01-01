@@ -54,7 +54,8 @@ $('#send').onclick=async()=>{const text=$('textarea').value;$('textarea').value=
   const list=[];for(const f of sent){const b=await f.arrayBuffer();list.push({name:f.name,sha:await sha(b)});
     await fetch('/api/file/'+f.name,{method:'POST',body:b})}
   const r=await(await fetch('/api/send',{method:'POST',body:JSON.stringify({path:location.pathname,text,files:list})})).json();
-  history.replaceState(0,'',r.path);await show(r.user);await new Promise(d=>setTimeout(d,r.delay));
+  history.replaceState(0,'',r.path);await show(r.user);if(r.card){const c=document.createElement('div');
+  c.className='hatch-agent-bubble-bg-x';c.innerHTML=r.card;$('#log').append(c)}await new Promise(d=>setTimeout(d,r.delay));
   if(stop.isConnected){await show(r.answer);stop.remove()}};
 setTimeout(async()=>{for(const m of await(await fetch('/api/history'+location.pathname)).json())await show(m)},700);
 </script>"""
@@ -71,6 +72,7 @@ class FakeMuse:
     def __init__(self, tmp: Path) -> None:
         self.tmp, self.blobs, self.threads, self.sends, self.stops = tmp, {}, {}, [], 0
         self.logged_out = False
+        self.card = ""  # markup of a step that Muse shows while it works
         self.extra: dict[str, str] = {}  # markup that a page of this path shows from the start
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "//CN=muse.ai"
                         if Path("C:/").exists() else "/CN=muse.ai", "-keyout", str(tmp / "k.pem"), "-out", str(tmp / "c.pem")],
@@ -129,7 +131,7 @@ class FakeMuse:
             videos = ["/blob/" + name]
         reply = {"agent": True, "text": f"{text} #{len(self.sends)}", "videos": videos}
         self.threads.setdefault(path, []).extend([user, reply])
-        return {"path": path, "user": user, "answer": reply, "delay": 60000 if "SLOW" in wish else 1200}
+        return {"path": path, "user": user, "answer": reply, "card": self.card, "delay": 60000 if "SLOW" in wish else 1200}
 
 
 @pytest.fixture
@@ -166,7 +168,8 @@ def _sha(path: Path) -> str:
 
 
 async def turn(muse: Any, wish: str, *, project: str = "p1", index: int = 1, previous: Any = None,
-               known: tuple[str, ...] = (), active: Any = lambda: None, proxy: str | None = None) -> Any:
+               known: tuple[str, ...] = (), active: Any = lambda: None, proxy: str | None = None,
+               audit: Any = None) -> Any:
     job = f"job{time.monotonic_ns()}"
     return await muse.executor.render_skill_agent(RenderJobSpec(
         job_id=job, project_id=project, account_ref="acc", lease_ref="lease", generation=1,
@@ -179,7 +182,7 @@ async def turn(muse: Any, wish: str, *, project: str = "p1", index: int = 1, pre
         instruction=wish, skill_bundle={"skill_pack_asset_id": "ast_p", "digest": "d"},
         remote_thread_url=muse.urls.get(project), previous_result=previous, known_results=list(known),
         account_proxy_url=proxy, account_cookies={"hatch_sess": "x", "__Host-id": "y"},
-        on_thread_url=lambda url: muse.urls.__setitem__(project, url)))
+        on_audit=audit, on_thread_url=lambda url: muse.urls.__setitem__(project, url)))
 
 
 def names(send: dict[str, Any]) -> list[str]:
@@ -380,3 +383,35 @@ async def test_unreachable_muse_says_why(muse, socks):
     with pytest.raises(EditV2Error) as failed:
         await turn(muse, "cut it")
     assert failed.value.code == "MUSE_PAGE_TIMEOUT" and "net::ERR" in str(failed.value)
+
+
+@pytest.mark.parametrize("card", [
+    "<button>Generating video</button>",
+    '<div data-testid="hatch-subagent-card"><span>SUBAGENT 01</span><p>Launched subagent to recreate realistic video</p></div>',
+    '<div data-testid="hatch-tool-call"><code>media.generate_single_video(prompt="beach, no text")</code></div>',
+    '<p>Started generating your 10-second video, please wait.</p>',
+])
+async def test_generation_shown_on_the_page_is_stopped_at_once(muse, card):
+    muse.card = card
+    seen: list[str] = []
+    started = time.monotonic()
+    with pytest.raises(EditV2Error) as failed:
+        await turn(muse, "SLOW", audit=lambda event, detail: seen.append(detail))
+    assert failed.value.code == "GENERATIVE_TOOL_BLOCKED" and "MuseViral" in str(failed.value)
+    assert time.monotonic() - started < 50 and len(seen) == 1 and muse.stops == 1
+    assert muse.pool.active_count == 0
+    # A video that was still on its way must not become the result of the next turn.
+    muse.card = ""
+    await turn(muse, "cut it", index=2)
+    assert muse.sends[1]["path"] != muse.sends[0]["path"]
+
+
+async def test_steps_of_an_edit_and_an_old_generation_do_not_stop_the_turn(muse):
+    muse.card = ('<div data-testid="hatch-tool-call"><button>Generating final video</button><code>ffmpeg -i a.mp4 out.mp4</code></div>'
+                 "<button>Creating the output video</button><button>Generating subtitle images</button>"
+                 "<p>As the policy says, I will not call <code>generate_video</code>. Creating your video with ffmpeg.</p>")
+    first = await turn(muse, "cut it")
+    muse.threads[muse.sends[0]["path"]][-1]["text"] = "Started generating your 10-second video"
+    await muse.pool.dispose_lease_context("acc", "lease", 1)
+    await turn(muse, "bigger text", index=2, known=(first.sha256,), previous={"path": str(first.path), "sha256": first.sha256})
+    assert muse.sends[1]["path"] == muse.sends[0]["path"]

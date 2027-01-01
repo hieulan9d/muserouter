@@ -24,10 +24,11 @@ from ..errors import (
 from .events import EventBus, current_job_id
 from .request_log import note_account
 from .resources import ResourceController
-from .tasks import active_generation, media_dispatched, note_media_phase
+from .tasks import active_generation, media_dispatched, note_media_phase, note_not_created
 
 # Only failures proving the generation was not accepted can move to another
-# account. A disconnect after clicking Send is not such proof.
+# account. A disconnect after clicking Send is not such proof; Muse's own definite
+# refusal is (note_not_created), and only a quota refusal is worth another account.
 _MEDIA_SAFE_FAILOVER = frozenset({
     "media_preflight_connection", "upstream_auth_failed",
     "upstream_proxy_failed", "upstream_quota_exhausted",
@@ -259,6 +260,7 @@ class Gateway:
                 except UpstreamError as exc:
                     lease.fail(exc)
                     tried.append(lease.account.id)
+                    note_not_created(exc)
                     if not self._should_retry(exc, attempt, tried, kind, req):
                         if kind == "video" and (
                             exc.code in {"video_workspace_stalled", "video_wait_expired"}
@@ -295,11 +297,15 @@ class Gateway:
                     except UpstreamError as exc:
                         lease.fail(exc)
                         tried.append(lease.account.id)
+                        note_not_created(exc)
                         raise
                 if not result or any(not item.data for item in result):
                     raise UpstreamRefused("Muse AI không trả về tệp ảnh.", code="image_not_generated")
                 return result
-            except UpstreamRefused:
+            except UpstreamRefused as exc:
+                if exc.code == "upstream_quota_exhausted" and self._should_retry(exc, attempt, tried, "image", req):
+                    log.warning("image refused on %s (%s), failing over", tried[-1], exc)
+                    continue
                 raise
             except (UpstreamError, ConnectionError, TimeoutError) as exc:
                 if isinstance(exc, UpstreamError) and exc.code == "media_preflight_connection":
@@ -332,7 +338,12 @@ class Gateway:
                         "upstream_proxy_failed": "Không kết nối được với Muse AI qua proxy.",
                         "upstream_quota_exhausted": "Tài khoản Muse AI đã hết hạn mức.",
                     }[exc.code]
-                    raise type(exc)(message, code=exc.code) from exc
+                    if exc.muse_message:
+                        message = f"{message.rstrip('.')} — Muse: {exc.muse_message}"
+                    failure = type(exc)(message, code=exc.code, provider_code=exc.provider_code,
+                                        cooldown_until=exc.cooldown_until, muse_message=exc.muse_message)
+                    failure.acceptance = exc.acceptance
+                    raise failure from exc
                 if isinstance(exc, UpstreamError) and exc.code != "upstream_error":
                     raise
                 if isinstance(exc, ConnectionError):
@@ -357,4 +368,8 @@ class Gateway:
         self.require_media_ready(req)
         async with self.pool.lease_account(account_id, **self._filter(req)) as lease:
             self._note_leased(lease.account)
-            return await self.driver.generate_video(lease.account, req)
+            try:
+                return await self.driver.generate_video(lease.account, req)
+            except UpstreamError as exc:
+                note_not_created(exc)
+                raise
