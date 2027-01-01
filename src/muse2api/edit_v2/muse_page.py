@@ -14,6 +14,7 @@ import base64
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -27,9 +28,15 @@ from urllib.parse import urlsplit
 from ..drivers.browser import dom
 from ..drivers.browser.cdp import CDPError
 from ..drivers.browser.driver import BrowserDriver
-from .browser_pool import DOM_CLICK_DENY_AND_STOP_JS, ContextLeaseSlot, EditSandboxBrowserPool
+from .browser_pool import (
+    DOM_CLICK_DENY_AND_STOP_JS,
+    DOM_IGNORE_OLD_SPINNERS_JS,
+    ContextLeaseSlot,
+    EditSandboxBrowserPool,
+)
 from .models import EditV2Error
 
+log = logging.getLogger(__name__)
 NEW_THREAD = "https://muse.ai/thread/new"
 _THREAD_PATH = re.compile(r"^/thread/(?!new/?$)[A-Za-z0-9_-]{1,128}/?$")
 MAX_RESULT_BYTES = 100 * 1024 * 1024
@@ -39,6 +46,8 @@ NAVIGATE_S = 30.0
 SIGNED_OUT_S = 10.0  # the start page shows a sign-in button for a moment while it loads
 ATTACH_S = 120.0
 SEND_S = 60.0
+SETTLE_S = 25.0
+SPINNER_S = 8.0
 _TRANSIENT = (CDPError, ConnectionError, TimeoutError)
 
 ASK_ATTACH = ("Please attach the final .mp4 file here in the chat as a single attachment. "
@@ -129,6 +138,12 @@ class MusePage:
             if await self._wait_ready(saved, PAGE_READY_S) and await self._history_loaded():
                 slot.thread_url = "https://muse.ai" + saved
                 return False
+        return await self.new_thread()
+
+    async def new_thread(self) -> bool:
+        """Show an empty thread. Always True: it has no history."""
+        self.slot.thread_url = None
+        self.slot.attached_assets.clear()
         self.seen = {}
         if (why := await self._navigate(NEW_THREAD)).startswith("net::"):
             await asyncio.sleep(2)
@@ -158,16 +173,27 @@ class MusePage:
     async def scan(self) -> dict[str, Any]:
         return await self.pool.scan(self.session)
 
-    async def settle(self) -> None:
-        """An interrupted earlier turn may still be running in this thread. Stop it."""
-        for attempt in range(40):
-            state = await self.scan()
-            if not state.get("generating") and not state.get("subagentWorking"):
-                return
-            if attempt % 10 == 0:
+    async def settle(self) -> str:
+        """An interrupted earlier turn may still be running in this thread. Stop it.
+
+        Returns "" when the thread can take a request, else what still looks busy. Only
+        the Stop button proves work; a spinner alone is ignored after a while."""
+        started, stopped, state = time.monotonic(), 0.0, {}
+        while time.monotonic() - started < SETTLE_S:
+            self.assert_active()
+            with contextlib.suppress(*_TRANSIENT):
+                state = await self.scan()
+                if not state.get("generating") and not state.get("subagentWorking"):
+                    return ""
+                if not state.get("generating") and time.monotonic() - started >= SPINNER_S:
+                    log.info("muse page: ignoring old spinners %s", state.get("busyMarks"))
+                    await self.session.evaluate(DOM_IGNORE_OLD_SPINNERS_JS, timeout=5.0)
+                    return ""
+            if time.monotonic() - stopped >= 5:
+                stopped = time.monotonic()
                 await self.stop()
             await asyncio.sleep(0.5)
-        raise EditV2Error(409, "ACCOUNT_BUSY", "Muse is still working on an earlier turn.")
+        return "; ".join(state.get("busyMarks") or []) or "the page did not answer"
 
     async def stop(self) -> None:
         with contextlib.suppress(Exception):

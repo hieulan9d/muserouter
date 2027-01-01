@@ -53,10 +53,17 @@ DOM_WATCHER_SCAN_JS = r"""(() => {
         .filter(Boolean)
         .slice(-20)
     : [];
-  const stopBtn = !!document.querySelector('button[aria-label*="Stop" i]');
   const visible = e => e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
-  const subagentWorking = [...document.querySelectorAll('[role=progressbar],[aria-busy=true],.animate-spin')]
-    .some(e => visible(e) && !e.closest('form'));
+  const stops = [...document.querySelectorAll('button[aria-label*="Stop" i]')].filter(visible);
+  const stopBtn = stops.length > 0;
+  const spinners = [...document.querySelectorAll('[role=progressbar],[aria-busy=true],.animate-spin')]
+    .filter(e => visible(e) && !e.closest('form') && !(window.__museOldSpinners && window.__museOldSpinners.has(e)));
+  const subagentWorking = spinners.length > 0;
+  // What looks busy, by markup only: never the text of a conversation.
+  const mark = e => e.tagName.toLowerCase() + '.' + String(e.getAttribute('class') || '').slice(0, 60) + ' in ' +
+    ((e.closest('[data-testid]') || {getAttribute: () => '-'}).getAttribute('data-testid') || '-') + '/' +
+    ((e.closest('nav,aside,main,header,footer') || {tagName: '-'}).tagName.toLowerCase());
+  const busyMarks = [...stops.map(e => 'stop ' + mark(e)), ...spinners.map(e => 'spin ' + mark(e))].slice(0, 4);
   const atts = [...document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation-"]')].map((a, idx) => {
     const v = a.querySelector('video');
     const link = a.querySelector('a[href]');
@@ -79,8 +86,16 @@ DOM_WATCHER_SCAN_JS = r"""(() => {
     toolCards,
     generating: stopBtn,
     subagentWorking,
+    busyMarks,
     attachments: atts,
   };
+})()"""
+
+# Spinners that turn while nothing is asked (a side bar, old media) say nothing about a new turn.
+DOM_IGNORE_OLD_SPINNERS_JS = r"""(() => {
+  window.__museOldSpinners = new WeakSet(
+    document.querySelectorAll('[role=progressbar],[aria-busy=true],.animate-spin'));
+  return true;
 })()"""
 
 DOM_CLICK_DENY_AND_STOP_JS = r"""(() => {

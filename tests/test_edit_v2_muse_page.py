@@ -71,6 +71,7 @@ class FakeMuse:
     def __init__(self, tmp: Path) -> None:
         self.tmp, self.blobs, self.threads, self.sends, self.stops = tmp, {}, {}, [], 0
         self.logged_out = False
+        self.extra: dict[str, str] = {}  # markup that a page of this path shows from the start
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "//CN=muse.ai"
                         if Path("C:/").exists() else "/CN=muse.ai", "-keyout", str(tmp / "k.pem"), "-out", str(tmp / "c.pem")],
                        check=True, capture_output=True)
@@ -92,7 +93,8 @@ class FakeMuse:
                 elif self.path.startswith("/api/history"):
                     self.reply(json.dumps(fake.threads.get(self.path[12:], [])).encode(), "application/json")
                 else:
-                    self.reply(PAGE.replace("LOGGED_OUT", json.dumps(fake.logged_out)).encode(), "text/html")
+                    self.reply(PAGE.replace("LOGGED_OUT", json.dumps(fake.logged_out)).replace(
+                        "<div id=log></div>", "<div id=log></div>" + fake.extra.get(self.path, "")).encode(), "text/html")
 
             def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -326,6 +328,35 @@ async def test_page_that_hangs_is_reloaded_then_described(muse, monkeypatch):
     with pytest.raises(EditV2Error) as failed:
         await turn(muse, "again", index=2)
     assert failed.value.code == "MUSE_PAGE_TIMEOUT" and "connecting=True" in str(failed.value)
+
+
+SPINNER = '<aside><div class="animate-spin" style="width:9px;height:9px">o</div></aside>'
+
+
+async def test_spinner_of_an_old_thread_is_not_a_running_turn(muse):
+    first = await turn(muse, "cut it")
+    await muse.pool.dispose_lease_context("acc", "lease", 1)
+    muse.extra[muse.sends[0]["path"]] = SPINNER
+    second = await turn(muse, "bigger text", index=2, known=(first.sha256,),
+                        previous={"path": str(first.path), "sha256": first.sha256})
+    assert second.sha256 == hashlib.sha256(muse.blobs["out2.mp4"]).hexdigest()
+    assert muse.sends[1]["path"] == muse.sends[0]["path"]
+
+
+async def test_stuck_old_thread_is_left_for_a_new_one_with_the_last_version(muse, monkeypatch):
+    monkeypatch.setattr(muse_page, "SETTLE_S", 4.0)
+    first = await turn(muse, "cut it")
+    await muse.pool.dispose_lease_context("acc", "lease", 1)
+    muse.extra[muse.sends[0]["path"]] = '<button aria-label="Stop generating">stop</button>'
+    await turn(muse, "bigger text", index=2, known=(first.sha256,),
+               previous={"path": str(first.path), "sha256": first.sha256})
+    assert muse.sends[1]["path"] != muse.sends[0]["path"] and "previous" in names(muse.sends[1])
+    assert muse.urls["p1"].endswith(muse.sends[1]["path"])
+    await muse.pool.dispose_lease_context("acc", "lease", 1)
+    muse.extra["/thread/new"] = muse.extra[muse.sends[0]["path"]]
+    with pytest.raises(EditV2Error) as failed:
+        await turn(muse, "other", project="p9")
+    assert failed.value.code == "ACCOUNT_BUSY" and "stop button" in str(failed.value)
 
 
 async def test_account_goes_out_through_its_own_proxy(muse, socks):

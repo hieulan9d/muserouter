@@ -731,7 +731,15 @@ class MuseCloudV2Executor:
     async def _run_turn(self, spec: RenderJobSpec, page: MusePage) -> VerifiedRenderResult:
         slot = page.slot
         fresh_thread = await page.open_thread(spec.project_id, spec.remote_thread_url)
-        await page.settle()
+        busy = await page.settle()
+        if busy and not fresh_thread:
+            # Do not fail the customer over a stuck conversation: go on in a new one,
+            # which gets the latest version as a file.
+            log.warning("edit job %s: old thread stays busy (%s); using a new one", spec.job_id, busy)
+            fresh_thread = await page.new_thread()
+            busy = await page.settle()
+        if busy:
+            raise EditV2Error(409, "ACCOUNT_BUSY", f"Muse is still working on an earlier turn ({busy})."[:290])
 
         ratio = str(spec.output.get("aspect_ratio") or spec.timeline.get("ratio") or "9:16")
         w, h = DIMENSION_POLICY[(int(spec.output["height_class"]), ratio)]
