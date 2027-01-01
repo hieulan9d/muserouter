@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 import secrets
 import shutil
 import sqlite3
@@ -30,6 +31,7 @@ from .models import (
     MAX_FILE_BYTES,
     MAX_SKILL_MARKDOWN_BYTES,
     MAX_SKILL_PACK_BYTES,
+    MAX_SKILL_PACK_ENTRIES,
     MAX_SRT_BYTES,
     PREVIEW_HEIGHTS,
     SCHEMA_REVISION,
@@ -128,6 +130,18 @@ class EditV2Service:
         # Reconcile any in-flight jobs left from a previous worker crash/restart -> mark unknown/review
         now = self.clock()
         with self.store.tx() as c:
+            # A Muse turn cannot be picked up again: its tab is gone. Say so and free the account;
+            # the next turn stops whatever is still running in the thread.
+            lost = json.dumps({"code": "EXECUTOR_UNAVAILABLE", "message": "MuseRouter restarted during this turn.", "retryable": True})
+            for job in c.execute(
+                "SELECT job_id, account_ref FROM edit_jobs WHERE edit_mode='skill_agent' "
+                "AND state IN ('queued','accepted','running','cancel_requested','unknown')",
+            ).fetchall():
+                c.execute(
+                    "UPDATE edit_jobs SET state='failed', stage='failed', error_json=?, sequence=sequence+1, updated_at=? WHERE job_id=?",
+                    (lost, now, job["job_id"]),
+                )
+                self._clear_active_job_tx(c, job["account_ref"], job["job_id"], now)
             c.execute(
                 """UPDATE edit_jobs
                    SET state='unknown', stage='interrupted', sequence=sequence+1, updated_at=?
@@ -275,6 +289,7 @@ class EditV2Service:
                     "max_active_jobs_per_customer": MAX_ACTIVE_JOBS_PER_CUSTOMER,
                     "max_file_bytes": MAX_FILE_BYTES,
                     "max_skill_pack_bytes": MAX_SKILL_PACK_BYTES,
+                    "max_skill_pack_entries": MAX_SKILL_PACK_ENTRIES,
                     "storage_ttl_seconds": STORAGE_TTL_SECONDS,
                     "preview_heights": PREVIEW_HEIGHTS,
                     "export_heights": EXPORT_HEIGHTS,
@@ -1658,6 +1673,23 @@ class EditV2Service:
                         raise EditV2Error(422, "INVALID_ASSET", f"Referenced {label} '{req_aid}' not found or expired in scoped project.")
             validate_multilayer_timeline(timeline, output, owned_assets, supported_features=supported_features)
 
+            earlier: list[dict[str, Any]] = []
+            if edit_mode == "skill_agent":
+                # Only the files of this request go to Muse, not everything the project ever held.
+                used = {str(item["asset_id"]) for lane in (timeline.get("tracks") or {}).values() for item in lane if item.get("asset_id")}
+                used |= {str(a) for a in (skill_bundle["skill_pack_asset_id"], srt_asset_id, logo_asset_id) if a}
+                owned_assets = {aid: info for aid, info in owned_assets.items() if aid in used}
+                earlier = [
+                    json.loads(r["result_json"]) for r in c.execute(
+                        """SELECT result_json FROM edit_jobs WHERE project_id=? AND account_ref=? AND generation=?
+                           AND state='succeeded' AND result_json IS NOT NULL ORDER BY created_at DESC, rowid DESC""",
+                        (project_id, acc["account_ref"], int(acc["generation"])),
+                    ).fetchall()
+                ]
+            known_results = [str(r["sha256"]).lower() for r in earlier]
+            previous_result = next(
+                ({"path": r["_path"], "sha256": str(r["sha256"]).lower()} for r in earlier[:1] if os.path.isfile(r["_path"])), None)  # noqa: ASYNC240
+
             job_id = f"job_{secrets.token_hex(8)}"
             tl_digest = canonical_digest(timeline)
             remote_thread_url = proj["remote_thread_url"]
@@ -1736,6 +1768,10 @@ class EditV2Service:
                 turn_index=turn_index,
                 instruction=instruction,
                 skill_bundle=skill_bundle,
+                srt_asset_id=srt_asset_id,
+                logo_asset_id=logo_asset_id,
+                previous_result=previous_result,
+                known_results=known_results,
                 remote_thread_url=remote_thread_url,
                 account_cookies=acc_cookies,
                 request_id=request_id,
@@ -1759,6 +1795,10 @@ class EditV2Service:
         turn_index: int = 1,
         instruction: str = "",
         skill_bundle: dict[str, Any] | None = None,
+        srt_asset_id: str | None = None,
+        logo_asset_id: str | None = None,
+        previous_result: dict[str, Any] | None = None,
+        known_results: list[str] | None = None,
         remote_thread_url: str | None = None,
         account_cookies: dict[str, str] | None = None,
         request_id: str = "",
@@ -1766,11 +1806,13 @@ class EditV2Service:
         def on_progress(stage: str, pct: int) -> None:
             now = self.clock()
             with self.store.tx() as c:
-                row = c.execute("SELECT state, progress FROM edit_jobs WHERE job_id=?", (job_id,)).fetchone()
+                row = c.execute("SELECT state, stage, progress FROM edit_jobs WHERE job_id=?", (job_id,)).fetchone()
                 if row is None or row["state"] in ("succeeded", "failed", "cancelled"):
                     return
                 new_state = "cancel_requested" if row["state"] == "cancel_requested" else "running"
                 new_pct = max(int(row["progress"]), min(99, int(pct)))
+                if (new_state, stage, new_pct) == (row["state"], row["stage"], row["progress"]):
+                    return  # the page is looked at four times a second
                 c.execute(
                     "UPDATE edit_jobs SET state=?, stage=?, progress=?, sequence=sequence+1, updated_at=? WHERE job_id=?",
                     (new_state, stage, new_pct, now, job_id),
@@ -1825,6 +1867,10 @@ class EditV2Service:
                 turn_index=turn_index,
                 instruction=instruction,
                 skill_bundle=skill_bundle,
+                srt_asset_id=srt_asset_id,
+                logo_asset_id=logo_asset_id,
+                previous_result=previous_result,
+                known_results=known_results or [],
                 remote_thread_url=remote_thread_url,
                 account_cookies=account_cookies or {},
                 on_thread_url=on_thread_url,
@@ -2004,7 +2050,8 @@ class EditV2Service:
                 now=now,
             )
 
-        await self.executor.cancel_job(job_id)
+        if not await self.executor.cancel_job(job_id) and (task := self._tasks.get(job_id)):
+            task.cancel()
         return 202, resp
 
     # ---------------------------------------------------------------- 14. Result

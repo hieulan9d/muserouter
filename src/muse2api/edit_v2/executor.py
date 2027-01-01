@@ -26,11 +26,12 @@ from typing import Any, Literal, Protocol
 from ..core.media_refs import _tool
 from .browser_pool import EditSandboxBrowserPool
 from .models import DIMENSION_POLICY, EditV2Error, build_system_edit_guardrail_prompt, canonical_digest
+from .muse_page import ASK_ATTACH, MusePage, turn_files
 
 log = logging.getLogger(__name__)
 
 SANDBOX_FEATURES: frozenset[str] = frozenset({
-    "V1", "V2", "T1", "A1", "A2", "skill_pack", "multi_turn", "dom_guardrail_v32",
+    "V1", "V2", "T1", "A1", "A2", "skill_pack", "skill_pack.files", "multi_turn", "multi_turn.project_thread", "dom_guardrail_v32",
     "track.V1", "track.V2", "track.T1", "track.A1", "track.A2",
     "ratio.9:16", "ratio.16:9", "ratio.1:1", "ratio.4:5",
     "fit.contain", "fit.cover",
@@ -58,6 +59,10 @@ class RenderJobSpec:
     turn_index: int = 1
     instruction: str = ""
     skill_bundle: dict[str, Any] | None = None
+    srt_asset_id: str | None = None
+    logo_asset_id: str | None = None
+    previous_result: dict[str, Any] | None = None  # {path, sha256} of the last good turn
+    known_results: list[str] = field(default_factory=list)  # hashes of every earlier result
     remote_thread_url: str | None = None
     account_cookies: dict[str, str] = field(default_factory=dict)
     account_proxy_url: str | None = None
@@ -573,7 +578,8 @@ class SandboxDeterministicExecutor:
                 cookies=spec.account_cookies,
                 proxy_url=spec.account_proxy_url,
             )
-            thread_url = slot.thread_url or spec.remote_thread_url or f"https://muse.ai/thread/sb_{spec.project_id}"
+            thread_url = spec.remote_thread_url or f"https://muse.ai/thread/sb_{spec.project_id}"
+            slot.project_id = spec.project_id
             slot.thread_url = thread_url
             if spec.on_thread_url:
                 spec.on_thread_url(thread_url)
@@ -672,7 +678,7 @@ class MuseCloudV2Executor:
     async def async_capabilities(self) -> dict[str, Any]:
         cdp_ok = False
         if self.skill_agent_enabled and self.browser_pool is not None:
-            cdp_ok = await self.browser_pool.health_check()
+            cdp_ok = await self.browser_pool.ensure_ready()
         self._last_cdp_ok = cdp_ok
         return self._build_capabilities(cdp_ok=cdp_ok)
 
@@ -692,98 +698,111 @@ class MuseCloudV2Executor:
                 "agent.skill_edit is not enabled on this MuseRouter instance.",
                 details={"fields": ["agent.skill_edit"]},
             )
-        if not await self.browser_pool.health_check():
+        if not await self.browser_pool.ensure_ready():
             raise EditV2Error(
                 422,
                 "UNSUPPORTED_FEATURE",
                 "Edit Headless Chromium CDP pool is not reachable; refusing to fake skill_agent execution.",
                 details={"fields": ["agent.skill_edit"]},
             )
+        pool = self.browser_pool
         spec.assert_active()
         spec.on_progress("opening_sandbox_context", 12)
-        slot = await self.browser_pool.acquire(
+        slot = await pool.acquire(
             account_ref=spec.account_ref,
             lease_ref=spec.lease_ref,
             generation=spec.generation,
             cookies=spec.account_cookies,
             proxy_url=spec.account_proxy_url,
         )
+        limit = float(os.environ.get("MUSE2API_EDIT_JOB_TIMEOUT_SEC", "1800"))
+        page = MusePage(pool, slot, assert_active=spec.assert_active, deadline=time.monotonic() + limit)
         try:
-            session = slot.session
-            # Navigate to existing thread for multi-turn reuse if needed
-            target_url = slot.thread_url or spec.remote_thread_url
-            if target_url and "/thread/" in target_url and not target_url.endswith("/new"):
-                if slot.thread_url != target_url and session is not None:
-                    await session.send("Page.navigate", {"url": target_url}, timeout=15.0)
-                    await asyncio.sleep(1.5)
+            result = await self._run_turn(spec, page)
+        except BaseException:
+            # Stop Muse, and give the next turn a clean tab: this one may hold half a request.
+            await page.stop()
+            spec.output_path.unlink(missing_ok=True)
+            await pool.dispose_lease_context(*slot.key)
+            raise
+        await pool.release(slot.key, thread_url=slot.thread_url)
+        return result
 
-            spec.on_progress("attaching_skill_and_media", 28)
-            new_files = [
-                Path(info["path"])
-                for aid, info in spec.asset_map.items()
-                if aid not in slot.attached_assets and Path(info["path"]).is_file()
-            ]
-            if new_files and session is not None:
-                await self.browser_pool.attach_files_cdp(session, new_files)
-                slot.attached_assets.update(spec.asset_map.keys())
+    async def _run_turn(self, spec: RenderJobSpec, page: MusePage) -> VerifiedRenderResult:
+        slot = page.slot
+        fresh_thread = await page.open_thread(spec.project_id, spec.remote_thread_url)
+        await page.settle()
 
-            ratio = str(spec.output.get("aspect_ratio") or spec.timeline.get("ratio") or "9:16")
-            h_cls = int(spec.output["height_class"])
-            w, h = DIMENSION_POLICY[(h_cls, ratio)]
-            sb = spec.skill_bundle or {}
-            wrapped_prompt = build_system_edit_guardrail_prompt(
-                instruction=spec.instruction,
-                turn_index=spec.turn_index,
-                target_width=w,
-                target_height=h,
-                aspect_ratio=ratio,
-                output_mode=str(spec.output.get("mode") or "export"),
-                timeline_summary=spec.timeline,
-                skill_bundle_digest=str(sb.get("digest") or ""),
-                guardrail_version=str(sb.get("guardrail_version") or "muse-edit-only-v3.2"),
-            )
-            spec.on_progress("executing_muse_vm", 45)
-            from ..drivers.browser import dom as _dom
+        ratio = str(spec.output.get("aspect_ratio") or spec.timeline.get("ratio") or "9:16")
+        w, h = DIMENSION_POLICY[(int(spec.output["height_class"]), ratio)]
+        sb = spec.skill_bundle or {}
+        files, timeline_text = await asyncio.to_thread(
+            turn_files, spec.asset_map, skill_pack=str(sb.get("skill_pack_asset_id") or ""),
+            srt=spec.srt_asset_id, logo=spec.logo_asset_id, timeline=spec.timeline,
+            # A thread without history does not know the last version; hand it over.
+            previous=spec.previous_result if fresh_thread else None, work_dir=spec.work_dir)
+        new_files = [f for f in files if f.key not in slot.attached_assets]
+        prompt = build_system_edit_guardrail_prompt(
+            instruction=spec.instruction,
+            turn_index=spec.turn_index,
+            target_width=w,
+            target_height=h,
+            aspect_ratio=ratio,
+            output_mode=str(spec.output.get("mode") or "export"),
+            timeline_summary=timeline_text,
+            skill_bundle_digest=str(sb.get("digest") or ""),
+            guardrail_version=str(sb.get("guardrail_version") or "muse-edit-only-v3.2"),
+            files=[(f.name, f.role, f.key) for f in files],
+            continues=spec.previous_result is not None,
+        )
+        known = {f.sha256 for f in files if f.sha256} | set(spec.known_results)
+        base = await page.baseline(known)
 
-            base_snap = await session.evaluate(_dom.CHAT_STATE, timeout=5.0) or {}
-            base_count = int(base_snap.get("agentCount", 0))
-            await session.evaluate(_dom.fill_input(wrapped_prompt), timeout=10.0)
-            await session.evaluate(_dom.CLICK_SEND, timeout=10.0)
+        spec.on_progress("attaching_skill_and_media", 28)
+        await page.attach(new_files, spec.work_dir)
+        spec.assert_active()
+        await page.send(prompt, len(new_files))
+        slot.attached_assets.update(f.key for f in new_files)
 
-            snap = await self.browser_pool.watch_turn_with_guardrail(
-                session,
-                base_agent_count=base_count,
-                timeout_s=float(os.environ.get("MUSE2API_EDIT_JOB_TIMEOUT_SEC", "420")),
-                on_audit=spec.on_audit,
-                on_progress=lambda pct: spec.on_progress("executing_muse_vm", pct),
-            )
-            url_now = str(snap.get("url") or "")
-            if "/thread/" in url_now and not url_now.endswith("/new"):
-                slot.thread_url = url_now
-                if spec.on_thread_url:
-                    spec.on_thread_url(url_now)
+        spec.on_progress("executing_muse_vm", 45)
+        repairs = 2  # a missing file or a wrong size is asked for in the same thread
+        while True:
+            video, state = await page.answer(
+                base, on_audit=spec.on_audit,
+                on_progress=lambda pct: spec.on_progress("executing_muse_vm", pct))
+            if slot.thread_url and spec.on_thread_url:
+                spec.on_thread_url(slot.thread_url)
+            if video is None:
+                problem = EditV2Error(502, "VIDEO_NOT_GENERATED", "Muse answered without a new video: "
+                                      + " ".join(str(state.get("lastText") or "").split())[:200])
+                ask = ASK_ATTACH
+            else:
+                spec.on_progress("verifying_output", 95)
+                result = await asyncio.to_thread(self._store_result, spec, video.data)
+                if (result.width, result.height) == (w, h):
+                    return result
+                problem = EditV2Error(502, "RESULT_PROBE_MISMATCH",
+                                      f"Muse returned {result.width}x{result.height}, expected {w}x{h}.")
+                ask = (f"The attached video is {result.width}x{result.height}. Export it again at exactly "
+                       f"{w}x{h} without stretching the picture, and attach the .mp4 here.")
+                base.known.add(video.sha256)
+            if not repairs:
+                raise problem
+            repairs -= 1
+            spec.assert_active()
+            base = await page.baseline(base.known)
+            await page.send(ask, 0)
 
-            spec.on_progress("capturing_mp4", 88)
-            atts = [a for a in (snap.get("attachments") or []) if a.get("hasVideo") and a.get("src")]
-            if not atts:
-                raise EditV2Error(502, "EXECUTOR_UNAVAILABLE", "Muse Sandbox finished without attaching an MP4 output.")
-            vid_url = str(atts[-1]["src"])
-            origin = "https://muse.ai"
-            dl = await session.evaluate(_dom.fetch_as_base64(vid_url, origin, 100 * 1024 * 1024), await_promise=True, timeout=120.0)
-            if not isinstance(dl, dict) or not dl.get("ok") or not dl.get("b64"):
-                raise EditV2Error(502, "EXECUTOR_UNAVAILABLE", "Failed to capture MP4 bytes from Muse Sandbox.")
-            spec.output_path.parent.mkdir(parents=True, exist_ok=True)
-            import base64 as _b64
-
-            tmp_out = spec.output_path.with_suffix(".tmp.mp4")
-            tmp_out.write_bytes(_b64.b64decode(dl["b64"]))
-            spec.on_progress("verifying_output", 95)
-            tmp_out.replace(spec.output_path)
-            return await asyncio.to_thread(_ffprobe_verify, spec.output_path, f"res_{spec.job_id}")
-        finally:
-            await self.browser_pool.release(slot.key, thread_url=slot.thread_url)
+    @staticmethod
+    def _store_result(spec: RenderJobSpec, data: bytes) -> VerifiedRenderResult:
+        spec.output_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_out = spec.output_path.with_suffix(".tmp.mp4")
+        tmp_out.write_bytes(data)
+        tmp_out.replace(spec.output_path)
+        return _ffprobe_verify(spec.output_path, f"res_{spec.job_id}")
 
     async def cancel_job(self, job_id: str) -> bool:  # noqa: ARG002
+        """False: the service cancels the task, and render_skill_agent stops Muse on its way out."""
         return False
 
     async def sync_skills(

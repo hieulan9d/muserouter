@@ -27,13 +27,17 @@ from typing import Any, Protocol
 
 import httpx
 
-from ..drivers.browser.cdp import CDPSession
+from ..core.image_checks import account_limit
+from ..drivers.browser import dom
+from ..drivers.browser.cdp import CDPError, CDPSession
 from ..drivers.browser.chromium import find_chromium
 from .models import BLOCKED_GENERATIVE_TOOLS_RE, EditV2Error
 
 log = logging.getLogger(__name__)
 
 _PUBLIC_SHARE_RE = re.compile(r"muse\.ai/files|share\s+publicly|public\s+link|publish", re.IGNORECASE)
+
+TEXT_ONLY_SETTLE_S = 45.0
 
 DOM_WATCHER_SCAN_JS = r"""(() => {
   const approvals = [...document.querySelectorAll('[data-testid="hatch-inline-approval-card"]')].map((c, idx) => ({
@@ -56,8 +60,11 @@ DOM_WATCHER_SCAN_JS = r"""(() => {
     const v = a.querySelector('video');
     const link = a.querySelector('a[href]');
     const wrap = a.querySelector('[data-hatch-video-wrapper]');
+    const before = bubbles.filter(b => b.contains(a) ||
+      (b.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)).length;
     return {
       idx,
+      agentsBefore: before,
       hasVideo: !!v || !!wrap,
       lazyVideo: !v && !!wrap,
       src: v ? (v.currentSrc || v.src || '') : (link ? (link.href || '') : ''),
@@ -126,6 +133,7 @@ class ContextLeaseSlot:
     target_id: str
     busy: bool = True
     idle_since: float = 0.0
+    project_id: str | None = None  # the project whose thread this tab shows
     thread_url: str | None = None
     attached_assets: set[str] = field(default_factory=set)
     session: Any = None
@@ -226,7 +234,7 @@ class RealCDPBackend:
         context_id = str(ctx["browserContextId"])
         tgt = await browser.send(
             "Target.createTarget",
-            {"url": "https://muse.ai/thread/new", "browserContextId": context_id, "newWindow": True},
+            {"url": "about:blank", "browserContextId": context_id, "newWindow": True},
             timeout=10.0,
         )
         target_id = str(tgt["targetId"])
@@ -246,11 +254,11 @@ class RealCDPBackend:
         for name, val in (cookies or {}).items():
             if not name or not val:
                 continue
-            await session.send(
-                "Network.setCookie",
-                {"name": name, "value": str(val), "domain": ".muse.ai", "path": "/", "secure": True, "httpOnly": True},
-                timeout=5.0,
-            )
+            cookie = {"name": name, "value": str(val), "domain": ".muse.ai", "path": "/", "secure": True, "httpOnly": True}
+            if name.startswith("__Host-"):  # Chromium drops these when they carry a Domain
+                del cookie["domain"]
+                cookie["url"] = "https://muse.ai/"
+            await session.send("Network.setCookie", cookie, timeout=5.0)
         await session.send("Page.navigate", {"url": "https://muse.ai/thread/new"}, timeout=15.0)
         return context_id, target_id, session
 
@@ -298,6 +306,8 @@ class EditSandboxBrowserPool:
         self._lock = asyncio.Lock()
         self._slots: dict[tuple[str, str, int], ContextLeaseSlot] = {}
         self._waiters: deque[asyncio.Future[None]] = deque()
+        self._start_lock = asyncio.Lock()
+        self._start_after = 0.0
         self._reaper_task: asyncio.Task[None] | None = None
         self.disposed_contexts: list[str] = []
 
@@ -321,6 +331,19 @@ class EditSandboxBrowserPool:
 
     async def health_check(self) -> bool:
         return await self.backend.health_check()
+
+    async def ensure_ready(self) -> bool:
+        """Healthy, starting our own browser when nothing answers (at most once a minute)."""
+        if await self.health_check():
+            return True
+        start = getattr(self.backend, "ensure_started", None)
+        if start is None:
+            return False
+        async with self._start_lock:
+            if time.monotonic() < self._start_after:
+                return await self.health_check()
+            self._start_after = time.monotonic() + 60
+            return bool(await start()) and await self.health_check()
 
     @property
     def active_count(self) -> int:
@@ -358,6 +381,10 @@ class EditSandboxBrowserPool:
             wait_fut: asyncio.Future[None] | None = None
             async with self._lock:
                 existing = self._slots.get(key)
+                if existing is not None and not existing.busy and getattr(existing.session, "closed", False):
+                    evict_slot = self._slots.pop(key)  # its page died; open a new one in the same place
+                    self._slots[key] = ContextLeaseSlot(key=key, context_id="__creating__", target_id="", busy=True)
+                    break
                 if existing is not None and not existing.busy:
                     existing.busy = True
                     existing.idle_since = 0.0
@@ -381,14 +408,18 @@ class EditSandboxBrowserPool:
                 self._waiters.append(wait_fut)
 
             if wait_fut is not None:
-                await wait_fut
-
-        if evict_slot is not None:
-            await self._dispose_slot(evict_slot)
+                try:
+                    await wait_fut
+                except asyncio.CancelledError:
+                    if wait_fut.done() and not wait_fut.cancelled():
+                        self._notify_next_waiter()  # do not swallow the turn of the next one
+                    raise
 
         try:
+            if evict_slot is not None:
+                await self._dispose_slot(evict_slot)
             ctx_id, tgt_id, session = await self.backend.create_context(key, cookies, proxy_url)
-        except Exception:
+        except BaseException:  # also a cancelled job: a placeholder must never stay behind
             async with self._lock:
                 self._slots.pop(key, None)
                 self._notify_next_waiter()
@@ -468,22 +499,43 @@ class EditSandboxBrowserPool:
             timeout=30.0,
         )
 
+    async def scan(self, session: CDPSession) -> dict[str, Any]:
+        return await session.evaluate(DOM_WATCHER_SCAN_JS, timeout=5.0) or {}
+
     async def watch_turn_with_guardrail(
         self,
         session: CDPSession,
         *,
         base_agent_count: int,
+        base_attachments: int = 0,
         timeout_s: float = 420.0,
         on_audit: Callable[[str, str], None] | None = None,
         on_progress: Callable[[int], None] | None = None,
+        on_tick: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
-        """250ms DOM Watcher enforcing Layer 2B (GENERATIVE_TOOL_BLOCKED + auto-Deny public share)."""
+        """250ms DOM Watcher enforcing Layer 2B (GENERATIVE_TOOL_BLOCKED + auto-Deny public share).
+
+        The turn is over after 4 quiet seconds when it brought a video, and after
+        TEXT_ONLY_SETTLE_S without one: Muse pauses between its steps.
+        """
         started = time.monotonic()
         last_text = ""
         stable = 0
+        last_seen = started
+        next_tick = started
+        asked_since: float | None = None
         while time.monotonic() - started < timeout_s:
             await asyncio.sleep(0.25)
-            snap = await session.evaluate(DOM_WATCHER_SCAN_JS, timeout=5.0) or {}
+            if on_tick and time.monotonic() >= next_tick:
+                next_tick = time.monotonic() + 1.0
+                on_tick()  # raises when the job was cancelled or the lease revoked
+            try:
+                snap = await self.scan(session)
+                last_seen = time.monotonic()
+            except (CDPError, ConnectionError, TimeoutError) as exc:
+                if session.closed or time.monotonic() - last_seen > 60:
+                    raise EditV2Error(502, "MUSE_PAGE_LOST", "Lost the Muse page while it was working.") from exc
+                continue
             violation, detail = inspect_dom_snapshot_for_guardrail(snap)
             if violation == "generative":
                 with contextlib.suppress(Exception):
@@ -499,7 +551,18 @@ class EditSandboxBrowserPool:
             if violation == "public_share":
                 with contextlib.suppress(Exception):
                     await session.evaluate(DOM_DENY_PUBLIC_SHARE_JS, timeout=5.0)
+                stable = 0
                 continue
+            if snap.get("approvals"):
+                # Nobody answers here. Denied, the agent carries on with what it may do.
+                asked_since = asked_since or time.monotonic()
+                if time.monotonic() - asked_since >= 5:
+                    asked_since = None
+                    with contextlib.suppress(Exception):
+                        await session.evaluate(dom.DENY_APPROVALS, timeout=5.0)
+                stable = 0
+                continue
+            asked_since = None
 
             if on_progress:
                 pct = min(78, 45 + int(33 * (time.monotonic() - started) / max(30.0, timeout_s * 0.5)))
@@ -514,8 +577,14 @@ class EditSandboxBrowserPool:
                 continue
             if not snap.get("generating") and not snap.get("subagentWorking"):
                 stable += 1
-                if stable >= 16:  # 4s stable at 250ms polling
+                if stable < 16:  # 4s stable at 250ms polling
+                    continue
+                if account_limit(txt):
+                    raise EditV2Error(429, "MUSE_QUOTA_EXHAUSTED", "The Muse account has no usage left.")
+                delivered = any(a.get("hasVideo") and a.get("agentsBefore", 0) > base_agent_count
+                                for a in (snap.get("attachments") or [])[base_attachments:])
+                if delivered or stable * 0.25 >= TEXT_ONLY_SETTLE_S:
                     return snap
             else:
                 stable = 0
-        raise EditV2Error(504, "EXECUTOR_UNAVAILABLE", "Timed out waiting for Muse Sandbox VM output.")
+        raise EditV2Error(504, "MUSE_TIMEOUT", "Timed out waiting for Muse Sandbox VM output.")

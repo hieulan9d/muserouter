@@ -24,7 +24,7 @@ from muse2api.edit_v2.browser_pool import (
     inspect_dom_snapshot_for_guardrail,
 )
 from muse2api.edit_v2.executor import MuseCloudV2Executor, SandboxDeterministicExecutor
-from muse2api.edit_v2.models import EditV2Error, canonical_digest
+from muse2api.edit_v2.models import EditV2Error, canonical_digest, validate_skill_pack_zip
 
 
 class _FakeCDPBackend:
@@ -477,3 +477,32 @@ async def test_v32_07_layer2_firewall_and_dom_watcher_audit(client, admin):
     # Public share approval classified as public_share (auto-deny without failing job)
     kind, _ = inspect_dom_snapshot_for_guardrail({"approvals": [{"text": "Upload to muse.ai/files public link?"}], "toolCards": []})
     assert kind == "public_share"
+
+
+# 9. A skill of several files, without code
+def test_v32_09_skill_pack_of_several_files():
+    files = {"SKILL.md": b"# S\nSee references/hook.md", "references/hook.md": b"# Hook", "examples/a.srt": b"1",
+             "assets/logo.png": b"p", "assets/ding.wav": b"w"}
+    assert validate_skill_pack_zip(_make_zip(files))["entries"] == list(files)
+    for bad in ("tools/run.py", "assets/page.html", "inner.zip"):
+        with pytest.raises(EditV2Error):
+            validate_skill_pack_zip(_make_zip({**files, bad: b"x"}))
+
+
+# 10. A restart during a turn fails that turn and frees the account
+def test_v32_10_restart_frees_the_account(client, admin):
+    edit = client.app.state.services.edit_v2
+    b, _ = _seed_and_grant(client, admin, "cust_restart")
+    with edit.store.tx() as c:
+        c.execute(
+            """INSERT INTO edit_jobs (job_id, project_id, account_ref, lease_ref, generation, tenant, base_revision, edit_mode,
+               state, stage, timeline_json, timeline_digest, output_json, created_at, updated_at)
+               VALUES ('job_r','p',?,?,?,'t',1,'skill_agent','running','executing_muse_vm','{}','d','{}',1,1)""",
+            (b["account_ref"], b["lease_ref"], b["generation"]))
+        c.execute("UPDATE edit_accounts SET active_job_id='job_r' WHERE account_ref=?", (b["account_ref"],))
+    edit.startup()
+    with edit.store.read() as c:
+        job = c.execute("SELECT state, error_json FROM edit_jobs WHERE job_id='job_r'").fetchone()
+        acc = c.execute("SELECT active_job_id FROM edit_accounts WHERE account_ref=?", (b["account_ref"],)).fetchone()
+    assert job["state"] == "failed" and json.loads(job["error_json"])["code"] == "EXECUTOR_UNAVAILABLE"
+    assert acc["active_job_id"] is None
