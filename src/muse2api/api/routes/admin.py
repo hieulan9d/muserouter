@@ -1038,14 +1038,40 @@ async def list_edit_pool_accounts(svc: Annotated[Services, Depends(get_services)
     edit = _require_edit_v2(svc)
     now = edit.clock()
     rows: list[dict[str, Any]] = []
+    active_jobs_by_id: dict[str, dict[str, Any]] = {}
     with edit.store.tx() as c:
         raw_rows = [dict(r) for r in c.execute("SELECT * FROM edit_accounts ORDER BY account_ref ASC").fetchall()]
         for r in raw_rows:
-            rows.append(edit._sync_expiry_tx(c, r, now))
+            synced = edit._sync_expiry_tx(c, r, now)
+            rows.append(synced)
+            jid = synced.get("active_job_id")
+            if jid:
+                j_row = c.execute(
+                    "SELECT job_id, state, stage, progress, turn_index, edit_mode, created_at, updated_at "
+                    "FROM edit_jobs WHERE job_id=?",
+                    (jid,),
+                ).fetchone()
+                if j_row is not None:
+                    active_jobs_by_id[str(jid)] = {
+                        "job_id": j_row["job_id"],
+                        "state": j_row["state"],
+                        "stage": j_row["stage"],
+                        "progress": int(j_row["progress"] or 0),
+                        "turn_index": int(j_row["turn_index"] or 1),
+                        "edit_mode": j_row["edit_mode"] or "multilayer",
+                        "created_at": j_row["created_at"],
+                        "updated_at": j_row["updated_at"],
+                    }
 
-    accounts = [_format_edit_pool_account(r) for r in rows]
+    accounts: list[dict[str, Any]] = []
+    for r in rows:
+        item = _format_edit_pool_account(r)
+        jid = r.get("active_job_id")
+        item["active_job"] = active_jobs_by_id.get(str(jid)) if jid else None
+        accounts.append(item)
     by_lifecycle: dict[str, int] = {}
     available_ready = 0
+    busy_count = 0
     for item in accounts:
         disp = item["lifecycle_state"]
         raw = item["state"]
@@ -1054,13 +1080,63 @@ async def list_edit_pool_accounts(svc: Annotated[Services, Depends(get_services)
             by_lifecycle[raw] = by_lifecycle.get(raw, 0) + 1
         if raw == "FREE" and item["health_state"] == "OK":
             available_ready += 1
+        if item.get("active_job"):
+            busy_count += 1
 
     return {
         "total": len(accounts),
         "available_ready": available_ready,
+        "busy_jobs": busy_count,
         "by_lifecycle": by_lifecycle,
         "accounts": accounts,
     }
+
+
+@router.get("/edit-pool/jobs")
+async def list_edit_pool_jobs(
+    svc: Annotated[Services, Depends(get_services)],
+    limit: int = Query(default=25, ge=1, le=100),
+) -> dict[str, Any]:
+    """List recent /v2/edit jobs with live stage/progress for the Kho Muse Edit dashboard."""
+    edit = _require_edit_v2(svc)
+    with edit.store.read() as c:
+        rows = c.execute(
+            """SELECT j.job_id, j.project_id, j.account_ref, COALESCE(a.label, '') AS account_label,
+                      j.edit_mode, j.turn_index, j.state, j.stage, j.progress,
+                      j.result_json, j.error_json, j.created_at, j.updated_at
+               FROM edit_jobs j
+               LEFT JOIN edit_accounts a ON a.account_ref = j.account_ref
+               ORDER BY j.created_at DESC
+               LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        dur_sec = None
+        if r["result_json"]:
+            with contextlib.suppress(ValueError, TypeError):
+                dur_sec = json.loads(r["result_json"]).get("duration_sec")
+        err_msg = None
+        if r["error_json"]:
+            with contextlib.suppress(ValueError, TypeError):
+                err_obj = json.loads(r["error_json"])
+                err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+        items.append({
+            "job_id": r["job_id"],
+            "project_id": r["project_id"],
+            "account_ref": r["account_ref"],
+            "account_label": r["account_label"] or r["account_ref"],
+            "edit_mode": r["edit_mode"] or "multilayer",
+            "turn_index": int(r["turn_index"] or 1),
+            "state": r["state"],
+            "stage": r["stage"],
+            "progress": int(r["progress"] or 0),
+            "duration_sec": dur_sec,
+            "error": err_msg,
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        })
+    return {"data": items}
 
 
 @router.get("/edit-pool/audit-logs")

@@ -236,3 +236,13 @@ def test_inprocess_admin_edit_pool_lifecycle(client: TestClient, admin: dict[str
     assert "admin.transfer_from_shared" in actions
     assert "admin.remove_account" in actions
     assert "sess_secret_001" not in aud.text
+
+    # 8. /v2/edit calls appear in /admin/requests (polls hidden by default) and /admin/edit-pool/jobs works
+    reqs = client.get("/admin/requests", headers=admin, params={"hide_polls": "true"}).json()["data"]
+    v2_paths = [r["path"] for r in reqs if r["path"].startswith("/v2/edit/")]
+    assert "/v2/edit/accounts/grant" in v2_paths
+    assert "/v2/edit/availability" not in v2_paths  # poll=1 hidden when hide_polls=true
+
+    jobs_ep = client.get("/admin/edit-pool/jobs?limit=10", headers=admin)
+    assert jobs_ep.status_code == 200
+    assert isinstance(jobs_ep.json()["data"], list)

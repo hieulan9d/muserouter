@@ -1050,13 +1050,24 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           <div class="panel pad"><div style="font-size:12px;color:var(--muted)">Tổng Dedicated</div><b id="ep-st-total" style="font-size:22px">–</b></div>
           <div class="panel pad"><div style="font-size:12px;color:var(--muted)">Sẵn sàng (AVAILABLE)</div><b id="ep-st-avail" style="font-size:22px;color:#22c55e">–</b></div>
           <div class="panel pad"><div style="font-size:12px;color:var(--muted)">Đang thuê (ACTIVE)</div><b id="ep-st-active" style="font-size:22px;color:#38bdf8">–</b></div>
+          <div class="panel pad"><div style="font-size:12px;color:var(--muted)">Job đang dựng</div><b id="ep-st-busy" style="font-size:22px;color:#a855f7">–</b></div>
           <div class="panel pad"><div style="font-size:12px;color:var(--muted)">Ân hạn (GRACE)</div><b id="ep-st-grace" style="font-size:22px;color:#f59e0b">–</b></div>
           <div class="panel pad"><div style="font-size:12px;color:var(--muted)">Cách ly (QUARANTINED)</div><b id="ep-st-quar" style="font-size:22px;color:#ef4444">–</b></div>
         </div>
         <div class="panel tablewrap block">
           <table>
-            <thead><tr><th>Account Ref</th><th>Tên gợi nhớ</th><th>Vòng đời</th><th>Sức khỏe</th><th>Gen</th><th>Đã sạch</th><th>Khách / Hết hạn</th><th>Thao tác</th></tr></thead>
-            <tbody id="ep-rows"><tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px">Đang tải…</td></tr></tbody>
+            <thead><tr><th>Account Ref</th><th>Tên gợi nhớ</th><th>Vòng đời</th><th>Job đang dựng</th><th>Sức khỏe</th><th>Gen</th><th>Đã sạch</th><th>Khách / Hết hạn</th><th>Thao tác</th></tr></thead>
+            <tbody id="ep-rows"><tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px">Đang tải…</td></tr></tbody>
+          </table>
+        </div>
+        <div class="panel tablewrap block">
+          <div style="padding:12px 14px 6px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <b>🎬 Tiến trình &amp; Lịch sử Job Muse Edit (<span class="mono">/v2/edit/jobs</span>)</b>
+            <span style="font-size:12px;color:var(--muted)" id="ep-jobs-hint">Tự động cập nhật mỗi 4s khi có job đang dựng</span>
+          </div>
+          <table>
+            <thead><tr><th>Thời gian</th><th>Job ID</th><th>Tài khoản</th><th>Lượt</th><th>Trạng thái / Bước</th><th>Tiến độ</th><th>Kết quả / Lỗi</th></tr></thead>
+            <tbody id="ep-job-rows"><tr><td colspan="7" style="text-align:center;color:var(--muted);padding:14px">Chưa có job Muse Edit nào.</td></tr></tbody>
           </table>
         </div>
         <form class="panel pad block" id="ep-transfer-form" autocomplete="off">
@@ -5124,18 +5135,27 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
   $("#req-next").addEventListener("click", () => { state.offset += state.limit; guarded(loadRequests); });
 
   // ---- Kho Muse Edit (Dedicated 1:1) ----
+  let epPollTimer = null;
   async function loadEditPool() {
     try {
-      const inv = await api("/admin/edit-pool/accounts");
+      const [inv, jobsResp] = await Promise.all([
+        api("/admin/edit-pool/accounts"),
+        api("/admin/edit-pool/jobs?limit=25").catch(() => ({data: []})),
+      ]);
       $("#ep-st-total").textContent = inv.total ?? 0;
       $("#ep-st-avail").textContent = inv.available_ready ?? 0;
       $("#ep-st-active").textContent = inv.by_lifecycle?.ACTIVE ?? 0;
+      if ($("#ep-st-busy")) $("#ep-st-busy").textContent = inv.busy_jobs ?? 0;
       $("#ep-st-grace").textContent = inv.by_lifecycle?.EXPIRED_GRACE ?? 0;
       $("#ep-st-quar").textContent = inv.by_lifecycle?.QUARANTINED ?? 0;
       const navBadge = $("#nav-edit-pool");
       if (navBadge) navBadge.textContent = String(inv.available_ready ?? 0);
       const rows = (inv.accounts || []).map((a) => {
         const leaseTxt = a.lease ? `${esc(a.lease.status)} · gen ${esc(a.lease.generation)}` : "–";
+        const aj = a.active_job;
+        const jobCell = aj
+          ? `<span style="color:#22c55e;font-weight:600">🟢 ${esc(aj.stage || aj.state)} (${esc(aj.progress ?? 0)}%)</span><div class="mono" style="font-size:11px;color:var(--muted)">${esc(aj.job_id)}</div>`
+          : `<span style="color:var(--muted)">Rảnh</span>`;
         const acts = [];
         if (a.lifecycle_state === "QUARANTINED" || a.lifecycle_state === "CLEANUP_PENDING") {
           acts.push(`<button class="btn sm primary" data-ep-act="reset-clean" data-ref="${esc(a.account_ref)}">Reset Muse &amp; Clean</button>`);
@@ -5153,6 +5173,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           <td class="mono">${esc(a.account_ref)}</td>
           <td>${esc(a.label || "–")}</td>
           <td><b>${esc(a.lifecycle_state)}</b></td>
+          <td>${jobCell}</td>
           <td>${esc(a.health_state)}</td>
           <td class="mono">${esc(a.generation ?? 1)}</td>
           <td>${a.clean_verified ? "✅" : "⚠️"}</td>
@@ -5160,7 +5181,32 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
           <td>${acts.join(" ") || "–"}</td>
         </tr>`;
       }).join("");
-      $("#ep-rows").innerHTML = rows || `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:18px">Chưa có tài khoản nào trong Kho Edit.</td></tr>`;
+      $("#ep-rows").innerHTML = rows || `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:18px">Chưa có tài khoản nào trong Kho Edit.</td></tr>`;
+
+      const jobList = jobsResp.data || [];
+      if ($("#ep-job-rows")) {
+        $("#ep-job-rows").innerHTML = jobList.map((j) => {
+          const stColor = j.state === "succeeded" ? "#22c55e" : (j.state === "failed" ? "#ef4444" : (j.state === "running" || j.state === "accepted" || j.state === "queued" ? "#38bdf8" : "var(--muted)"));
+          const resTxt = j.state === "succeeded"
+            ? (j.duration_sec != null ? `✅ Hoàn tất (${esc(j.duration_sec)}s)` : "✅ Hoàn tất")
+            : (j.error ? `❌ ${esc(j.error)}` : "–");
+          return `<tr>
+            <td class="mono">${new Date((j.updated_at || j.created_at || 0) * 1000).toLocaleString("vi-VN")}</td>
+            <td class="mono">${esc(j.job_id)}</td>
+            <td><b>${esc(j.account_label)}</b> <span class="mono" style="font-size:11px;color:var(--muted)">(${esc(j.account_ref)})</span></td>
+            <td class="mono">Turn ${esc(j.turn_index)}</td>
+            <td><b style="color:${stColor}">${esc(j.state)}</b> · <span class="mono">${esc(j.stage || "")}</span></td>
+            <td class="mono">${esc(j.progress ?? 0)}%</td>
+            <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis">${resTxt}</td>
+          </tr>`;
+        }).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:14px">Chưa có job Muse Edit nào.</td></tr>`;
+      }
+
+      if (epPollTimer) { clearTimeout(epPollTimer); epPollTimer = null; }
+      const hasActive = (inv.busy_jobs || 0) > 0 || jobList.some((j) => ["queued", "accepted", "running", "cancel_requested"].includes(j.state));
+      if (hasActive && !$("#page-edit-pool")?.hidden) {
+        epPollTimer = setTimeout(() => { if (!$("#page-edit-pool")?.hidden) loadEditPool(); }, 4000);
+      }
       try {
         const sharedAccs = await api("/admin/accounts");
         const existingRefs = new Set((inv.accounts || []).map((a) => a.account_ref));
@@ -5188,7 +5234,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <td class="mono" style="max-width:340px;overflow:hidden;text-overflow:ellipsis">${esc(JSON.stringify(l.detail || {}))}</td>
       </tr>`).join("") || `<tr><td colspan="5" style="text-align:center;color:var(--muted)">Chưa có nhật ký.</td></tr>`;
     } catch (e) {
-      $("#ep-rows").innerHTML = `<tr><td colspan="8" style="color:var(--danger);padding:16px">Lỗi tải Kho Edit: ${esc(e.message)}</td></tr>`;
+      $("#ep-rows").innerHTML = `<tr><td colspan="9" style="color:var(--danger);padding:16px">Lỗi tải Kho Edit: ${esc(e.message)}</td></tr>`;
     }
   }
   $("#ep-refresh")?.addEventListener("click", () => guarded(loadEditPool));

@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from ..api.deps import get_services
 from ..services.container import Services
+from ..services.request_log import current_record
 from .auth import (
     AuthPrincipal,
     authenticate_bearer,
@@ -53,7 +54,13 @@ def _auth(request: Request, svc: Services, scope: str) -> AuthPrincipal:
         svc.settings.effective_admin_key,
         single_token=svc.settings.edit_v2_token,
     )
-    return authenticate_bearer(request, registry, scope)
+    principal = authenticate_bearer(request, registry, scope)
+    request.state.key_id = principal.key_id
+    request.state.key_name = principal.tenant
+    request.state.model = "muse-edit-v2"
+    if (acc_hdr := (request.headers.get("x-edit-account") or "").strip()) and (rec := current_record.get()) is not None:
+        rec["account_id"] = acc_hdr
+    return principal
 
 
 def _require_mfa(request: Request, svc: Services, edit: EditV2Service, action: str, reason: str) -> dict[str, Any]:
@@ -73,9 +80,12 @@ def _require_mfa(request: Request, svc: Services, edit: EditV2Service, action: s
 
 def _parse_envelope(raw: Any) -> RequestEnvelope:
     try:
-        return RequestEnvelope.model_validate(raw)
+        env = RequestEnvelope.model_validate(raw)
     except ValidationError as exc:
         raise EditV2Error(422, "INVALID_SCHEMA", f"Invalid V2 request envelope: {exc.errors()[0]['msg']}") from exc
+    if env.binding is not None and (rec := current_record.get()) is not None:
+        rec["account_id"] = env.binding.account_ref
+    return env
 
 
 def _error_response(exc: EditV2Error, request_id: str) -> JSONResponse:
@@ -477,6 +487,8 @@ async def edit_v2_submit_job(
         env = _parse_envelope(await request.json())
         edit = _svc(svc)
         code, body = await edit.submit_job(principal, env, request_id=rid)
+        if isinstance(body, dict) and body.get("remote_id"):
+            request.state.task_id = str(body["remote_id"])
         return _ok(body, code, rid)
     except EditV2Error as exc:
         return _error_response(exc, rid)

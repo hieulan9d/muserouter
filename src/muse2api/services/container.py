@@ -185,6 +185,8 @@ class Services:
                 settings.effective_admin_key,
                 configured=settings.edit_v2_payos_secret or settings.edit_payos_secret,
             ),
+            events=events,
+            on_job_finish=requests.finish_task,
         )
         if edit_reserved is not None:
             edit_v2.on_account_claim = lambda _ref, _claimed: edit_reserved.invalidate()

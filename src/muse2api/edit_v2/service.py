@@ -114,6 +114,8 @@ class EditV2Service:
         revision: str = "v3.1-sandbox",
         payos_secret: str = "",
         clock: Callable[[], float] = time.time,
+        events: Any = None,
+        on_job_finish: Callable[..., Any] | None = None,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.blobs_dir = self.data_dir / "edit_v2_blobs"
@@ -126,6 +128,8 @@ class EditV2Service:
         self.revision = revision
         self.payos_secret = payos_secret
         self.clock = clock
+        self.events = events
+        self.on_job_finish = on_job_finish
         self.on_account_claim: Callable[[str, bool], None] | None = None
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._keep_alive: asyncio.Task[None] | None = None
@@ -1813,6 +1817,20 @@ class EditV2Service:
         proxy_id: str = "",
         request_id: str = "",
     ) -> None:
+        with self.store.read() as c:
+            acc_info = c.execute("SELECT label FROM edit_accounts WHERE account_ref=?", (account_ref,)).fetchone()
+        acc_label = str((acc_info["label"] if acc_info else "") or account_ref)
+        if self.events is not None:
+            self.events.start_job(
+                job_id,
+                kind="video",
+                model="muse-edit-v2",
+                prompt=f"[Turn {turn_index}] {(instruction or edit_mode)[:110]}",
+                key_name="muse-edit",
+                account_id=account_ref,
+                account_label=acc_label,
+            )
+
         def on_progress(stage: str, pct: int) -> None:
             now = self.clock()
             with self.store.tx() as c:
@@ -1826,6 +1844,14 @@ class EditV2Service:
                 c.execute(
                     "UPDATE edit_jobs SET state=?, stage=?, progress=?, sequence=sequence+1, updated_at=? WHERE job_id=?",
                     (new_state, stage, new_pct, now, job_id),
+                )
+            if self.events is not None:
+                self.events.update_job(
+                    job_id,
+                    stage=stage,
+                    progress=new_pct,
+                    account_id=account_ref,
+                    account_label=acc_label,
                 )
 
         def on_thread_url(url: str) -> None:
@@ -1925,6 +1951,11 @@ class EditV2Service:
                     (done_stage, json.dumps(result_meta), now, job_id),
                 )
                 self._clear_active_job_tx(c, account_ref, job_id, now)
+            if self.events is not None:
+                self.events.finish_job(job_id, status="succeeded")
+            if self.on_job_finish is not None:
+                with contextlib.suppress(Exception):
+                    await self.on_job_finish(job_id, "succeeded", now, None, account_ref)
         except asyncio.CancelledError:
             now = self.clock()
             with self.store.tx() as c:
@@ -1935,6 +1966,11 @@ class EditV2Service:
                     (now, job_id),
                 )
                 self._clear_active_job_tx(c, account_ref, job_id, now)
+            if self.events is not None:
+                self.events.finish_job(job_id, status="cancelled", error="cancelled")
+            if self.on_job_finish is not None:
+                with contextlib.suppress(Exception):
+                    await self.on_job_finish(job_id, "cancelled", now, "cancelled", account_ref)
         except Exception as exc:
             now = self.clock()
             with self.store.read() as c:
@@ -1954,6 +1990,11 @@ class EditV2Service:
                     (json.dumps(err), now, job_id),
                 )
                 self._clear_active_job_tx(c, account_ref, job_id, now)
+            if self.events is not None:
+                self.events.finish_job(job_id, status="failed", error=err["message"])
+            if self.on_job_finish is not None:
+                with contextlib.suppress(Exception):
+                    await self.on_job_finish(job_id, "failed", now, err["message"], account_ref)
         finally:
             self._tasks.pop(job_id, None)
             shutil.rmtree(work_dir, ignore_errors=True)

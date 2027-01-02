@@ -70,10 +70,16 @@ class MediaBodyLimit:
         await self.app(scope, limited_receive, send)
 
 
-# Public media downloads are not API calls worth logging.
+# Public media downloads and binary Edit V2 result range downloads are not API calls worth logging.
 _SKIP_PREFIXES = ("/v1/media/",)
-# Task status polls: logged, but flagged so the UI and stats can leave them out.
-_POLL_RE = re.compile(r"^/v1/(?:images/generations|videos)/([^/]+)$")
+_RESULT_RE = re.compile(r"^/v2/edit/jobs/[^/]+/result$")
+# Task status & capability polls: logged, but flagged so the UI and stats can leave them out.
+_POLL_RE = re.compile(
+    r"^(?:/v1/(?:images/generations|videos)/([^/]+)"
+    r"|/v2/edit/jobs/([^/]+)"
+    r"|/v2/edit/(?:capabilities|availability|openapi\.json)"
+    r"|/v2/edit/accounts/[^/]+/(?:status|skills|cleanup/[^/]+))$"
+)
 # Error bodies are small JSON; never buffer more than this.
 _MAX_ERROR_BODY = 8192
 _MAX_ERROR_LEN = 300
@@ -146,12 +152,13 @@ class RequestLogMiddleware:
     def _init_record(self, scope: Scope, path: str) -> dict[str, Any]:
         """Build the baseline request-log record (headers, poll match, client ip)."""
         poll = _POLL_RE.match(path) if scope["method"] == "GET" else None
+        polled_task = (poll.group(1) or poll.group(2)) if poll else None
         record: dict[str, Any] = {
             "ts": time.time(),
             "method": scope["method"],
             "path": path,
             "poll": int(bool(poll)),
-            "task_id": poll.group(1) if poll else None,
+            "task_id": polled_task,
             "status_code": 500,
             "stream": 0,
             "client_ip": client_ip(scope),
@@ -183,7 +190,9 @@ class RequestLogMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "") if scope["type"] == "http" else ""
-        if not path.startswith("/v1/") or path.startswith(_SKIP_PREFIXES):
+        is_v1 = path.startswith("/v1/") and not path.startswith(_SKIP_PREFIXES)
+        is_v2_edit = path.startswith("/v2/edit/") and not _RESULT_RE.match(path)
+        if not (is_v1 or is_v2_edit):
             await self.app(scope, receive, send)
             return
 
