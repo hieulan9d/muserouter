@@ -1039,7 +1039,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
         <div class="page-head">
           <div class="grow">
             <h1>Kho Muse Edit (Dedicated 1:1)</h1>
-            <div class="sub">Quản lý &amp; nạp tài khoản Muse riêng cho dịch vụ <b>Muse Edit V1 &amp; V3.1</b> (<span class="mono">/v1/edit</span> &amp; <span class="mono">/v2/edit</span>). Tự động đồng bộ tài khoản rảnh sang V3.1 và khóa chéo 1:1, tách biệt hoàn toàn khỏi Shared Pool.</div>
+            <div class="sub">Quản lý &amp; nạp tài khoản Muse riêng cho dịch vụ <b>Muse Edit Pro V3.2</b> (<span class="mono">/v2/edit</span> — tích hợp chung một máy chủ duy nhất, không cần mở web phụ). Tự động khóa chéo 1:1, tách biệt hoàn toàn khỏi Shared Pool.</div>
           </div>
           <div class="tools">
             <button class="btn" id="ep-reaper" type="button">Chạy Reaper</button>
@@ -5137,7 +5137,7 @@ main.lic-locked > section.page { opacity: .24; pointer-events: none; user-select
       const rows = (inv.accounts || []).map((a) => {
         const leaseTxt = a.lease ? `${esc(a.lease.status)} · gen ${esc(a.lease.generation)}` : "–";
         const acts = [];
-        if (a.lifecycle_state === "QUARANTINED") {
+        if (a.lifecycle_state === "QUARANTINED" || a.lifecycle_state === "CLEANUP_PENDING") {
           acts.push(`<button class="btn sm primary" data-ep-act="reset-clean" data-ref="${esc(a.account_ref)}">Reset Muse &amp; Clean</button>`);
         }
         if (a.lifecycle_state === "VERIFIED_CLEAN") {

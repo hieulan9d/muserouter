@@ -78,5 +78,10 @@ class EditReservedAccounts:
                 self._failing.discard(path)
                 log.info("Muse Edit accounts in %s can be read again", path)
 
+    def invalidate(self) -> None:
+        """Force the next check to re-read the Edit account databases immediately."""
+        with self._lock:
+            self._next_read = None
+
     def __contains__(self, account_id: object) -> bool:
         return account_id in self.ids()

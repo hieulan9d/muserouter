@@ -39,7 +39,12 @@ class AuthPrincipal:
     key_id: str
 
 
-def parse_token_registry(raw: str, fallback_admin_key: str) -> dict[str, AuthPrincipal]:
+def parse_token_registry(
+    raw: str,
+    fallback_admin_key: str,
+    *,
+    single_token: str = "",
+) -> dict[str, AuthPrincipal]:
     """Build scoped token registry from JSON env ``MUSE2API_EDIT_V2_TOKENS``, single ``MUSE2API_EDIT_V2_TOKEN``, plus admin fallback."""
     registry: dict[str, AuthPrincipal] = {}
     if raw.strip():
@@ -59,7 +64,7 @@ def parse_token_registry(raw: str, fallback_admin_key: str) -> dict[str, AuthPri
                     is_owner_token=bool(info.get("owner", False)),
                     key_id=str(info.get("key_id") or "scoped"),
                 )
-    single_tok = os.environ.get("MUSE2API_EDIT_V2_TOKEN", "").strip()
+    single_tok = os.environ.get("MUSE2API_EDIT_V2_TOKEN", "").strip() or single_token.strip()
     if single_tok and single_tok not in registry:
         registry[single_tok] = AuthPrincipal(
             tenant="museviral",
@@ -202,17 +207,19 @@ def extract_scoped_binding_headers(request: Request) -> BindingModel:
     return BindingModel(account_ref=acc, lease_ref=lease, generation=gen)
 
 
-def default_mfa_secret(admin_key: str) -> str:
+def default_mfa_secret(admin_key: str, *, configured: str = "") -> str:
     return (
         os.environ.get("MUSE2API_EDIT_V2_MFA_SECRET", "").strip()
         or os.environ.get("MUSE2API_EDIT_MFA_SECRET", "").strip()
+        or configured.strip()
         or admin_key
     )
 
 
-def default_payos_secret(admin_key: str) -> str:
+def default_payos_secret(admin_key: str, *, configured: str = "") -> str:
     return (
         os.environ.get("MUSE2API_EDIT_V2_PAYOS_SECRET", "").strip()
         or os.environ.get("MUSE2API_EDIT_PAYOS_SECRET", "").strip()
+        or configured.strip()
         or admin_key
     )

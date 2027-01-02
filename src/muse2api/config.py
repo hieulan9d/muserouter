@@ -152,7 +152,31 @@ class Settings(BaseSettings):
         description="Require an active license for /v1/* when not running the mock driver.",
     )
 
-    @field_validator("browser_profile_dir", mode="before")
+    # --- Muse Edit Pro V3.2 (/v2/edit, unified on main gateway port) ---
+    edit_v2_executor: str = Field(
+        default="auto",
+        description="Executor for /v2/edit: 'auto' ('muse' when driver='browser', else 'sandbox'), 'muse', or 'sandbox'.",
+    )
+    edit_v2_environment: str = ""
+    edit_v2_revision: str = "v3.2-skill-agent"
+    edit_skill_agent_enabled: bool | None = None
+    edit_v2_muse_multilayer_enabled: bool | None = None
+    edit_v2_muse_skills_enabled: bool | None = None
+    edit_v2_muse_cleanup_enabled: bool | None = None
+    edit_cdp_port: int = 19225
+    edit_browser_profile_dir: Path | None = None
+    edit_headless: bool = True
+    edit_max_tabs: int = 6
+    edit_idle_ttl_sec: float = 240.0
+    edit_reaper_interval_sec: float = 15.0
+    edit_v2_tokens: str = ""
+    edit_v2_token: str = ""
+    edit_v2_mfa_secret: str = ""
+    edit_mfa_secret: str = ""
+    edit_v2_payos_secret: str = ""
+    edit_payos_secret: str = ""
+
+    @field_validator("browser_profile_dir", "edit_browser_profile_dir", mode="before")
     @classmethod
     def _blank_profile_dir_is_unset(cls, value: object) -> object:
         """``.env.example`` ships ``MUSE2API_BROWSER_PROFILE_DIR=``; ``Path("")`` would be the

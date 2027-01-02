@@ -162,10 +162,18 @@ class CDPBackend(Protocol):
 class RealCDPBackend:
     """Real CDP backend speaking to an isolated Headless Chromium instance on MUSE2API_EDIT_CDP_PORT."""
 
-    def __init__(self, *, cdp_port: int = 19225, profile_dir: Path, headless: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        cdp_port: int = 19225,
+        profile_dir: Path,
+        headless: bool = True,
+        chromium_path: str = "",
+    ) -> None:
         self.cdp_port = cdp_port
         self.profile_dir = Path(profile_dir)
         self.headless = headless
+        self.chromium_path = chromium_path
         self._proc: subprocess.Popen[bytes] | None = None
         self._browser_session: CDPSession | None = None
         self._relays: dict[str, ProxyRelay] = {}  # context id -> its way out
@@ -183,7 +191,10 @@ class RealCDPBackend:
     async def ensure_started(self) -> bool:
         if await self._browser_ws_url():
             return True
-        exe = find_chromium()
+        try:
+            exe = find_chromium(self.chromium_path)
+        except Exception:
+            return False
         if not exe:
             return False
         self.profile_dir.mkdir(parents=True, exist_ok=True)

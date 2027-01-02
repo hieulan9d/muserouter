@@ -47,13 +47,20 @@ def _svc(svc: Services) -> EditV2Service:
 
 
 def _auth(request: Request, svc: Services, scope: str) -> AuthPrincipal:
-    raw_tokens = os.environ.get("MUSE2API_EDIT_V2_TOKENS", "")
-    registry = parse_token_registry(raw_tokens, svc.settings.effective_admin_key)
+    raw_tokens = os.environ.get("MUSE2API_EDIT_V2_TOKENS", "").strip() or svc.settings.edit_v2_tokens
+    registry = parse_token_registry(
+        raw_tokens,
+        svc.settings.effective_admin_key,
+        single_token=svc.settings.edit_v2_token,
+    )
     return authenticate_bearer(request, registry, scope)
 
 
 def _require_mfa(request: Request, svc: Services, edit: EditV2Service, action: str, reason: str) -> dict[str, Any]:
-    secret = default_mfa_secret(svc.settings.effective_admin_key)
+    secret = default_mfa_secret(
+        svc.settings.effective_admin_key,
+        configured=svc.settings.edit_v2_mfa_secret or svc.settings.edit_mfa_secret,
+    )
     return verify_owner_mfa_assertion(
         request,
         action=action,

@@ -931,14 +931,186 @@ async def apply_updates(svc: Annotated[Services, Depends(get_services)]) -> dict
     return await svc.updater.apply_update()
 
 
-# ---- Muse Edit V1 Dedicated Pool local proxy (Admin key only) ----
-def _read_edit_pool_local_key() -> str:
-    cred = Path(r"d:\muserouter_edit_v1_release_data\RELEASE_EDIT_CREDENTIALS.txt")
-    if cred.is_file():
-        for line in cred.read_text(encoding="utf-8", errors="ignore").splitlines():
-            if line.startswith("LOCAL_POOL_ADMIN_KEY="):
-                return line.split("=", 1)[1].strip()
-    return ""
+# ---- Muse Edit Dedicated Pool (in-process on unified /v2/edit store, Admin key only) ----
+def _require_edit_v2(svc: Services) -> Any:
+    if svc.edit_v2 is None:
+        raise InvalidRequest("Muse Edit V2 service is not initialized on this gateway")
+    return svc.edit_v2
+
+
+def _invalidate_pool_reserved(svc: Services) -> None:
+    owner = getattr(svc.pool.reserved, "__self__", None)
+    if owner is not None and callable(getattr(owner, "invalidate", None)):
+        owner.invalidate()
+
+
+def _display_lifecycle_state(raw_state: str) -> str:
+    st = (raw_state or "FREE").strip().upper()
+    if st == "FREE":
+        return "AVAILABLE"
+    if st == "QUARANTINE":
+        return "QUARANTINED"
+    return st
+
+
+def _format_edit_pool_account(row: dict[str, Any]) -> dict[str, Any]:
+    raw_state = str(row.get("state") or "FREE").upper()
+    disp_state = _display_lifecycle_state(raw_state)
+    health_state = str(row.get("health") or "OK").upper()
+    gen = int(row.get("generation") or 0)
+    lease_ref = row.get("lease_ref")
+    lease = (
+        {
+            "status": raw_state,
+            "generation": gen,
+            "lease_ref": lease_ref,
+            "customer_ref": row.get("customer_ref"),
+            "expires_at": row.get("expires_at"),
+        }
+        if lease_ref
+        else None
+    )
+    return {
+        "account_ref": str(row["account_ref"]),
+        "label": str(row.get("label") or ""),
+        "state": raw_state,
+        "lifecycle_state": disp_state,
+        "health_state": health_state,
+        "version": int(row.get("version") or 1),
+        "generation": gen,
+        "clean_verified": raw_state in ("FREE", "VERIFIED_CLEAN", "ACTIVE", "RESERVED"),
+        "proxy_id": str(row.get("proxy_id") or ""),
+        "active_job_id": row.get("active_job_id"),
+        "quarantine_reason": row.get("quarantine_reason"),
+        "lease": lease,
+        "updated_at": row.get("updated_at"),
+    }
+
+
+def _parse_edit_cookies(raw: Any) -> dict[str, str]:
+    if isinstance(raw, (dict, list)):
+        cookies, _ = parse_cookies(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            raise InvalidRequest("Cookies / hatch_sess không được để trống")
+        if text[0] in ("{", "["):
+            try:
+                loaded = json.loads(text)
+            except ValueError as exc:
+                raise InvalidRequest(f"JSON cookies không hợp lệ: {exc}") from None
+            cookies, _ = parse_cookies(loaded)
+        elif "=" in text:
+            cookies = _parse_cookie_header(text)
+        else:
+            if any(ch.isspace() for ch in text):
+                raise InvalidRequest("Giá trị hatch_sess thuần không được chứa khoảng trắng")
+            cookies = {"hatch_sess": text}
+    else:
+        raise InvalidRequest("Định dạng cookies không hợp lệ")
+    cookies = {k: v for k, v in cookies.items() if v}
+    if missing := missing_session_cookies(cookies):
+        raise InvalidRequest(f"Thiếu cookie bắt buộc: {', '.join(missing)}")
+    return cookies
+
+
+def _record_edit_pool_audit(
+    edit: Any,
+    action: str,
+    account_ref: str,
+    *,
+    from_state: str = "",
+    to_state: str = "",
+    detail: dict[str, Any] | None = None,
+) -> None:
+    payload = {"from_state": from_state or "–", "to_state": to_state or "–", **(detail or {})}
+    edit.store.record_security_audit(
+        event=action,
+        account_ref=account_ref,
+        detail=json.dumps(payload, ensure_ascii=False),
+        now=edit.clock(),
+    )
+
+
+@router.get("/edit-pool/accounts")
+async def list_edit_pool_accounts(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    """List dedicated Muse Edit accounts directly from the unified /v2/edit store."""
+    edit = _require_edit_v2(svc)
+    now = edit.clock()
+    rows: list[dict[str, Any]] = []
+    with edit.store.tx() as c:
+        raw_rows = [dict(r) for r in c.execute("SELECT * FROM edit_accounts ORDER BY account_ref ASC").fetchall()]
+        for r in raw_rows:
+            rows.append(edit._sync_expiry_tx(c, r, now))
+
+    accounts = [_format_edit_pool_account(r) for r in rows]
+    by_lifecycle: dict[str, int] = {}
+    available_ready = 0
+    for item in accounts:
+        disp = item["lifecycle_state"]
+        raw = item["state"]
+        by_lifecycle[disp] = by_lifecycle.get(disp, 0) + 1
+        if raw != disp:
+            by_lifecycle[raw] = by_lifecycle.get(raw, 0) + 1
+        if raw == "FREE" and item["health_state"] == "OK":
+            available_ready += 1
+
+    return {
+        "total": len(accounts),
+        "available_ready": available_ready,
+        "by_lifecycle": by_lifecycle,
+        "accounts": accounts,
+    }
+
+
+@router.get("/edit-pool/audit-logs")
+async def list_edit_pool_audit_logs(
+    svc: Annotated[Services, Depends(get_services)],
+    limit: int = Query(default=30, ge=1, le=200),
+) -> dict[str, Any]:
+    edit = _require_edit_v2(svc)
+    with edit.store.read() as c:
+        rows = c.execute(
+            "SELECT id, ts, event, account_ref, lease_ref, generation, detail "
+            "FROM edit_v2_security_audit ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    logs: list[dict[str, Any]] = []
+    for r in rows:
+        raw_detail = r["detail"] or ""
+        parsed_detail: dict[str, Any]
+        try:
+            loaded = json.loads(raw_detail)
+            parsed_detail = loaded if isinstance(loaded, dict) else {"message": str(loaded)}
+        except ValueError:
+            parsed_detail = {"message": raw_detail} if raw_detail else {}
+        from_st = str(parsed_detail.pop("from_state", "–") or "–")
+        to_st = str(parsed_detail.pop("to_state", "–") or "–")
+        logs.append({
+            "id": r["id"],
+            "ts": r["ts"],
+            "action": r["event"],
+            "account_ref": r["account_ref"] or "",
+            "from_state": from_st,
+            "to_state": to_st,
+            "detail": parsed_detail,
+        })
+    return {"data": logs}
+
+
+@router.post("/edit-pool/reaper")
+async def run_edit_pool_reaper(svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    edit = _require_edit_v2(svc)
+    now = edit.clock()
+    transitions = 0
+    with edit.store.tx() as c:
+        raw_rows = [dict(r) for r in c.execute("SELECT * FROM edit_accounts").fetchall()]
+        for r in raw_rows:
+            before = r["state"]
+            after_row = edit._sync_expiry_tx(c, r, now)
+            if after_row["state"] != before:
+                transitions += 1
+    return {"ok": True, "checked": len(raw_rows), "transitions": transitions}
 
 
 class TransferToEditPool(BaseModel):
@@ -952,33 +1124,23 @@ async def transfer_shared_to_edit_pool(
     body: TransferToEditPool,
     svc: Annotated[Services, Depends(get_services)],
 ) -> dict[str, Any]:
-    """Copy a Shared Pool account into the isolated Dedicated Edit V1 pool and disable it in Shared."""
-    import httpx
-
+    """Copy a Shared Pool account into the unified Dedicated Muse Edit pool and disable it in Shared."""
+    edit = _require_edit_v2(svc)
     acc = svc.pool.get(body.account_id)
     if acc is None:
         raise NotFound(f"Account '{body.account_id}' not found in Shared Pool")
-    if not acc.cookies or not acc.cookies.get("hatch_sess"):
+    if not acc.cookies or missing_session_cookies(acc.cookies):
         raise InvalidRequest(f"Account '{body.account_id}' has no valid hatch_sess cookie")
 
-    local_key = _read_edit_pool_local_key()
-    if not local_key:
-        raise InvalidRequest("Edit V1 release credentials not configured")
-
-    import_payload = {
-        "account_ref": acc.id,
-        "label": (body.label or acc.label or acc.id).strip(),
-        "cookies": acc.cookies,
-        "proxy_id": acc.proxy_id or "",
-    }
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.post(
-            "http://127.0.0.1:18629/admin/edit/accounts/import",
-            json=import_payload,
-            headers={"Authorization": f"Bearer {local_key}"},
-        )
-    if resp.status_code not in (200, 201):
-        raise InvalidRequest(f"Edit V1 import failed ({resp.status_code}): {resp.text[:300]}")
+    label = (body.label or acc.label or acc.id).strip()
+    imported = edit.store.import_account(
+        account_ref=acc.id,
+        label=label,
+        cookies=dict(acc.cookies),
+        proxy_id=acc.proxy_id or "",
+        now=edit.clock(),
+    )
+    _invalidate_pool_reserved(svc)
 
     disabled_in_shared = False
     if body.disable_in_shared and acc.enabled:
@@ -986,12 +1148,73 @@ async def transfer_shared_to_edit_pool(
         await svc.pool.upsert(acc)
         disabled_in_shared = True
 
+    _record_edit_pool_audit(
+        edit,
+        "admin.transfer_from_shared",
+        acc.id,
+        from_state="SHARED",
+        to_state=_display_lifecycle_state(imported["state"]),
+        detail={"label": label, "disabled_in_shared": disabled_in_shared},
+    )
     return {
         "transferred": True,
         "account_ref": acc.id,
         "disabled_in_shared": disabled_in_shared,
-        "edit_account": resp.json().get("account"),
+        "edit_account": _format_edit_pool_account(imported),
     }
+
+
+class EditPoolAccountImport(BaseModel):
+    label: str = Field(..., min_length=1, max_length=128)
+    cookies: Any
+    proxy_id: str = ""
+    account_ref: str = ""
+
+
+@router.post("/edit-pool/accounts/import")
+async def import_edit_pool_account(
+    body: EditPoolAccountImport,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    """Import a dedicated Muse account directly into the unified Muse Edit pool."""
+    import secrets as _secrets
+
+    from ...edit_v2.models import EditV2Error, validate_opaque_ref
+
+    edit = _require_edit_v2(svc)
+    cookies = _parse_edit_cookies(body.cookies)
+    proxy_id = body.proxy_id.strip()
+    if proxy_id:
+        _check_proxy_id(svc, proxy_id)
+    raw_ref = body.account_ref.strip() or f"acc_{_secrets.token_hex(5)}"
+    try:
+        account_ref = validate_opaque_ref(raw_ref, "account_ref")
+    except EditV2Error as exc:
+        raise InvalidRequest(exc.message) from None
+
+    imported = edit.store.import_account(
+        account_ref=account_ref,
+        label=body.label.strip() or account_ref,
+        cookies=cookies,
+        proxy_id=proxy_id,
+        now=edit.clock(),
+    )
+    _invalidate_pool_reserved(svc)
+
+    shared_acc = svc.pool.get(account_ref)
+    if shared_acc is not None and shared_acc.enabled:
+        shared_acc.enabled = False
+        await svc.pool.upsert(shared_acc)
+
+    _record_edit_pool_audit(
+        edit,
+        "admin.import_account",
+        account_ref,
+        from_state="–",
+        to_state=_display_lifecycle_state(imported["state"]),
+        detail={"label": imported["label"], "proxy_id": proxy_id},
+    )
+    return {"ok": True, "account": _format_edit_pool_account(imported)}
 
 
 class RemoveFromEditPool(BaseModel):
@@ -999,66 +1222,235 @@ class RemoveFromEditPool(BaseModel):
     reenable_in_shared: bool = True
 
 
-@router.post("/edit-pool/remove-account")
-async def remove_from_edit_pool(
-    body: RemoveFromEditPool,
-    svc: Annotated[Services, Depends(get_services)],
+async def _remove_edit_pool_account_impl(
+    svc: Services,
+    account_ref: str,
+    *,
+    reenable_in_shared: bool,
 ) -> dict[str, Any]:
-    """Remove an idle Dedicated Edit account from Edit V1 pool and optionally re-enable it in Shared Pool."""
-    import httpx
+    edit = _require_edit_v2(svc)
+    now = edit.clock()
+    with edit.store.tx() as c:
+        row_obj = c.execute("SELECT * FROM edit_accounts WHERE account_ref=?", (account_ref,)).fetchone()
+        if row_obj is None:
+            raise NotFound(f"Tài khoản '{account_ref}' không có trong Kho Muse Edit")
+        row = edit._sync_expiry_tx(c, dict(row_obj), now)
+        if row["active_job_id"] or row["state"] in ("RESERVED", "ACTIVE", "EXPIRED_GRACE", "CLEANING"):
+            raise Conflict(f"Không thể gỡ tài khoản đang thuê hoặc đang bận (trạng thái: {row['state']})")
+        prev_state = row["state"]
+        if row.get("lease_ref") and int(row.get("generation") or 0) >= 1:
+            c.execute(
+                """INSERT OR REPLACE INTO generation_tombstones
+                   (account_ref, generation, lease_ref, customer_ref, tenant, revoked_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    account_ref,
+                    int(row["generation"]),
+                    row["lease_ref"],
+                    row.get("customer_ref") or "",
+                    row.get("tenant") or "default",
+                    now,
+                ),
+            )
+        c.execute("DELETE FROM edit_accounts WHERE account_ref=?", (account_ref,))
 
-    local_key = _read_edit_pool_local_key()
-    if not local_key:
-        raise InvalidRequest("Edit V1 release credentials not configured")
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.delete(
-            f"http://127.0.0.1:18629/admin/edit/accounts/{body.account_ref}",
-            headers={"Authorization": f"Bearer {local_key}"},
-        )
-    if resp.status_code != 200:
-        raise InvalidRequest(f"Không thể gỡ tài khoản ({resp.status_code}): {resp.text[:300]}")
+    _invalidate_pool_reserved(svc)
 
     reenabled_in_shared = False
-    if body.reenable_in_shared:
-        shared_acc = svc.pool.get(body.account_ref)
+    if reenable_in_shared:
+        shared_acc = svc.pool.get(account_ref)
         if shared_acc is not None and not shared_acc.enabled:
             shared_acc.enabled = True
             await svc.pool.upsert(shared_acc)
             reenabled_in_shared = True
 
+    _record_edit_pool_audit(
+        edit,
+        "admin.remove_account",
+        account_ref,
+        from_state=_display_lifecycle_state(prev_state),
+        to_state="REMOVED",
+        detail={"reenabled_in_shared": reenabled_in_shared},
+    )
     return {
         "removed": True,
-        "account_ref": body.account_ref,
+        "account_ref": account_ref,
         "reenabled_in_shared": reenabled_in_shared,
     }
 
 
-@router.api_route("/edit-pool/{subpath:path}", methods=["GET", "POST", "PATCH", "DELETE"])
-async def proxy_edit_pool(subpath: str, request: Request) -> Response:
-    """Forward Admin Dashboard requests to the isolated local Muse Edit V1 service on 127.0.0.1:18629."""
-    import httpx
-    from fastapi.responses import Response as FastAPIResponse
+@router.post("/edit-pool/remove-account")
+async def remove_from_edit_pool(
+    body: RemoveFromEditPool,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    """Remove an idle Dedicated Edit account and optionally re-enable it in Shared Pool."""
+    return await _remove_edit_pool_account_impl(
+        svc,
+        body.account_ref,
+        reenable_in_shared=body.reenable_in_shared,
+    )
 
-    local_key = _read_edit_pool_local_key()
-    if not local_key:
-        return JSONResponse({"detail": "Edit V1 release credentials not configured"}, status_code=503)
-    target = f"http://127.0.0.1:18629/admin/edit/{subpath.lstrip('/')}"
-    if request.url.query:
-        target = f"{target}?{request.url.query}"
-    body = await request.body()
-    headers = {"Authorization": f"Bearer {local_key}"}
-    if ct := request.headers.get("content-type"):
-        headers["Content-Type"] = ct
-    try:
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            upstream = await client.request(request.method, target, content=body or None, headers=headers)
-        return FastAPIResponse(
-            content=upstream.content,
-            status_code=upstream.status_code,
-            media_type=upstream.headers.get("content-type", "application/json"),
+
+@router.delete("/edit-pool/accounts/{account_ref}")
+async def delete_edit_pool_account(
+    account_ref: str,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    return await _remove_edit_pool_account_impl(svc, account_ref, reenable_in_shared=False)
+
+
+@router.post("/edit-pool/accounts/{account_ref}/reset-clean")
+async def reset_clean_edit_pool_account(
+    account_ref: str,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    """Run local + browser context cleanup & verification for a QUARANTINED / CLEANUP_PENDING account."""
+    import secrets as _secrets
+
+    edit = _require_edit_v2(svc)
+    now = edit.clock()
+    with edit.store.tx() as c:
+        row_obj = c.execute("SELECT * FROM edit_accounts WHERE account_ref=?", (account_ref,)).fetchone()
+        if row_obj is None:
+            raise NotFound(f"Tài khoản '{account_ref}' không tồn tại")
+        row = edit._sync_expiry_tx(c, dict(row_obj), now)
+        if row["active_job_id"]:
+            raise Conflict("Tài khoản đang có job chạy, chưa thể dọn sạch")
+        if row["state"] not in ("QUARANTINE", "CLEANUP_PENDING", "SUSPENDED"):
+            raise Conflict(f"Tài khoản ở trạng thái {row['state']} không cần reset-clean")
+        prev_state = row["state"]
+        cleanup_id = f"cln_{_secrets.token_hex(8)}"
+        gen = int(row.get("generation") or 0)
+        lease_ref = str(row.get("lease_ref") or "admin_reset")
+        tenant = str(row.get("tenant") or "default")
+        new_ver = int(row["version"]) + 1
+        c.execute(
+            "UPDATE edit_accounts SET state='CLEANING', version=?, updated_at=? WHERE account_ref=?",
+            (new_ver, now, account_ref),
         )
-    except Exception as exc:
-        return JSONResponse({"detail": f"Muse Edit V1 service unreachable: {exc}"}, status_code=502)
+        c.execute(
+            """INSERT INTO edit_cleanups
+               (cleanup_id, account_ref, lease_ref, generation, tenant, cleanup_ref, policy, state, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'admin_dashboard_reset', 'CLEANING', ?, ?)""",
+            (cleanup_id, account_ref, lease_ref, gen, tenant, cleanup_id, now, now),
+        )
+
+    if row.get("lease_ref"):
+        await edit._dispose_browser_context(account_ref, str(row["lease_ref"]), int(row.get("generation") or 0))
+    await edit._execute_cleanup(cleanup_id, account_ref, int(row.get("generation") or 0))
+
+    with edit.store.read() as c:
+        updated = dict(c.execute("SELECT * FROM edit_accounts WHERE account_ref=?", (account_ref,)).fetchone())
+    _record_edit_pool_audit(
+        edit,
+        "admin.reset_clean",
+        account_ref,
+        from_state=_display_lifecycle_state(prev_state),
+        to_state=_display_lifecycle_state(updated["state"]),
+        detail={"cleanup_id": cleanup_id},
+    )
+    return {"ok": True, "cleanup_id": cleanup_id, "account": _format_edit_pool_account(updated)}
+
+
+class EditPoolCleanupPromote(BaseModel):
+    target: str = "AVAILABLE"
+
+
+@router.post("/edit-pool/accounts/{account_ref}/cleanup")
+async def promote_clean_edit_pool_account(
+    account_ref: str,
+    body: EditPoolCleanupPromote,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    """Finalize a VERIFIED_CLEAN account back to FREE (AVAILABLE) with generation tombstone protection."""
+    edit = _require_edit_v2(svc)
+    if body.target.strip().upper() not in ("AVAILABLE", "FREE"):
+        raise InvalidRequest("target phải là AVAILABLE")
+    now = edit.clock()
+    with edit.store.tx() as c:
+        row_obj = c.execute("SELECT * FROM edit_accounts WHERE account_ref=?", (account_ref,)).fetchone()
+        if row_obj is None:
+            raise NotFound(f"Tài khoản '{account_ref}' không tồn tại")
+        row = dict(row_obj)
+        if row["active_job_id"]:
+            raise Conflict("Tài khoản đang có job chạy")
+        if row["state"] != "VERIFIED_CLEAN":
+            raise Conflict(f"Tài khoản phải ở trạng thái VERIFIED_CLEAN trước khi mở AVAILABLE (hiện tại: {row['state']})")
+        prev_gen = int(row.get("generation") or 0)
+        if row.get("lease_ref") and prev_gen >= 1:
+            c.execute(
+                """INSERT OR REPLACE INTO generation_tombstones
+                   (account_ref, generation, lease_ref, customer_ref, tenant, revoked_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    account_ref,
+                    prev_gen,
+                    row["lease_ref"],
+                    row.get("customer_ref") or "",
+                    row.get("tenant") or "default",
+                    now,
+                ),
+            )
+        new_ver = int(row["version"]) + 1
+        c.execute(
+            """UPDATE edit_accounts
+               SET state='FREE', version=?, lease_ref=NULL, customer_ref=NULL, tenant=NULL,
+                   order_ref=NULL, grant_ref=NULL, grant_type=NULL, hold_until=NULL,
+                   expires_at=NULL, grace_until=NULL, active_job_id=NULL,
+                   quarantine_reason=NULL, updated_at=?
+               WHERE account_ref=?""",
+            (new_ver, now, account_ref),
+        )
+        c.execute(
+            "UPDATE edit_cleanups SET state='FINALIZED', updated_at=? WHERE account_ref=? AND state='VERIFIED_CLEAN'",
+            (now, account_ref),
+        )
+        updated = dict(c.execute("SELECT * FROM edit_accounts WHERE account_ref=?", (account_ref,)).fetchone())
+
+    _invalidate_pool_reserved(svc)
+    _record_edit_pool_audit(
+        edit,
+        "admin.promote_available",
+        account_ref,
+        from_state="VERIFIED_CLEAN",
+        to_state="AVAILABLE",
+        detail={"previous_generation": prev_gen},
+    )
+    return {"ok": True, "account": _format_edit_pool_account(updated)}
+
+
+class EditPoolHealthUpdate(BaseModel):
+    health_state: Literal["OK", "DEGRADED", "OFFLINE"] = "OK"
+
+
+@router.patch("/edit-pool/accounts/{account_ref}/health")
+async def update_edit_pool_account_health(
+    account_ref: str,
+    body: EditPoolHealthUpdate,
+    svc: Annotated[Services, Depends(get_services)],
+) -> dict[str, Any]:
+    edit = _require_edit_v2(svc)
+    now = edit.clock()
+    with edit.store.tx() as c:
+        row_obj = c.execute("SELECT * FROM edit_accounts WHERE account_ref=?", (account_ref,)).fetchone()
+        if row_obj is None:
+            raise NotFound(f"Tài khoản '{account_ref}' không tồn tại")
+        prev_health = str(row_obj["health"] or "OK")
+        new_ver = int(row_obj["version"]) + 1
+        c.execute(
+            "UPDATE edit_accounts SET health=?, version=?, updated_at=? WHERE account_ref=?",
+            (body.health_state, new_ver, now, account_ref),
+        )
+        updated = dict(c.execute("SELECT * FROM edit_accounts WHERE account_ref=?", (account_ref,)).fetchone())
+    _record_edit_pool_audit(
+        edit,
+        "admin.update_health",
+        account_ref,
+        from_state=prev_health,
+        to_state=body.health_state,
+    )
+    return {"ok": True, "account": _format_edit_pool_account(updated)}
 
 
 # ---- real-time live monitor SSE ----
